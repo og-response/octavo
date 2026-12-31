@@ -1,0 +1,485 @@
+/// CFF fonts: compact PostScript outlines, bare or inside an OpenType file.
+namespace octavo
+
+pub struct Cff {
+    priv data: Vec<u8>
+    priv glyphs: Index
+    priv strings: Index
+    priv shared: Index
+    /// The font dictionaries of a CID font. Any other font has one.
+    priv parts: Vec<Part>
+    /// Where the table lies that gives each glyph its part, 0 for none.
+    priv select: u64
+    /// The number of each glyph's name, or its CID.
+    priv charset: Vec<u16>
+    /// The glyph of each code in the font's own encoding, empty for the standard one.
+    priv codes: Vec<u16>
+    /// Glyphs are found by CID, not by name.
+    pub by_cid: bool
+}
+
+struct Part {
+    subrs: Index
+    to_em: Matrix
+}
+
+/// A list of byte strings.
+@derive(Copy)
+struct Index {
+    count: u64
+    size: u64
+    offsets: u64
+    /// One byte before the first string, where the offsets count from.
+    base: u64
+    end: u64
+}
+
+const NO_INDEX: Index = Index { count: 0, size: 1, offsets: 0, base: 0, end: 0 }
+
+fn be_of(d: [u8], at: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..size { v = v << 8 | (if at + i < d.len() { d[at + i].to_u64() } else { 0 }) }
+    v
+}
+
+fn Index.at(d: [u8], at: u64) -> Index {
+    let count = be16(d, at)
+    if count == 0 { return Index { count: 0, size: 1, offsets: 0, base: 0, end: at + 2 } }
+    let size = be_of(d, at + 2, 1)
+    if size < 1 || size > 4 { return Index { count: 0, size: 1, offsets: 0, base: 0, end: d.len() } }
+    let offsets = at + 3
+    let base = offsets + (count + 1) * size - 1
+    Index { count, size, offsets, base, end: base + be_of(d, offsets + count * size, size) }
+}
+
+fn Index.item(x: Index, d: [u8], i: u64) -> Range {
+    if i >= x.count { return EMPTY }
+    let start = x.base + be_of(d, x.offsets + i * x.size, x.size)
+    let end = x.base + be_of(d, x.offsets + (i + 1) * x.size, x.size)
+    if start > end || end > d.len() { EMPTY } else { Range { start, end } }
+}
+
+/// The operators of a dictionary. The two-byte ones have 0x0C first.
+const DICT_CHARSET: u64 = 15
+const DICT_ENCODING: u64 = 16
+const DICT_GLYPHS: u64 = 17
+const DICT_PRIVATE: u64 = 18
+const DICT_SUBRS: u64 = 19
+const DICT_MATRIX: u64 = 0x0C07
+const DICT_ROS: u64 = 0x0C1E
+const DICT_PARTS: u64 = 0x0C24
+const DICT_SELECT: u64 = 0x0C25
+
+/// Read the operands of `key` into `out` and tell how many there were.
+fn dict_get(d: [u8], dict: Range, key: u64, mut out: [f64]) -> Option<u64> {
+    let n: u64 = 0
+    let i = dict.start
+    while i < dict.end {
+        let b = d[i].to_u64()
+        i += 1
+        if b <= 21 {
+            let code = b
+            if b == 12 {
+                code = 0x0C00 | be_of(d, i, 1)
+                i += 1
+            }
+            if code == key { return .Some(n) }
+            n = 0
+            continue
+        }
+        let v: f64 = 0.0
+        if b == 28 {
+            v = signed16(d, i).to_f64()
+            i += 2
+        } else if b == 29 {
+            v = signed32(d, i)
+            i += 4
+        } else if b == 30 {
+            let text: Vec<u8> = []
+            while i < dict.end && !push_digits(mut text, d[i]) { i += 1 }
+            i += 1
+            v = std.num.parse_f64_bytes(text) ?? 0.0
+        } else if b <= 246 {
+            v = b.to_f64() - 139.0
+        } else if b <= 254 {
+            v = two_byte_number(b, be_of(d, i, 1))
+            i += 1
+        }
+        if n < out.len() {
+            out[n] = v
+            n += 1
+        }
+    }
+    .None
+}
+
+fn signed32(d: [u8], at: u64) -> f64 { be32(d, at).to_u32().to_i32().to_f64() }
+
+/// A number whose first byte is 247 to 254.
+fn two_byte_number(first: u64, second: u64) -> f64 {
+    if first < 251 { ((first - 247) * 256 + second + 108).to_f64() } else { -((first - 251) * 256 + second + 108).to_f64() }
+}
+
+/// Two digits of a decimal number. True at its end.
+fn push_digits(mut out: Vec<u8>, pair: u8) -> bool {
+    for digit in [pair >> 4, pair & 15] {
+        match digit {
+            10 => out.push('.')
+            11 => out.push('E')
+            12 => {
+                out.push('E')
+                out.push('-')
+            }
+            14 => out.push('-')
+            15 => return true
+            _ => { if digit < 10 { out.push('0' + digit) } }
+        }
+    }
+    false
+}
+
+fn number_of(d: [u8], dict: Range, key: u64) -> u64 {
+    let v: [f64; 1] = [0.0]
+    let _ = dict_get(d, dict, key, mut v)
+    v[0].max(0.0).to_u64()
+}
+
+fn matrix_of(d: [u8], dict: Range) -> Option<Matrix> {
+    let v: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if (dict_get(d, dict, DICT_MATRIX, mut v) ?? 0) < 6 { return .None }
+    .Some(Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] })
+}
+
+const THOUSANDTH: Matrix = Matrix { a: 0.001, b: 0.0, c: 0.0, d: 0.001, e: 0.0, f: 0.0 }
+
+fn subrs_of(d: [u8], dict: Range) -> Index {
+    let v: [f64; 2] = [0.0, 0.0]
+    if (dict_get(d, dict, DICT_PRIVATE, mut v) ?? 0) < 2 { return NO_INDEX }
+    let start = v[1].max(0.0).to_u64()
+    let end = start + v[0].max(0.0).to_u64()
+    if end > d.len() { return NO_INDEX }
+    let at = number_of(d, Range { start, end }, DICT_SUBRS)
+    if at == 0 { NO_INDEX } else { Index.at(d, start + at) }
+}
+
+pub fn Cff.parse(move data: Vec<u8>) -> Option<Cff> {
+    let d = data.view_of()
+    if d.len() < 4 { return .None }
+    let names = Index.at(d, d[2].to_u64())
+    let tops = Index.at(d, names.end)
+    let strings = Index.at(d, tops.end)
+    let shared = Index.at(d, strings.end)
+    let top = tops.item(d, 0)
+    let glyphs = Index.at(d, number_of(d, top, DICT_GLYPHS))
+    if top == EMPTY || glyphs.count == 0 { return .None }
+    let none: [f64; 0] = []
+    let by_cid = dict_get(d, top, DICT_ROS, mut none) is .Some(_)
+    let own = matrix_of(d, top)
+    let parts: Vec<Part> = []
+    if by_cid {
+        let dicts = Index.at(d, number_of(d, top, DICT_PARTS))
+        for i in 0..dicts.count {
+            let dict = dicts.item(d, i)
+            let to_em = match (matrix_of(d, dict), own) {
+                (.Some(inner), .Some(outer)) => inner.then(outer)
+                (.Some(m), .None) | (.None, .Some(m)) => m
+                _ => THOUSANDTH
+            }
+            parts.push(Part { subrs: subrs_of(d, dict), to_em })
+        }
+    } else {
+        parts.push(Part { subrs: subrs_of(d, top), to_em: own ?? THOUSANDTH })
+    }
+    if parts.is_empty() { return .None }
+    let charset = read_charset(d, number_of(d, top, DICT_CHARSET), glyphs.count)
+    let codes = read_codes(d, number_of(d, top, DICT_ENCODING))
+    let select = if by_cid { number_of(d, top, DICT_SELECT) } else { 0 }
+    .Some(Cff { data, glyphs, strings, shared, parts, select, charset, codes, by_cid })
+}
+
+/// The name number or the CID of every glyph.
+fn read_charset(d: [u8], at: u64, glyphs: u64) -> Vec<u16> {
+    let out = Vec.with_capacity<u16>(glyphs)
+    out.push(0)
+    // The three built-in sets begin like the standard strings.
+    if at <= 2 {
+        for i in 1..glyphs { out.push(i.to_u16()) }
+        return out
+    }
+    let format = be_of(d, at, 1)
+    let i = at + 1
+    while out.len() < glyphs && i < d.len() {
+        let first = be16(d, i)
+        i += 2
+        let more: u64 = 0
+        if format == 1 || format == 2 {
+            more = be_of(d, i, format)
+            i += format
+        }
+        for k in 0..std.num.min(more + 1, glyphs - out.len()) { out.push(((first + k) & 0xFFFF).to_u16()) }
+    }
+    out
+}
+
+/// The glyph of each code, empty for the standard encoding.
+fn read_codes(d: [u8], at: u64) -> Vec<u16> {
+    if at <= 1 { return [] }
+    let out: Vec<u16> = Vec.filled(256, 0)
+    let format = be_of(d, at, 1) & 0x7F
+    let glyph: u16 = 1
+    for i in 0..be_of(d, at + 1, 1) {
+        if format == 0 {
+            out[be_of(d, at + 2 + i, 1)] = glyph
+            glyph += 1
+            continue
+        }
+        let first = be_of(d, at + 2 + i * 2, 1)
+        for code in first..first + be_of(d, at + 3 + i * 2, 1) + 1 {
+            if code < 256 { out[code] = glyph }
+            glyph += 1
+        }
+    }
+    out
+}
+
+/// The glyph with a name, 0 for none.
+pub fn Cff.glyph_named(f: Cff, name: [u8]) -> u32 {
+    let d = f.data.view_of()
+    for i in 1..f.charset.len() {
+        let number = f.charset[i].to_u64()
+        let r = if number < CFF_STRINGS.len() { EMPTY } else { f.strings.item(d, number - CFF_STRINGS.len()) }
+        let known: [u8] = if number < CFF_STRINGS.len() { CFF_STRINGS[number] } else { d[r.start..r.end] }
+        if known.eq(name) { return i.to_u32() }
+    }
+    0
+}
+
+/// The glyph of a code in the font's own encoding.
+pub fn Cff.glyph_of_code(f: Cff, code: u8) -> u32 {
+    if f.codes.is_empty() { f.glyph_named(STANDARD_NAMES[code.to_u64()]) } else { f.codes[code.to_u64()].to_u32() }
+}
+
+pub fn Cff.glyph_of_cid(f: Cff, cid: u32) -> u32 {
+    if !f.by_cid { return cid }
+    // Most sets have the CIDs in order, many of them without a hole.
+    let guess = cid.to_u64()
+    if guess < f.charset.len() && f.charset[guess].to_u32() == cid { return cid }
+    for i in 0..f.charset.len() {
+        if f.charset[i].to_u32() == cid { return i.to_u32() }
+    }
+    0
+}
+
+fn Cff.part_of(f: Cff, glyph: u64) -> u64 {
+    if f.select == 0 { return 0 }
+    let d = f.data.view_of()
+    let part: u64 = 0
+    if be_of(d, f.select, 1) == 0 {
+        part = be_of(d, f.select + 1 + glyph, 1)
+    } else {
+        for i in 0..be16(d, f.select + 1) {
+            let at = f.select + 3 + i * 3
+            if be16(d, at) > glyph { break }
+            part = be_of(d, at + 2, 1)
+        }
+    }
+    std.num.min(part, f.parts.len() - 1)
+}
+
+/// Add the outline of a glyph to `path`. `m` maps an em of size 1.
+pub fn Cff.outline(f: Cff, glyph: u32, m: Matrix, mut path: Path) {
+    let part = f.part_of(glyph.to_u64())
+    let o = Outliner.new(f.parts[part].to_em.then(m))
+    let run = Type2 { stems: 0, subrs: f.parts[part].subrs }
+    let _ = run.play(f, f.glyphs.item(f.data, glyph.to_u64()), 0, mut o, mut path)
+    o.close(mut path)
+}
+
+@derive(Copy)
+struct Type2 {
+    stems: u64
+    subrs: Index
+}
+
+/// Part `number` of a list, which counts from the middle.
+fn part_range(d: [u8], list: Index, number: f64) -> Range {
+    let bias = if list.count < 1240 { 107.0 } else if list.count < 33900 { 1131.0 } else { 32768.0 }
+    let i = number + bias
+    if i < 0.0 { EMPTY } else { list.item(d, i.to_u64()) }
+}
+
+/// Run a glyph's program. True when it reached the end of the glyph.
+fn Type2.play(mut t: Type2, f: Cff, code: Range, depth: u64, mut o: Outliner, mut path: Path) -> bool {
+    let d = f.data.view_of()
+    let i = code.start
+    while i < code.end {
+        o.steps += 1
+        if o.steps > MAX_STEPS { return true }
+        let b = d[i].to_u64()
+        i += 1
+        if b >= 32 || b == 28 {
+            if b == 28 {
+                o.push(signed16(d, i).to_f64())
+                i += 2
+            } else if b <= 246 {
+                o.push(b.to_f64() - 139.0)
+            } else if b <= 254 {
+                o.push(two_byte_number(b, be_of(d, i, 1)))
+                i += 1
+            } else {
+                o.push(signed32(d, i) / 65536.0)
+                i += 4
+            }
+            continue
+        }
+        let n = o.stack.len()
+        match b {
+            10 | 29 => {
+                let list = if b == 10 { t.subrs } else { f.shared }
+                let r = part_range(d, list, o.pop())
+                if depth < MAX_CALL_DEPTH && t.play(f, r, depth + 1, mut o, mut path) { return true }
+                continue
+            }
+            11 => return false
+            12 => {
+                let more = be_of(d, i, 1)
+                i += 1
+                if o.compute(more) { continue }
+                o.flex(more, mut path)
+            }
+            14 => {
+                // The old way to put an accent on a letter.
+                if n >= 4 {
+                    let (dx, dy, base, accent) = (o.top(3), o.top(2), o.top(1), o.top(0))
+                    f.add_standard(base, 0.0, 0.0, depth, mut o, mut path)
+                    f.add_standard(accent, dx, dy, depth, mut o, mut path)
+                }
+                return true
+            }
+            1 | 3 | 18 | 23 => t.stems += n / 2
+            19 | 20 => {
+                t.stems += n / 2
+                i += (t.stems + 7) / 8
+            }
+            _ => o.draw(b, mut path)
+        }
+        o.stack.clear()
+    }
+    false
+}
+
+/// Draw a glyph of the standard encoding as a part of another one.
+fn Cff.add_standard(f: Cff, code: f64, dx: f64, dy: f64, depth: u64, mut o: Outliner, mut path: Path) {
+    if code < 0.0 || code > 255.0 || depth >= MAX_CALL_DEPTH { return }
+    let glyph = f.glyph_named(STANDARD_NAMES[code.to_u64()])
+    o.close(mut path)
+    o.stack.clear()
+    o.x = dx
+    o.y = dy
+    let run = Type2 { stems: 0, subrs: f.parts[0].subrs }
+    let _ = run.play(f, f.glyphs.item(f.data, glyph.to_u64()), depth + 1, mut o, mut path)
+}
+
+/// The arithmetic that real fonts use. False when `code` is none of it.
+fn Outliner.compute(mut o: Outliner, code: u64) -> bool {
+    match code {
+        9 => {
+            let a = o.pop()
+            o.push(a.abs())
+        }
+        10 | 11 | 12 | 24 => {
+            let b = o.pop()
+            let a = o.pop()
+            o.push(match code {
+                10 => a + b
+                11 => a - b
+                12 => { if b == 0.0 { 0.0 } else { a / b } }
+                _ => a * b
+            })
+        }
+        14 => {
+            let a = o.pop()
+            o.push(-a)
+        }
+        18 => { let _ = o.pop() }
+        _ => return false
+    }
+    true
+}
+
+/// Two curves that a printer may draw as one line.
+fn Outliner.flex(mut o: Outliner, code: u64, mut path: Path) {
+    let v: [f64; 13] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..v.len() { v[i] = o.arg(i) }
+    let (first, second) = match code {
+        34 => ([v[0], 0.0, v[1], v[2], v[3], 0.0], [v[4], 0.0, v[5], -v[2], v[6], 0.0])
+        35 => ([v[0], v[1], v[2], v[3], v[4], v[5]], [v[6], v[7], v[8], v[9], v[10], v[11]])
+        36 => ([v[0], v[1], v[2], v[3], v[4], 0.0], [v[5], 0.0, v[6], v[7], v[8], -(v[1] + v[3] + v[7])])
+        37 => {
+            let dx = v[0] + v[2] + v[4] + v[6] + v[8]
+            let dy = v[1] + v[3] + v[5] + v[7] + v[9]
+            let (x, y) = if dx.abs() > dy.abs() { (v[10], -dy) } else { (-dx, v[10]) }
+            ([v[0], v[1], v[2], v[3], v[4], v[5]], [v[6], v[7], v[8], v[9], x, y])
+        }
+        _ => return
+    }
+    o.curve_by(first, mut path)
+    o.curve_by(second, mut path)
+}
+
+/// The operators that draw, with their operands on the stack.
+fn Outliner.draw(mut o: Outliner, code: u64, mut path: Path) {
+    let n = o.stack.len()
+    match code {
+        21 => o.move_by(o.top(1), o.top(0), mut path)
+        22 => o.move_by(o.top(0), 0.0, mut path)
+        4 => o.move_by(0.0, o.top(0), mut path)
+        5 => o.lines(0, n, mut path)
+        6 => o.turning_lines(true, mut path)
+        7 => o.turning_lines(false, mut path)
+        8 => { let _ = o.curves(0, n, mut path) }
+        24 => {
+            let i = o.curves(0, n - std.num.min(n, 2), mut path)
+            o.lines(i, n, mut path)
+        }
+        25 => {
+            let lines = n - std.num.min(n, 6)
+            o.lines(0, lines, mut path)
+            let _ = o.curves(lines, n, mut path)
+        }
+        26 | 27 => {
+            let odd = n % 4 != 0
+            let side = if odd { o.arg(0) } else { 0.0 }
+            let i: u64 = if odd { 1 } else { 0 }
+            while i + 4 <= n {
+                let (a, b, c, e) = (o.stack[i], o.stack[i + 1], o.stack[i + 2], o.stack[i + 3])
+                o.curve_by(if code == 26 { [side, a, b, c, 0.0, e] } else { [a, side, b, c, e, 0.0] }, mut path)
+                side = 0.0
+                i += 4
+            }
+        }
+        30 => o.turning_curves(false, mut path)
+        31 => o.turning_curves(true, mut path)
+        _ => {}
+    }
+}
+
+fn Outliner.lines(mut o: Outliner, from: u64, to: u64, mut path: Path) {
+    let i = from
+    while i + 2 <= to {
+        let (dx, dy) = (o.stack[i], o.stack[i + 1])
+        o.line_by(dx, dy, mut path)
+        i += 2
+    }
+}
+
+/// Curves of six operands each. Tells where the operands after them start.
+fn Outliner.curves(mut o: Outliner, from: u64, to: u64, mut path: Path) -> u64 {
+    let i = from
+    while i + 6 <= to {
+        let v = [o.stack[i], o.stack[i + 1], o.stack[i + 2], o.stack[i + 3], o.stack[i + 4], o.stack[i + 5]]
+        o.curve_by(v, mut path)
+        i += 6
+    }
+    i
+}

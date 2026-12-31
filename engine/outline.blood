@@ -1,0 +1,86 @@
+/// What the drawing programs of CFF and Type 1 glyphs share: the numbers on
+/// their stack, and a pen that moves by differences.
+namespace octavo
+
+/// Steps of one glyph's program. Parts that call each other could run for ever.
+const MAX_STEPS: u64 = 200_000
+/// Parts called from inside parts.
+const MAX_CALL_DEPTH: u64 = 10
+const MAX_STACK: u64 = 256
+
+struct Outliner {
+    stack: Vec<f64>
+    x: f64
+    y: f64
+    open: bool
+    steps: u64
+    to_px: Matrix
+}
+
+fn Outliner.new(to_px: Matrix) -> Outliner {
+    Outliner { stack: [], x: 0.0, y: 0.0, open: false, steps: 0, to_px }
+}
+
+fn Outliner.push(mut o: Outliner, v: f64) {
+    if o.stack.len() < MAX_STACK { o.stack.push(v) }
+}
+
+fn Outliner.pop(mut o: Outliner) -> f64 { o.stack.try_pop() ?? 0.0 }
+
+/// Value `i` of the stack from the bottom, 0 when it is missing.
+fn Outliner.arg(o: Outliner, i: u64) -> f64 { if i < o.stack.len() { o.stack[i] } else { 0.0 } }
+
+/// Value `i` of the stack from the top.
+fn Outliner.top(o: Outliner, i: u64) -> f64 { if i < o.stack.len() { o.stack[o.stack.len() - 1 - i] } else { 0.0 } }
+
+fn Outliner.close(mut o: Outliner, mut path: Path) {
+    if o.open { path.close() }
+    o.open = false
+}
+
+fn Outliner.move_by(mut o: Outliner, dx: f64, dy: f64, mut path: Path) {
+    o.close(mut path)
+    o.x += dx
+    o.y += dy
+    path.move_to(o.to_px.apply(o.x, o.y))
+    o.open = true
+}
+
+fn Outliner.line_by(mut o: Outliner, dx: f64, dy: f64, mut path: Path) {
+    o.x += dx
+    o.y += dy
+    path.line_to(o.to_px.apply(o.x, o.y))
+}
+
+/// A curve by three differences, one after the other.
+fn Outliner.curve_by(mut o: Outliner, v: [f64; 6], mut path: Path) {
+    let x1 = o.x + v[0]
+    let y1 = o.y + v[1]
+    let x2 = x1 + v[2]
+    let y2 = y1 + v[3]
+    o.x = x2 + v[4]
+    o.y = y2 + v[5]
+    path.cubic_to(o.to_px.apply(x1, y1), o.to_px.apply(x2, y2), o.to_px.apply(o.x, o.y))
+}
+
+/// Lines that go sideways and up in turns.
+fn Outliner.turning_lines(mut o: Outliner, sideways: bool, mut path: Path) {
+    for i in 0..o.stack.len() {
+        let v = o.stack[i]
+        if (i % 2 == 0) == sideways { o.line_by(v, 0.0, mut path) } else { o.line_by(0.0, v, mut path) }
+    }
+}
+
+/// Curves that start sideways and up in turns, and end the other way.
+fn Outliner.turning_curves(mut o: Outliner, sideways: bool, mut path: Path) {
+    let n = o.stack.len()
+    let i: u64 = 0
+    let side = sideways
+    while i + 4 <= n {
+        let (a, b, c, d) = (o.stack[i], o.stack[i + 1], o.stack[i + 2], o.stack[i + 3])
+        let last = if n - i == 5 { o.stack[i + 4] } else { 0.0 }
+        o.curve_by(if side { [a, 0.0, b, c, last, d] } else { [0.0, a, b, c, d, last] }, mut path)
+        side = !side
+        i += 4
+    }
+}

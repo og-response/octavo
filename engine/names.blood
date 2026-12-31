@@ -1,0 +1,48 @@
+/// Glyph names: which one a code has, and which character it means.
+namespace octavo
+
+@derive(Copy)
+pub enum BaseEncoding {
+    Standard
+    WinAnsi
+    MacRoman
+}
+
+pub fn BaseEncoding.name(e: BaseEncoding, code: u8) -> str {
+    let i = code.to_u64()
+    match e {
+        .Standard => STANDARD_NAMES[i].clone()
+        .WinAnsi => WIN_ANSI_NAMES[i].clone()
+        .MacRoman => MAC_ROMAN_NAMES[i].clone()
+    }
+}
+
+/// The Unicode value of a glyph name, 0 when it says none. Reads "uni20AC"
+/// and "u1F600" too, and leaves out a suffix as in "a.alt".
+pub fn unicode_of(name: str) -> u32 {
+    let full: [u8] = name
+    let base = full[..full.find_byte(0, full.len(), '.')]
+    let lo: u64 = 0
+    let hi = GLYPH_NAMES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match std.bytes.cmp(GLYPH_NAMES[mid], base) {
+            .Equal => return GLYPH_CODES[mid].to_u32()
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+        }
+    }
+    if base.len() == 7 && base.starts_with("uni") { return hex_number(base[3..]) }
+    if base.len() >= 5 && base.len() <= 7 && base[0] == 'u' { return hex_number(base[1..]) }
+    0
+}
+
+/// A number in hexadecimal, 0 when a digit is wrong.
+fn hex_number(digits: [u8]) -> u32 {
+    let n: u32 = 0
+    for d in digits {
+        let .Some(v) = hex_value(d) else { return 0 }
+        n = n << 4 | v.to_u32()
+    }
+    n
+}
