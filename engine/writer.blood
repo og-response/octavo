@@ -178,10 +178,12 @@ struct Copying {
     over: Map<u32, Changed>
     /// The pages and the tree of pages that the new file has.
     kept: Set<u32>
+    /// An object that the new file needs and that cannot be read.
+    lost: Option<u32>
 }
 
 fn Copying.new(move over: Map<u32, Changed>) -> Copying {
-    Copying { numbers: Map.new<u32, u32>(), queue: [], over, kept: Set.new<u32>() }
+    Copying { numbers: Map.new<u32, u32>(), queue: [], over, kept: Set.new<u32>(), lost: .None }
 }
 
 fn Editor.copy_load(mut e: Editor, c: Copying, num: u32) -> Value {
@@ -194,7 +196,10 @@ fn Editor.copy_load(mut e: Editor, c: Copying, num: u32) -> Value {
 fn Editor.renumber(mut e: Editor, mut c: Copying, num: u32) -> Value {
     if c.numbers.get_view(num) is .Some(n) { return ref_value(n) }
     let target = e.copy_load(c, num)
-    if target is .Null { return .Null }
+    if target is .Null {
+        if e.unreadable.contains(num) && !c.over.contains(num) { c.lost = .Some(num) }
+        return .Null
+    }
     let kind = value_in(entries_of(target), "Type")
     if (is_name_value(kind, "Page") || is_name_value(kind, "Pages")) && !c.kept.contains(num) { return .Null }
     if is_name_value(kind, "Catalog") { return .Null }
@@ -255,6 +260,7 @@ fn Editor.write_new(mut e: Editor, mut c: Copying, catalog: [Entry], with_info: 
         push_object(mut out, new, 0, renamed)
     }
     if out.len() > pdf.MAX_FILE_SIZE { fail refused("the new file would be too large") }
+    if c.lost is .Some(_) { fail refused("a part of the file cannot be read, and a new file would lose it") }
     let table_at = out.len()
     push_table(mut out, rows)
     let trailer: Vec<Entry> = [entry_of("Size", .Int(rows.len().to_i64())), entry_of("Root", ref_value(1))]
@@ -271,12 +277,31 @@ fn Editor.rewrite_all(mut e: Editor) -> Vec<u8> fails { EditError } {
     let c = Copying.new(Map.new<u32, Changed>())
     for i in 0..e.pages.len() { c.kept.insert(e.pages[i].num) }
     let (_, _, catalog) = e.catalog()
+    if e.removed.len() > 0 { e.leave_behind(mut c, mut catalog) }
     if value_in(catalog, "Pages") is .Ref { num, .. } {
         c.kept.insert(num)
         // Nodes under the root go on while a page names one of them as its parent.
         if !e.rebuilt { e.keep_nodes(mut c) }
     }
     e.write_new(mut c, catalog, true)?
+}
+
+/// Keep what only stood on deleted pages out of a new file, whatever else
+/// still names it: their annotations, and the fields that were only there.
+fn Editor.leave_behind(mut e: Editor, mut c: Copying, mut catalog: Vec<Entry>) {
+    let stay: Set<u32> = Set.new()
+    for i in 0..e.pages.len() { e.annotations_of(i, mut stay) }
+    for page in e.removed.items_view() {
+        let dict = entries_of(e.load(page))
+        for item in items_of(e.lookup(dict, "Annots")) {
+            if item is .Ref { num, .. } && !stay.contains(num) { c.over.insert(num, Changed { gen: 0, value: .Null }) }
+        }
+    }
+    if !has_key(catalog, "AcroForm") { return }
+    let all: Vec<u64> = []
+    for i in 0..e.pages.len() { all.push(i) }
+    let form = e.form_of_pages(mut c, all, true)
+    if !(form is .Null) { set_key(mut catalog, "AcroForm", move form) } else if !e.form().is_empty() { drop_key(mut catalog, "AcroForm") }
 }
 
 /// Keep the nodes of the tree of pages that stand above the pages.
@@ -300,7 +325,9 @@ fn Editor.write_pages_of(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditE
     let pages = value_in(old, "Pages")
     if pages is .Ref { num, .. } { c.kept.insert(num) }
     let catalog: Vec<Entry> = [entry_of("Type", name_value("Catalog")), entry_of("Pages", pages)]
-    let form = e.form_of_pages(mut c, indices)
+    let form = e.form_of_pages(mut c, indices, false)
     if !(form is .Null) { catalog.push(entry_of("AcroForm", move form)) }
+    // Which layers show and which are hidden.
+    if has_key(old, "OCProperties") { catalog.push(entry_of("OCProperties", value_in(old, "OCProperties"))) }
     e.write_new(mut c, catalog, false)?
 }

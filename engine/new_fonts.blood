@@ -43,24 +43,60 @@ fn may_embed(data: [u8]) -> bool {
     table == EMPTY || be16(data, table.start + 8) & 0xF != 2
 }
 
-/// The place in `fonts` of a font that writes all of `lines` in `face`.
-fn Editor.font_for(mut e: Editor, lines: [str], face: Face) -> u64 needs { SystemFonts } fails { EditError } {
-    let standard = has_standard(face)
-    for line in lines {
-        for c in line.chars() { if win_ansi_code(c) is .None { standard = false } }
+/// The font that writes `lines` in `face`, not yet in any document.
+fn new_font(lines: [str], face: Face, standard: bool) -> NewFont needs { SystemFonts } fails { EditError } {
+    let outlines: Option<Sfnt> = .None
+    if SystemFonts.read(face) is .Some(bytes) {
+        if standard || may_embed(bytes) { outlines = Sfnt.parse(move bytes) }
     }
+    if !standard && outlines is .None { fail refused("no font of this computer can go into the file with these letters") }
+    NewFont { num: 0, face, outlines, embedded: !standard, used: Map.new<u32, u32>(), parts: [0, 0, 0, 0] }
+}
+
+/// Whether the standard fonts write all of `lines` in `face`.
+fn is_standard(lines: [str], face: Face) -> bool {
+    if !has_standard(face) { return false }
+    for line in lines {
+        for c in line.chars() { if win_ansi_code(c) is .None { return false } }
+    }
+    true
+}
+
+/// The glyphs of `lines` with their characters. All are found, or it fails.
+fn NewFont.glyphs(f: NewFont, lines: [str]) -> Vec<(u32, u32)> fails { EditError } {
+    let out: Vec<(u32, u32)> = []
+    if !f.embedded { return out }
+    for line in lines {
+        for c in line.chars() {
+            let code: u32 = c
+            let glyph = if f.outlines is .Some(o) { o.glyph_of_unicode(code) } else { 0 }
+            if glyph == 0 { fail refused("the font of the computer has no glyph for '${letter_of(code)}'") }
+            out.push((glyph, code))
+        }
+    }
+    out
+}
+
+/// A font that `lines` could be measured with, without a change.
+fn Editor.new_font(e: Editor, lines: [str], face: Face) -> NewFont needs { SystemFonts } fails { EditError } {
+    let font = new_font(lines, face, is_standard(lines, face))?
+    let _ = font.glyphs(lines)?
+    font
+}
+
+/// The place in `fonts` of a font that writes all of `lines` in `face`. A text
+/// that cannot be written leaves the document as it was.
+fn Editor.font_for(mut e: Editor, lines: [str], face: Face) -> u64 needs { SystemFonts } fails { EditError } {
+    let standard = is_standard(lines, face)
     let at: u64 = e.fonts.len()
     for k in 0..e.fonts.len() {
         if e.fonts[k].face == face && e.fonts[k].embedded != standard { at = k }
     }
     if at == e.fonts.len() {
-        let outlines: Option<Sfnt> = .None
-        if SystemFonts.read(face) is .Some(bytes) {
-            if standard || may_embed(bytes) { outlines = Sfnt.parse(move bytes) }
-        }
-        if !standard && outlines is .None { fail refused("no font of this computer can go into the file with these letters") }
-        let font = NewFont { num: e.allocate(), face, outlines, embedded: !standard, used: Map.new<u32, u32>(), parts: [0, 0, 0, 0] }
+        let font = new_font(lines, face, standard)?
+        let glyphs = font.glyphs(lines)?
         // Numbers are taken when they are asked for.
+        font.num = e.allocate()
         e.put(font.num, 0, .Null)
         if !standard {
             for k in 0..font.parts.len() {
@@ -68,16 +104,10 @@ fn Editor.font_for(mut e: Editor, lines: [str], face: Face) -> u64 needs { Syste
                 e.put(font.parts[k], 0, .Null)
             }
         }
+        for (glyph, code) in glyphs { font.used.insert(glyph, code) }
         e.fonts.push(font)
-    }
-    if standard { return at }
-    for line in lines {
-        for c in line.chars() {
-            let code: u32 = c
-            let glyph = if e.fonts[at].outlines is .Some(f) { f.glyph_of_unicode(code) } else { 0 }
-            if glyph == 0 { fail refused("the font of the computer has no glyph for '${letter_of(code)}'") }
-            e.fonts[at].used.insert(glyph, code)
-        }
+    } else {
+        for (glyph, code) in e.fonts[at].glyphs(lines)? { e.fonts[at].used.insert(glyph, code) }
     }
     at
 }
@@ -88,15 +118,18 @@ fn Editor.font_resource(e: Editor, font: u64) -> Named {
 }
 
 /// The width of `line` for a size of 1.
-fn Editor.width_of(e: Editor, font: u64, line: str) -> f64 {
-    let fixed = e.fonts[font].face.family is .Mono
+fn Editor.width_of(e: Editor, font: u64, line: str) -> f64 { e.fonts[font].width(line) }
+
+/// How wide `line` is at a size of 1.
+fn NewFont.width(f: NewFont, line: str) -> f64 {
+    let fixed = f.face.family is .Mono
     let sum = 0.0f64
     for c in line.chars() {
         let code: u32 = c
-        sum += if fixed && !e.fonts[font].embedded {
+        sum += if fixed && !f.embedded {
             0.6
-        } else if e.fonts[font].outlines is .Some(f) {
-            f.advance(f.glyph_of_unicode(code)) / f.units
+        } else if f.outlines is .Some(o) {
+            o.advance(o.glyph_of_unicode(code)) / o.units
         } else {
             0.5
         }

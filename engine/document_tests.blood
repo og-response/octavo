@@ -69,7 +69,7 @@ test "a box that no page can have is as none" {
 
 test "a title reads as UTF-16 and as plain bytes" {
     let title_of = ["(Report \\351t\\351)", "<FEFF041F0440D83DDE00>", "<1B5D303B6F0A>", "<EFBBBF1B5D303B6F0A>"]
-    let want = ["Report \u{e9}t\u{e9}", "\u{41f}\u{440}\u{1f600}", " ]0;o ", " ]0;o "]
+    let want = ["Report \u{e9}t\u{e9}", "\u{41f}\u{440}\u{1f600}", "\u{2d9}]0;o ", " ]0;o "]
     for i in 0..title_of.len() {
         let d = Document.open(pdf_of([
             "<< /Type /Catalog /Pages 2 0 R >>",
