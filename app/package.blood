@@ -6,6 +6,7 @@ Package {
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "octavo" }
+        Dep { name: "octavo_export", caps: [.Fs] }
         Dep { name: "octavo_fonts", caps: [.Fs] }
         Dep { name: "ovel" }
         Dep { name: "ovel_window", allow_ffi: true }

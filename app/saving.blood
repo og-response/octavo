@@ -1,0 +1,28 @@
+/// The dialogs that ask where to save, and what their answers are for.
+namespace octavo_app
+
+/// What the path that the dialog brings is wanted for.
+@derive(Copy, Eq, Show)
+enum Purpose {
+    Export { kind: Export, page: u64 }
+}
+
+/// Ask for a path to write to. `purpose` says what for, when it comes.
+fn Reader.ask_save(mut r: Reader, purpose: Purpose, title: str, name: str, kind: str) {
+    r.asking_before = r.asking
+    r.asking = .Some(purpose)
+    r.wishes.push(.AskSave { title: title.clone(), name: name.clone(), kind: kind.clone() })
+}
+
+/// The system showed no dialog, such as while one is open already: its answer
+/// is still for what it was opened for.
+fn Reader.not_asked(mut r: Reader) { r.asking = r.asking_before }
+
+fn Reader.save_path(mut r: Reader, path: str) {
+    let .Some(purpose) = r.asking else { return }
+    r.asking = .None
+    r.asking_before = .None
+    match purpose {
+        .Export { kind, page } => r.export_to(path, kind, page)
+    }
+}

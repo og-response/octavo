@@ -1,0 +1,95 @@
+/// The worker's side of an export. Pictures of all pages are written one at a
+/// time, so that the pages that one reads are drawn between them.
+namespace octavo_app
+
+@derive(Eq, Show)
+struct ExportJob {
+    path: str
+    format: octavo_export.Format
+    from: u64
+    to: u64
+    /// One picture for each page, numbered before the ending.
+    numbered: bool
+    /// The path is not the one that the user saw in the dialog, so it may not
+    /// take the place of a file.
+    fresh: bool
+}
+
+/// The path of page `page` of `count` pages: `name.png` gives `name-007.png`.
+fn numbered(path: str, page: u64, count: u64) -> str {
+    let stem = stem_of(path)
+    let number = "${page + 1}"
+    let digits = "$count".len()
+    let zeros = ""
+    for _ in number.len()..digits { zeros.push("0") }
+    "$stem-$zeros$number${path[stem.len()..]}"
+}
+
+/// A place that cannot be looked at counts as taken.
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }
+}
+
+struct Exporting {
+    job: ExportJob
+    next: u64
+}
+
+/// One step of the export: one page of numbered pictures, or all at once.
+fn Worker.export(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
+    let .Some(x) = std.mem.replace(mut w.exporting, .None) else { return .None }
+    let job = x.job
+    if x.next == job.from {
+        // Nothing that is there already is written over without a question.
+        if job.fresh && !job.numbered && exists(job.path) { return .Some(.Exported(.Err("${name_of(job.path)} is there already. Choose another name."))) }
+        if job.numbered {
+            for page in job.from..job.to {
+                let name = numbered(job.path, page, job.to)
+                if exists(name) { return .Some(.Exported(.Err("${name_of(name)} is there already. Choose another name."))) }
+            }
+        }
+    }
+    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let path = if job.numbered { numbered(job.path, x.next, job.to) } else { job.path.clone() }
+    let options = if job.numbered { octavo_export.Options { from: x.next, to: x.next + 1 } } else { octavo_export.Options { from: job.from, to: job.to } }
+    let result: Result<bool, str> = try {
+        let written = octavo_export.export(mut document, job.format, path, options)?
+        .Ok(written.pictures_left_out)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("It could not be written: $kind")
+        octavo_export.Failed { reason } => .Err(reason)
+    }
+    w.document = .Some(document)
+    match result {
+        .Err(reason) => .Some(.Exported(.Err(reason)))
+        .Ok(left_out) => {
+            let next = x.next + 1
+            if job.numbered && next < job.to {
+                let told = Told.Exporting { done: next - job.from, total: job.to - job.from }
+                w.exporting = .Some(Exporting { job, next })
+                return .Some(told)
+            }
+            let files = if job.numbered { job.to - job.from } else { 1 }
+            .Some(.Exported(.Ok(Exported { path, files, left_out })))
+        }
+    }
+}
+
+@derive(Eq, Show)
+struct Exported {
+    /// The last file that was written.
+    path: str
+    files: u64
+    /// Some pictures are missing in it.
+    left_out: bool
+}
+
+fn Reader.hear_export(mut r: Reader, result: Result<Exported, str>) {
+    match result {
+        .Err(reason) => r.say(.Bad, reason, .None)
+        .Ok(x) => {
+            let what = if x.files > 1 { "Exported ${x.files} pictures" } else { "Exported ${name_of(x.path)}" }
+            r.say(.Done, if x.left_out { "$what, without some pictures" } else { what }, folder_of(x.path))
+        }
+    }
+}

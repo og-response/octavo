@@ -76,6 +76,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             r.wishes.push(.SystemTheme)
         }
         .File(path) => r.open(mut host, path)
+        .SavePath(path) => r.save_path(path)
         _ => {}
     }
     r.settle(mut host)
@@ -93,7 +94,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if node == NONE { return NONE }
     let id = if t.parents[node.to_u64()] != NONE { t.parents[node.to_u64()] } else { node }
     if let_row(r, t, node) is .Some(row) { return row }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
@@ -117,6 +118,7 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.hit_before.node { n.hit_before.name.clone() }
     else if id == n.hit_after.node { n.hit_after.name.clone() }
     else if id == n.close.node { n.close.name.clone() }
+    else if id == n.notice.shut.node { n.notice.shut.name.clone() }
     else { "" }
 }
 
@@ -141,9 +143,10 @@ fn Reader.tick(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool
     }
     let pulls = r.pull_on(mut host, dt)
     let waits = r.tick_tip(mut host, dt)
+    let stays = r.tick_notice(mut host, dt)
     // Last, so that it tints what the rest wrote in this frame.
     let eases = r.n.touch.tick(mut host.tree, dt)
-    opens || pulls || waits || eases
+    opens || pulls || waits || stays || eases
 }
 
 /// Show the name of the button that the pointer rests on. True until then.
@@ -237,6 +240,10 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.tools.toggle.node { r.toggle_tools(mut host) }
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
     if id == r.n.tools.shut.node { r.show_tool(mut host, .None) }
+    if id == r.n.notice.shut.node { r.notice = .None }
+    if id == r.n.notice.show {
+        if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
+    }
     if id == r.n.open.node || id == r.n.choose { r.wishes.push(.Choose) }
     if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }
     if id == r.n.thumbnails.node { r.pick_tab(mut host, PAGES_TAB) }

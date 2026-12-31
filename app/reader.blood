@@ -26,6 +26,11 @@ enum Wish {
     /// Type in what the clipboard has.
     Paste
     Title(str)
+    /// Ask where to save a file of this kind, with `name` filled in.
+    AskSave { title: str, name: str, kind: str }
+    Export(ExportJob)
+    /// Show a folder in the file manager.
+    Reveal(str)
     /// Give the title bar the theme that the user chose.
     OwnTheme { dark: bool }
     /// Let it follow the system again.
@@ -103,6 +108,12 @@ struct Reader {
     thumbs_asked: Vec<Want>
     outline: Option<Vec<octavo.OutlineEntry>>
     outline_asked: bool
+    /// What the card at the foot says.
+    notice: Option<Notice>
+    /// What the dialog that asks where to save is open for, and was before
+    /// the last question.
+    asking: Option<Purpose>
+    asking_before: Option<Purpose>
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -141,6 +152,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         thumbs_asked: []
         outline: .None
         outline_asked: false
+        notice: .None
+        asking: .None
+        asking_before: .None
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -207,6 +221,10 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.opening = 0.0
     r.waits += 1
     r.n.menu.close(mut host.tree)
+    // An answer that comes now is not for the document that was open.
+    r.asking = .None
+    r.asking_before = .None
+    r.notice = .None
     r.drop_pages(mut host)
     r.wishes.push(.Open(path.clone()))
     r.wishes.push(.Title("${r.name} - Octavo"))
@@ -276,6 +294,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
+        .Exporting { done, total } => r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
+        .Exported(result) => r.hear_export(result)
     }
     r.settle(mut host)
 }

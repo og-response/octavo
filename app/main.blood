@@ -53,6 +53,11 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Outline => { let _ = asks.send(.Outline) }
                 .Find { what, from } => { let _ = asks.send(.Find { what: what.clone(), from }) }
                 .Copy(s) => { let _ = asks.send(.Copy(s)) }
+                .AskSave { title, name, kind } => {
+                    if !window.ask_save(title, name, [kind.clone()]) { reader.not_asked() }
+                }
+                .Export(job) => { let _ = asks.send(.Export(job.clone())) }
+                .Reveal(folder) => { let _ = ovel_window.open_folder(folder) }
                 .Clip(s) => { let _ = window.set_clipboard(s) }
                 .Paste => { if window.clipboard() is .Some(s) { reader.on_event(mut window.host, .Text(s)) } }
                 .Title(s) => window.set_title(s)

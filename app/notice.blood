@@ -1,0 +1,96 @@
+/// A card at the foot of the view that says what goes on or what became of
+/// it: a progress, a success with the folder to show, or a failure.
+namespace octavo_app
+
+/// Seconds that a success stays.
+const NOTICE_S: f32 = 8.0
+
+@derive(Copy, Eq, Show)
+enum Mood {
+    Busy
+    Done
+    Bad
+}
+
+struct Notice {
+    mood: Mood
+    text: str
+    /// Where what was written lies.
+    folder: Option<str>
+    /// Seconds until it goes by itself, 0 for never.
+    left: f32
+}
+
+struct NoticeNodes {
+    edge: u32
+    back: u32
+    text: u32
+    show: u32
+    shut: Key
+}
+
+fn notice_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> NoticeNodes {
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 2.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 2.0)
+    let text = note(mut t, theme.text)
+    let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 58.0, 15.0).node_id
+    t.set_fg(show, theme.accent_ink())
+    let shut = key(mut t, theme, ovel.icons.CLOSE, "Dismiss")
+    for id in [edge, back, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
+    NoticeNodes { edge, back, text, show, shut }
+}
+
+fn Reader.say(mut r: Reader, mood: Mood, text: str, move folder: Option<str>) {
+    r.notice = .Some(Notice { mood, text: text.clone(), folder, left: if mood == .Done { NOTICE_S } else { 0.0 } })
+}
+
+fn Reader.busy(r: Reader) -> bool {
+    if r.notice is .Some(n) { n.mood == .Busy } else { false }
+}
+
+fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let n = r.n.notice
+    let on = r.notice is .Some(_)
+    for id in [n.edge, n.back, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, on) }
+    let .Some(said) = r.notice else { return }
+    let folder = said.folder is .Some(_)
+    host.tree.set_visible(n.show, folder)
+    let (_, h) = host.size()
+    let (start, end) = (r.view_start(host), r.view_end(host))
+    let theme = theme_of(r.dark)
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let room = (end - start - 8.0).max(40.0)
+    let button_w = if folder { host.tree.w[n.show.to_u64()] + 4.0 } else { 0.0 }
+    // The button goes under the words where they do not fit in one row.
+    let words = ovel.widgets.text_width(host.tree, said.text)
+    let two = folder && words + button_w + BUTTON + 14.0 > room
+    let wide = (words + BUTTON + 14.0 + if two { 0.0 } else { button_w }).min(room).max(if two { button_w + 8.0 } else { 40.0 })
+    let tall = if two { BUTTON + 26.0 } else { BUTTON + 8.0 }
+    let x = start + (end - start - wide) / 2.0
+    let y = h - tall - 6.0
+    let _ = host.tree.set_rect(n.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(n.back, x, y, wide, tall)
+    host.tree.set_fg(n.text, if said.mood == .Bad { theme.accent } else { theme.text })
+    let _ = write_note(mut host.tree, n.text, said.text, x + 7.0, y + (BUTTON + 8.0 - line) / 2.0, (wide - BUTTON - 12.0 - if two { 0.0 } else { button_w }).max(1.0))
+    n.shut.move_to(mut host.tree, x + wide - BUTTON - 3.0, y + 4.0)
+    if folder {
+        let (bx, by) = if two { (x + 7.0, y + BUTTON + 7.0) } else { (x + wide - BUTTON - 5.0 - button_w, y + (tall - host.tree.h[n.show.to_u64()]) / 2.0) }
+        host.tree.move_to(n.show, bx, by)
+    }
+}
+
+/// Let a success go after a while. True while one waits to go.
+fn Reader.tick_notice(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool {
+    let .Some(said) = r.notice else { return false }
+    if said.left <= 0.0 { return false }
+    let left = said.left - dt
+    if left <= 0.0 {
+        r.notice = .None
+        r.place_notice(mut host)
+        return false
+    }
+    r.notice = .Some(Notice { mood: said.mood, text: said.text.clone(), folder: said.folder.clone(), left })
+    true
+}

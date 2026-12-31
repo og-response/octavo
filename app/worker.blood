@@ -25,6 +25,7 @@ enum Ask {
     /// Look for `what` on every page, on `from` and the ones after it first. Empty ends the search.
     Find { what: str, from: u64 }
     Copy(Stretch)
+    Export(ExportJob)
 }
 
 enum Told {
@@ -37,6 +38,9 @@ enum Told {
     /// What one page has of `what`, or none with the last page. `left` pages are still to come.
     Found { what: str, hits: Vec<Hit>, left: u64 }
     Copied(str)
+    /// Pages of an export that are written, of how many.
+    Exporting { done: u64, total: u64 }
+    Exported(Result<Exported, str>)
 }
 
 struct Worker {
@@ -55,6 +59,7 @@ struct Worker {
     outline: bool
     copying: Option<Copying>
     search: Search
+    exporting: Option<Exporting>
 }
 
 struct Copying {
@@ -75,7 +80,7 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none() } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None } }
 
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
     match ask {
@@ -87,6 +92,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             w.outline = false
             w.copying = .None
             w.search = Search.none()
+            w.exporting = .None
             w.document = .None
             .Some(w.open(path))
         }
@@ -112,6 +118,10 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
         .Find { what, from } => {
             let left = if what.is_empty() || w.document is .None { 0 } else { w.pages() }
             w.search = Search { needle: octavo.Needle.new(what), what, page: from, left, found: 0 }
+            .None
+        }
+        .Export(job) => {
+            w.exporting = .Some(Exporting { next: job.from, job })
             .None
         }
         .Copy(all) => {
@@ -226,16 +236,17 @@ fn Worker.contents(mut w: Worker) -> Option<Told> {
 
 /// What the window waits for most: pictures, then what it copies, the text of
 /// what shows, the panel beside the pages and the search.
-fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     if w.done < w.list.len() { return w.draw() }
     if w.copying is .Some(_) { return w.gather() }
     if !w.unread.is_empty() { return w.read() }
     if w.outline { return w.contents() }
+    if w.exporting is .Some(_) { return w.export() }
     if !w.thumbs.is_empty() { return w.thumb() }
     w.look()
 }
 
-fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 }
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
 
 /// Answer until `asks` is closed. A new question comes before the next picture.
 fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {

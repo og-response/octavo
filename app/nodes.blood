@@ -74,6 +74,7 @@ struct Nodes {
     toc: Contents
     toc_note: u32
     tools: Tools
+    notice: NoticeNodes
 }
 
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
@@ -154,6 +155,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let hit_before = key(mut t, theme, ovel.icons.CHEVRON_UP, "Match before (Shift+F3)")
     let hit_after = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next match (F3)")
     let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
+    let notice = notice_nodes(mut t, theme)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
@@ -162,5 +164,6 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     toc.list.add_touch(t, mut touch)
     for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
-    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools }
+    for id in [notice.show, notice.shut.node] { touch.add(t, id) }
+    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice }
 }

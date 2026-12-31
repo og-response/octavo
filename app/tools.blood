@@ -27,6 +27,7 @@ enum Deed {
     /// A line between groups.
     Gap
     Show(Tool)
+    Export(Export)
 }
 
 /// A row as it is now.
@@ -52,6 +53,12 @@ enum Sign {
     Export
     Sign
     Edit
+    Document
+    Slides
+    Picture
+    Pictures
+    Web
+    Lines
 }
 
 fn sign_lines(s: Sign) -> str {
@@ -60,6 +67,12 @@ fn sign_lines(s: Sign) -> str {
         .Export => "M12 15V3M7.500 7.500L12 3l4.500 4.500M5 12v8.500h14V12"
         .Sign => "M3 20.500h18M4 16.500c3-1 5-10 8-10s-1 9 2 9 3-5 6-5"
         .Edit => "M4 20l1-4.500L16.500 4 20 7.500 8.500 19zM14 6.500l3.500 3.500"
+        .Document => "M6 3h9l4 4v14H6zM14.500 3.500v4h4M9 12h7M9 15.500h7"
+        .Slides => "M3.500 4.500h17v11h-17zM12 15.500V20M8 20h8M8 9h8"
+        .Picture => "M3.500 4.500h17v15h-17zM3.500 16l5-5 5.500 5.500 2.500-2.500 4 4M15.500 9.500v.2"
+        .Pictures => "M7 3.500h13.500V17M3.500 7h13v13.500h-13zM3.500 18l4-4 4 4 2-2 3 3"
+        .Web => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5"
+        .Lines => "M5 6h14M5 10h14M5 14h14M5 18h9"
     }
 }
 
@@ -164,7 +177,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             entry(.Show(.Fill), .Sign, "Fill and sign"),
             entry(.Show(.Edit), .Edit, "Edit PDF"),
         ]
-        .Export => []
+        .Export => export_rows(r.busy())
         .Fill => []
         .Edit => []
     }
@@ -256,6 +269,7 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
     match deed {
         .Gap => {}
         .Show(tool) => r.show_tool(mut host, .Some(tool))
+        .Export(x) => r.start_export(host, x)
     }
 }
 
