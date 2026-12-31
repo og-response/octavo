@@ -109,17 +109,16 @@ fn load_pixels(mut file: File, id: pdf.ObjId, head: PictureHead, key: [f64], wid
     let .Some(data) = file.decode(id) else { return .None }
     match data.coding {
         .Plain => .Some(read_samples(head, data.bytes, key, w, h, mut steps))
-<<<<<<< HEAD
-        .Jpeg => read_jpeg(head, data.bytes, key, w, h, mut steps)
-        .Fax => {
-            let params = FaxParams.load(mut file, data.params)
-            .Some(read_fax(head, data.bytes, params, key, w, h, mut steps))
-=======
         .Jpeg => {
             // Decoding makes all of it, however few bytes it came from.
             file.unpacked += head.width * head.height * head.space.components()
             read_jpeg(head, data.bytes, key, w, h, mut steps)
->>>>>>> draw-images
+        }
+        .Fax => {
+            // A few bytes can stand for any number of rows, also for ones that are cut short.
+            file.unpacked += head.width * head.height / 8
+            let params = FaxParams.load(mut file, data.params)
+            .Some(read_fax(head, data.bytes, params, key, w, h, mut steps))
         }
         _ => .None
     }
