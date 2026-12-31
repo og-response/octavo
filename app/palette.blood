@@ -79,10 +79,12 @@ fn Reader.take_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Hold1
     r.end_writing(mut host, true)
     match tool {
         .Select => {
+            r.set_mode(mut host, .Read)
             r.hand = false
             r.placing = .None
         }
         .Hand => {
+            r.set_mode(mut host, .Read)
             r.hand = !r.hand
             r.placing = .None
             r.picked = 0

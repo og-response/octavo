@@ -54,10 +54,10 @@ A wide window opens the tools with a file, and the button beside the folder in t
 
 - **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
-- **Edit PDF** has a row of buttons that rotate, insert, extract and delete pages, moves pages, and adds text and pictures.
+- **Edit PDF** has a row of buttons that rotate, insert, extract and delete pages, moves pages, and adds text and pictures. **Edit text** puts a box around each block of text of a page: click one, then type over it, drag it or press Del; a double click or Enter opens it, and Ctrl+Enter closes a block of several lines. **Links** shows the links, adds one on a dragged rectangle and removes the picked one. It also adds and removes a watermark, a header and a footer, and inserts pages from another file. While reading, a click follows a web, mail or page link.
 - **Organize pages**, also in the View menu, shows all pages at once: pick them with a click, Ctrl or Shift, drag one to another place, rotate or delete them. A double click or Enter opens a page.
 
-Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file, so what was deleted is still inside it; extracting the pages to a new file leaves it behind.
+Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file. After text, pages, links or marks were taken out it writes the whole file anew instead, so that they are really gone.
 
 ## From the command line
 
@@ -117,7 +117,7 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## Not yet
 
-- The window cannot change text that the file already has, nor add headers, footers, watermarks or links.
+- The window adds no picture watermark; the command line does.
 - Changed text is not wrapped anew: its lines end where the new text ends them, from the left. A line in several styles changes piece by piece.
 - Pages that come from another file leave its outline, named places, attachments and tags for screen readers behind.
 - A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.

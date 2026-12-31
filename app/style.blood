@@ -105,7 +105,8 @@ fn Reader.styles(r: Reader) -> (bool, bool) {
 }
 
 fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let (on, texts) = r.styles()
+    // A block of the page keeps its own look.
+    let (on, texts) = if r.writing is .Some(w) && w.block is .Some(_) { (false, false) } else { r.styles() }
     for id in r.n.style.all() {
         if !r.n.style.handles.contains(id) && !r.n.style.handles.contains(id.saturating_sub(1)) { host.tree.set_visible(id, false) }
     }

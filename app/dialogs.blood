@@ -152,7 +152,7 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         at += chips
     }
     for i in 0..count {
-        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 8.0, at + 3.0, DIALOG_LABEL - 4.0)
+        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 8.0, at + 1.0, DIALOG_LABEL - 4.0)
         for id in [r.n.dialog.fields[i].box_id, r.n.dialog.fields[i].text_id] { host.tree.set_visible(id, true) }
         move_field(r.n.dialog.fields[i], mut host.tree, x + 8.0 + DIALOG_LABEL, at)
         r.n.dialog.fields[i].show_focus(mut host.tree, host.input.focused)

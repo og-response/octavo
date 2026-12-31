@@ -294,7 +294,7 @@ fn Reader.hear_saved(mut r: Reader, path: str) {
     r.path = path.clone()
     r.name = name_of(path)
     r.set_dirty(false)
-    let said = if r.removed { "Saved ${r.name}. What was taken out is gone from the file." } else { "Saved ${r.name}" }
+    let said = if r.removed { "Saved ${r.name}; removed content is erased" } else { "Saved ${r.name}" }
     r.say(.Done, said, folder_of(path))
 }
 
