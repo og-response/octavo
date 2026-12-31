@@ -14,8 +14,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
 }
 
 /// The whole path of a file named from the current folder, as the dialogs of
-/// the system name it. A path that reaches nothing stays as it is.
+/// the system name it. A whole path stays as it is, so a linked folder is not
+/// followed, and so does a path that reaches nothing.
 fn full_path(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return path.clone() }
     try {
         std.sys.Fs.resolve(path)?
     } catch {
