@@ -1,0 +1,139 @@
+/// A path in pixels. Curves turn into lines as they are added, so filling,
+/// stroking and clipping all read the same points.
+namespace octavo
+
+/// How far a line may leave the curve it stands for, in pixels.
+const FLATNESS: f32 = 0.1
+/// The most lines one curve turns into.
+const MAX_CURVE_LINES: f32 = 200.0
+/// Farther points would lose the pixel in an `f32`.
+const FAR: f32 = 1.0e6
+
+@derive(Copy, Eq, Show)
+struct Subpath {
+    start: u64
+    closed: bool
+}
+
+pub struct Path {
+    priv points: Vec<Point>
+    priv subs: Vec<Subpath>
+}
+
+pub fn Path.new() -> Path { Path { points: [], subs: [] } }
+
+pub fn Path.clear(mut p: Path) {
+    p.points.clear()
+    p.subs.clear()
+}
+
+pub fn Path.is_empty(p: Path) -> bool { p.points.is_empty() }
+
+fn near(p: Point) -> Point {
+    Point { x: p.x.max(-FAR).min(FAR), y: p.y.max(-FAR).min(FAR) }
+}
+
+pub fn Path.move_to(mut p: Path, to: Point) {
+    // A second move in a row replaces the first.
+    let n = p.subs.len()
+    if n > 0 && p.subs[n - 1].start + 1 == p.points.len() && !p.subs[n - 1].closed {
+        p.points[p.subs[n - 1].start] = near(to)
+        return
+    }
+    p.subs.push(Subpath { start: p.points.len(), closed: false })
+    p.points.push(near(to))
+}
+
+pub fn Path.line_to(mut p: Path, to: Point) {
+    let n = p.subs.len()
+    if n == 0 {
+        p.move_to(to)
+        return
+    }
+    // Drawing goes on from the start of a closed subpath.
+    if p.subs[n - 1].closed {
+        let from = p.points[p.subs[n - 1].start]
+        p.subs.push(Subpath { start: p.points.len(), closed: false })
+        p.points.push(from)
+    }
+    p.points.push(near(to))
+}
+
+/// Where the next line starts.
+fn Path.current(p: Path) -> Option<Point> {
+    let n = p.subs.len()
+    if n == 0 { return .None }
+    let last = p.subs[n - 1]
+    .Some(p.points[if last.closed { last.start } else { p.points.len() - 1 }])
+}
+
+pub fn Path.quad_to(mut p: Path, c: Point, to: Point) {
+    let from = p.current() ?? c
+    let bend = (from.x - 2.0 * c.x + to.x).abs().max((from.y - 2.0 * c.y + to.y).abs())
+    let n = (bend / (4.0 * FLATNESS)).sqrt().min(MAX_CURVE_LINES).ceil()
+    let i: f32 = 1.0
+    while i < n {
+        let t = i / n
+        let u = 1.0 - t
+        p.line_to(Point { x: u * u * from.x + 2.0 * u * t * c.x + t * t * to.x, y: u * u * from.y + 2.0 * u * t * c.y + t * t * to.y })
+        i += 1.0
+    }
+    p.line_to(to)
+}
+
+pub fn Path.cubic_to(mut p: Path, c1: Point, c2: Point, to: Point) {
+    let from = p.current() ?? c1
+    let bend_x = (from.x - 2.0 * c1.x + c2.x).abs().max((c1.x - 2.0 * c2.x + to.x).abs())
+    let bend_y = (from.y - 2.0 * c1.y + c2.y).abs().max((c1.y - 2.0 * c2.y + to.y).abs())
+    let n = (bend_x.max(bend_y) * 0.75 / FLATNESS).sqrt().min(MAX_CURVE_LINES).ceil()
+    let i: f32 = 1.0
+    while i < n {
+        let t = i / n
+        let u = 1.0 - t
+        let k0 = u * u * u
+        let k1 = 3.0 * u * u * t
+        let k2 = 3.0 * u * t * t
+        let k3 = t * t * t
+        p.line_to(Point { x: k0 * from.x + k1 * c1.x + k2 * c2.x + k3 * to.x, y: k0 * from.y + k1 * c1.y + k2 * c2.y + k3 * to.y })
+        i += 1.0
+    }
+    p.line_to(to)
+}
+
+pub fn Path.close(mut p: Path) {
+    let n = p.subs.len()
+    if n > 0 { p.subs[n - 1].closed = true }
+}
+
+fn Path.sub_end(p: Path, i: u64) -> u64 {
+    if i + 1 < p.subs.len() { p.subs[i + 1].start } else { p.points.len() }
+}
+
+/// The box of a path that is one rectangle with upright sides.
+pub fn Path.as_rect(p: Path) -> Option<Box> {
+    if p.subs.len() != 1 { return .None }
+    let n = p.points.len()
+    let q = p.points.view_of()
+    if n < 4 || n > 5 || (n == 5 && q[4] != q[0]) { return .None }
+    let flat_first = q[0].y == q[1].y && q[1].x == q[2].x && q[2].y == q[3].y && q[3].x == q[0].x
+    let steep_first = q[0].x == q[1].x && q[1].y == q[2].y && q[2].x == q[3].x && q[3].y == q[0].y
+    if !flat_first && !steep_first { return .None }
+    .Some(Box {
+        x0: (q[0].x.min(q[2].x) + 0.01).floor().to_i32()
+        y0: (q[0].y.min(q[2].y) + 0.01).floor().to_i32()
+        x1: (q[0].x.max(q[2].x) - 0.01).ceil().to_i32()
+        y1: (q[0].y.max(q[2].y) - 0.01).ceil().to_i32()
+    })
+}
+
+/// The pixels a path can touch.
+pub fn Path.bounds(p: Path) -> Box {
+    if p.points.is_empty() { return Box { x0: 0, y0: 0, x1: 0, y1: 0 } }
+    let lo = p.points[0]
+    let hi = lo
+    for q in p.points {
+        lo = Point { x: lo.x.min(q.x), y: lo.y.min(q.y) }
+        hi = Point { x: hi.x.max(q.x), y: hi.y.max(q.y) }
+    }
+    Box { x0: lo.x.floor().to_i32(), y0: lo.y.floor().to_i32(), x1: hi.x.ceil().to_i32(), y1: hi.y.ceil().to_i32() }
+}

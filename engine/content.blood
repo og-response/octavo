@@ -1,0 +1,215 @@
+/// Splits the content of a page into numbers, names, strings and operators.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub enum Token {
+    End
+    Number(f64)
+    /// Without its slash.
+    Name { start: u64, end: u64 }
+    /// Between the brackets, escapes and all.
+    Text { start: u64, end: u64 }
+    Hex { start: u64, end: u64 }
+    ArrayOpen
+    ArrayClose
+    DictOpen
+    DictClose
+    /// Up to three letters, the first one lowest: see `op`.
+    Op(u32)
+}
+
+/// The code of an operator, for `match`.
+pub fn op(name: [u8]) -> u32 {
+    let code: u32 = 0
+    if name.len() > 3 { return 0xFFFF_FFFF }
+    for i in 0..name.len() { code |= name[i].to_u32() << (8 * i.to_u32()) }
+    code
+}
+
+@derive(Copy)
+pub struct Scanner {
+    pub at: u64
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == 0 || b == 12 }
+
+fn is_delimiter(b: u8) -> bool {
+    b == '/' || b == '(' || b == ')' || b == '<' || b == '>' || b == '[' || b == ']' || b == '{' || b == '}' || b == '%'
+}
+
+/// Where the word that starts at `from` ends.
+fn word_end(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && !is_space(data[i]) && !is_delimiter(data[i]) { i += 1 }
+    i
+}
+
+pub fn Scanner.next(mut s: Scanner, data: [u8]) -> Token {
+    let i = s.at
+    let n = data.len()
+    while true {
+        while i < n && is_space(data[i]) { i += 1 }
+        if i >= n {
+            s.at = n
+            return .End
+        }
+        if data[i] != '%' { break }
+        while i < n && data[i] != '\n' && data[i] != '\r' { i += 1 }
+    }
+    let b = data[i]
+    if (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' { return s.number(data, i) }
+    match b {
+        '/' => {
+            s.at = word_end(data, i + 1)
+            .Name { start: i + 1, end: s.at }
+        }
+        '(' => s.text(data, i + 1)
+        '[' => {
+            s.at = i + 1
+            .ArrayOpen
+        }
+        ']' => {
+            s.at = i + 1
+            .ArrayClose
+        }
+        '<' => {
+            if i + 1 < n && data[i + 1] == '<' {
+                s.at = i + 2
+                return .DictOpen
+            }
+            let end = data.find_byte(i, n, '>')
+            s.at = std.num.min(end + 1, n)
+            .Hex { start: i + 1, end }
+        }
+        '>' => {
+            s.at = if i + 1 < n && data[i + 1] == '>' { i + 2 } else { i + 1 }
+            .DictClose
+        }
+        ')' | '{' | '}' => {
+            s.at = i + 1
+            .Op(0xFFFF_FFFF)
+        }
+        _ => {
+            s.at = word_end(data, i)
+            .Op(op(data[i..s.at]))
+        }
+    }
+}
+
+@overflow(wrap)
+fn Scanner.number(mut s: Scanner, data: [u8], from: u64) -> Token {
+    let i = from
+    let n = data.len()
+    let negative = false
+    // Some writers put two signs in a row.
+    while i < n && (data[i] == '-' || data[i] == '+') {
+        if data[i] == '-' { negative = true }
+        i += 1
+    }
+    let whole: u64 = 0
+    while i < n && data[i] >= '0' && data[i] <= '9' {
+        if whole < 1_000_000_000_000_000 { whole = whole * 10 + (data[i] - '0').to_u64() }
+        i += 1
+    }
+    let value = whole.to_f64()
+    if i < n && data[i] == '.' {
+        i += 1
+        let part: u64 = 0
+        let size: u64 = 1
+        while i < n && data[i] >= '0' && data[i] <= '9' {
+            if size < 1_000_000_000_000_000 {
+                part = part * 10 + (data[i] - '0').to_u64()
+                size *= 10
+            }
+            i += 1
+        }
+        value += part.to_f64() / size.to_f64()
+    }
+    // What is glued to a number, as in "1-2" or "3q", is the next token.
+    s.at = std.num.max(i, from + 1)
+    .Number(if negative { -value } else { value })
+}
+
+fn Scanner.text(mut s: Scanner, data: [u8], from: u64) -> Token {
+    let i = from
+    let depth: u64 = 1
+    while i < data.len() {
+        match data[i] {
+            '\\' => i += 1
+            '(' => depth += 1
+            ')' => {
+                depth -= 1
+                if depth == 0 {
+                    s.at = i + 1
+                    return .Text { start: from, end: i }
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    s.at = data.len()
+    .Text { start: from, end: data.len() }
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let low = b | 0x20
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
+}
+
+/// The bytes that a string token stands for, added to `out`.
+pub fn push_string(data: [u8], t: Token, mut out: Vec<u8>) {
+    match t {
+        .Hex { start, end } => {
+            let high: Option<u8> = .None
+            for i in start..end {
+                let .Some(v) = hex_value(data[i]) else { continue }
+                if high is .Some(h) {
+                    out.push(h * 16 + v)
+                    high = .None
+                } else {
+                    high = .Some(v)
+                }
+            }
+            if high is .Some(h) { out.push(h * 16) }
+        }
+        .Text { start, end } => {
+            let i = start
+            while i < end {
+                let b = data[i]
+                i += 1
+                if b != '\\' || i >= end {
+                    out.push(b)
+                    continue
+                }
+                let c = data[i]
+                i += 1
+                match c {
+                    'n' => out.push('\n')
+                    'r' => out.push('\r')
+                    't' => out.push('\t')
+                    'b' => out.push(8)
+                    'f' => out.push(12)
+                    // A line break after a backslash is not in the string.
+                    '\r' => { if i < end && data[i] == '\n' { i += 1 } }
+                    '\n' => {}
+                    _ => {
+                        if c < '0' || c > '7' {
+                            out.push(c)
+                            continue
+                        }
+                        let code = (c - '0').to_u32()
+                        for _ in 0..2 {
+                            if i >= end || data[i] < '0' || data[i] > '7' { break }
+                            code = code * 8 + (data[i] - '0').to_u32()
+                            i += 1
+                        }
+                        out.push(code.to_u8())
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}

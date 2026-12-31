@@ -1,0 +1,46 @@
+/// The operators of page content: their letters, the first one lowest, as
+/// `match` takes only literals. A test holds them against `op`.
+namespace octavo
+
+const OP_SAVE: u32 = 0x71
+const OP_RESTORE: u32 = 0x51
+const OP_CONCAT: u32 = 0x6D63
+const OP_LINE_WIDTH: u32 = 0x77
+const OP_CAP: u32 = 0x4A
+const OP_JOIN: u32 = 0x6A
+const OP_MITER: u32 = 0x4D
+const OP_DASH: u32 = 0x64
+const OP_EXT_STATE: u32 = 0x7367
+const OP_MOVE: u32 = 0x6D
+const OP_LINE: u32 = 0x6C
+const OP_CURVE: u32 = 0x63
+const OP_CURVE_FROM: u32 = 0x76
+const OP_CURVE_TO: u32 = 0x79
+const OP_CLOSE: u32 = 0x68
+const OP_RECT: u32 = 0x6572
+const OP_STROKE: u32 = 0x53
+const OP_CLOSE_STROKE: u32 = 0x73
+const OP_FILL: u32 = 0x66
+const OP_FILL_OLD: u32 = 0x46
+const OP_FILL_ODD: u32 = 0x2A66
+const OP_BOTH: u32 = 0x42
+const OP_BOTH_ODD: u32 = 0x2A42
+const OP_CLOSE_BOTH: u32 = 0x62
+const OP_CLOSE_BOTH_ODD: u32 = 0x2A62
+const OP_NO_PAINT: u32 = 0x6E
+const OP_CLIP: u32 = 0x57
+const OP_CLIP_ODD: u32 = 0x2A57
+const OP_GRAY: u32 = 0x67
+const OP_GRAY_STROKE: u32 = 0x47
+const OP_RGB: u32 = 0x6772
+const OP_RGB_STROKE: u32 = 0x4752
+const OP_CMYK: u32 = 0x6B
+const OP_CMYK_STROKE: u32 = 0x4B
+const OP_COLOR: u32 = 0x6373
+const OP_COLOR_STROKE: u32 = 0x4353
+const OP_COLOR_NAMED: u32 = 0x6E6373
+const OP_COLOR_NAMED_STROKE: u32 = 0x4E4353
+const OP_SPACE: u32 = 0x7363
+const OP_SPACE_STROKE: u32 = 0x5343
+const OP_OBJECT: u32 = 0x6F44
+const OP_INLINE_DATA: u32 = 0x4449

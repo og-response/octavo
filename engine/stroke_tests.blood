@@ -1,0 +1,118 @@
+namespace octavo
+
+fn stroked(p: Path, pen: Pen, ctm: Matrix, dash: [f64], phase: f64) -> f64 {
+    let area = Box { x0: 0, y0: 0, x1: 100, y1: 100 }
+    let m = Mask.new(area)
+    let r = Raster.new()
+    r.begin(area)
+    r.add_stroke(p, pen, ctm, dash, phase)
+    r.sweep(.NonZero, mut m)
+    area_of(m)
+}
+
+fn line(points: [Point]) -> Path {
+    let p = Path.new()
+    for i in 0..points.len() { if i == 0 { p.move_to(points[i]) } else { p.line_to(points[i]) } }
+    p
+}
+
+/// The area of a dot of the pen below, and the most that lines instead of
+/// its arc may take away: their distance from the arc, all around.
+const DOT: f64 = 78.54
+const DOT_ERROR: f64 = 31.42 * 0.1
+
+const PEN: Pen = Pen { width: 10.0, cap: .Butt, join: .Miter, miter: 10.0 }
+
+test "caps add half a circle or half a square at each end" {
+    let p = line([at(30.0, 50.0), at(70.0, 50.0)])
+    assert close_to(stroked(p, PEN, IDENTITY, [], 0.0), 400.0, 0.1)
+    assert close_to(stroked(p, Pen { cap: .Square, ..PEN }, IDENTITY, [], 0.0), 500.0, 0.1)
+    assert close_to(stroked(p, Pen { cap: .Round, ..PEN }, IDENTITY, [], 0.0), 478.5, 2.0)
+}
+
+test "a corner is a miter, a bevel or an arc, on either side" {
+    for corner in [[at(20.0, 20.0), at(60.0, 20.0), at(60.0, 60.0)], [at(60.0, 60.0), at(60.0, 20.0), at(20.0, 20.0)]] {
+        let p = line(corner)
+        // Two arms of 40 x 10 overlap in a quarter of 25, and the corner adds its own part.
+        assert close_to(stroked(p, PEN, IDENTITY, [], 0.0), 800.0, 0.5)
+        assert close_to(stroked(p, Pen { join: .Bevel, ..PEN }, IDENTITY, [], 0.0), 787.5, 0.5)
+        assert close_to(stroked(p, Pen { join: .Round, ..PEN }, IDENTITY, [], 0.0), 794.6, 1.0)
+        assert close_to(stroked(p, Pen { miter: 1.0, ..PEN }, IDENTITY, [], 0.0), 787.5, 0.5)
+    }
+}
+
+test "a closed path has no ends" {
+    assert close_to(stroked(square(20.0, 20.0, 60.0, 60.0), PEN, IDENTITY, [], 0.0), 1600.0, 0.5)
+}
+
+test "dashes start where the phase says and go around corners" {
+    let p = line([at(10.0, 50.0), at(90.0, 50.0)])
+    assert close_to(stroked(p, PEN, IDENTITY, [10.0, 10.0], 0.0), 400.0, 0.1)
+    assert close_to(stroked(p, PEN, IDENTITY, [10.0, 10.0], 15.0), 400.0, 0.1)
+    assert close_to(stroked(p, PEN, IDENTITY, [30.0], 0.0), 500.0, 0.1)
+    assert close_to(stroked(p, PEN, IDENTITY, [0.0, 0.0], 0.0), 800.0, 0.1)
+}
+
+test "a page stretched one way stretches the pen the same way" {
+    let wide = Matrix { a: 3.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    assert close_to(stroked(line([at(50.0, 20.0), at(50.0, 80.0)]), PEN, wide, [], 0.0), 1800.0, 0.5)
+    assert close_to(stroked(line([at(20.0, 50.0), at(80.0, 50.0)]), PEN, wide, [], 0.0), 600.0, 0.5)
+}
+
+test "a hairline is one pixel wide" {
+    let p = line([at(10.0, 50.5), at(90.0, 50.5)])
+    assert close_to(stroked(p, Pen { width: 0.0, ..PEN }, IDENTITY, [], 0.0), 80.0, 0.1)
+}
+
+test "a dotted line has a dot where it starts" {
+    let p = line([at(20.0, 50.0), at(80.0, 50.0)])
+    let round = Pen { cap: .Round, ..PEN }
+    // Dots at 20, 40 and 60. The one at the end is the next line's.
+    assert close_to(stroked(p, round, IDENTITY, [0.0, 20.0], 0.0), 3.0 * DOT, 3.0 * DOT_ERROR)
+}
+
+test "square dots turn with their line" {
+    let p = line([at(20.0, 20.0), at(80.0, 80.0)])
+    let square = Pen { cap: .Square, ..PEN }
+    let area = Box { x0: 0, y0: 0, x1: 100, y1: 100 }
+    let m = Mask.new(area)
+    let r = Raster.new()
+    r.begin(area)
+    r.add_stroke(p, square, IDENTITY, [0.0, 200.0], 0.0)
+    r.sweep(.NonZero, mut m)
+    assert close_to(area_of(m), 100.0, 0.5)
+    // Its corner is 7 pixels up from the middle, not 5 up and 5 aside.
+    assert m.cover[m.row(14) + 20] > 0 && m.cover[m.row(15) + 15] == 0
+}
+
+test "a point is a dot for a round pen only, and a move alone is nothing" {
+    let point = line([at(50.0, 50.0), at(50.0, 50.0)])
+    assert close_to(stroked(point, Pen { cap: .Round, ..PEN }, IDENTITY, [], 0.0), DOT, DOT_ERROR)
+    assert stroked(point, Pen { cap: .Square, ..PEN }, IDENTITY, [], 0.0) == 0.0
+    assert stroked(line([at(50.0, 50.0)]), Pen { cap: .Round, ..PEN }, IDENTITY, [], 0.0) == 0.0
+}
+
+test "dashes that nobody sees cost nothing and keep the pattern" {
+    // 2,000,000 points of dashes, of which 100 show.
+    let long = line([at(-999_990.0, 50.0), at(999_990.0, 50.0)])
+    let near = line([at(-10.0, 50.0), at(110.0, 50.0)])
+    let dash = [4.0f64, 4.0]
+    assert close_to(stroked(long, PEN, IDENTITY, dash, 0.0), stroked(near, PEN, IDENTITY, dash, 4.0), 60.0)
+    assert close_to(stroked(near, PEN, IDENTITY, dash, 0.0), 500.0, 1.0)
+}
+
+test "a pen or a pattern without measure ends" {
+    let p = line([at(10.0, 10.0), at(90.0, 90.0)])
+    let round = Pen { cap: .Round, join: .Round, width: 1.0e15, miter: 10.0 }
+    assert stroked(p, round, IDENTITY, [], 0.0) == 10000.0
+    let flat = Matrix { a: 1.0e-6, b: 0.0, c: 0.0, d: 1.0e6, e: 0.0, f: 0.0 }
+    let level = line([at(0.0, 50.0), at(900_000.0, 50.0)])
+    assert stroked(level, PEN, flat, [0.2], 0.0) > 0.0
+    let tiny = Matrix { a: 1.0e-18, b: 0.0, c: 0.0, d: 1.0e-18, e: 0.0, f: 0.0 }
+    assert stroked(level, PEN, tiny, [6.6, 1.3, -1.8], -22.0) > 0.0
+    // Large round caps make each dash as much work as hundreds of lines.
+    assert stroked(level, Pen { cap: .Round, width: 3.0, ..PEN }, Matrix { a: 1.0e-4, b: 0.0, c: 0.0, d: 1.0e12, e: 0.0, f: 0.0 }, [0.001], 0.0) > 0.0
+    let zeros: Vec<f64> = Vec.filled(90_000, 0.0)
+    zeros.push(0.2)
+    assert stroked(level, PEN, IDENTITY, zeros, 0.0) == 1000.0
+}

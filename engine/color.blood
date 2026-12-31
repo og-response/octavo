@@ -1,0 +1,14 @@
+/// Colors of a page as opaque pixels, `0xRRGGBBFF`.
+namespace octavo
+
+/// 0 to 1 as 0 to 255.
+fn to_byte(v: f64) -> u32 { (v.max(0.0).min(1.0) * 255.0 + 0.5).to_u32() }
+
+pub fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
+    to_byte(r) << 24 | to_byte(g) << 16 | to_byte(b) << 8 | 0xFF
+}
+
+pub fn pack_cmyk(c: f64, m: f64, y: f64, k: f64) -> u32 {
+    let light = 1.0 - k.max(0.0).min(1.0)
+    pack_rgb((1.0 - c.max(0.0).min(1.0)) * light, (1.0 - m.max(0.0).min(1.0)) * light, (1.0 - y.max(0.0).min(1.0)) * light)
+}

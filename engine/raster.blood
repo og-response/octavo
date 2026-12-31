@@ -1,0 +1,253 @@
+/// Turns a path into coverage, one row of pixels at a time.
+///
+/// Every edge adds the exact area it covers to the cells it passes, and a
+/// running sum over the row gives each pixel's coverage. A bit marks each
+/// cell an edge touched, so the empty and the full stretches between them
+/// go out as one span. The memory is the edges and one row.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    NonZero
+    EvenOdd
+}
+
+/// Takes the coverage of pixels `x0..x1` of row `y`, in 1 to 255.
+pub trait Sink {
+    fn span(mut s: Self, y: i32, x0: i32, x1: i32, cover: u32)
+}
+
+/// An edge cut to the clip, from top to bottom, with `x` counted from the
+/// left of the clip.
+@derive(Copy, Eq, Show)
+struct Edge {
+    x: f32
+    y0: f32
+    y1: f32
+    /// How far `x` goes for each row down.
+    slope: f32
+    /// 1 for an edge drawn downwards, -1 for one drawn upwards.
+    winding: f32
+    /// The next edge that starts in the same row.
+    next: u32
+}
+
+const NO_EDGE: u32 = 0xFFFF_FFFF
+
+pub struct Raster {
+    priv clip: Box
+    priv edges: Vec<Edge>
+    /// The first edge that starts in each row of the clip.
+    priv rows: Vec<u32>
+    priv first_row: u64
+    priv last_row: u64
+    priv active: Vec<u32>
+    priv cells: Vec<f32>
+    priv touched: Vec<u64>
+}
+
+pub fn Raster.new() -> Raster {
+    Raster {
+        clip: Box { x0: 0, y0: 0, x1: 0, y1: 0 }
+        edges: []
+        rows: []
+        first_row: 0
+        last_row: 0
+        active: []
+        cells: []
+        touched: []
+    }
+}
+
+/// Start a shape that shows only inside `clip`, which is not empty.
+pub fn Raster.begin(mut r: Raster, clip: Box) {
+    r.clip = clip
+    r.edges.clear()
+    let width = (clip.x1 - clip.x0).to_u64()
+    let height = (clip.y1 - clip.y0).to_u64()
+    if r.rows.len() < height { r.rows = Vec.filled(height, NO_EDGE) }
+    if r.cells.len() < width + 2 {
+        r.cells = Vec.filled(width + 2, 0.0)
+        r.touched = Vec.filled((width + 2) / 64 + 1, 0)
+    }
+    r.first_row = height
+    r.last_row = 0
+}
+
+pub fn Raster.add_path(mut r: Raster, p: Path) {
+    for s in 0..p.subs.len() {
+        let start = p.subs[s].start
+        let end = p.sub_end(s)
+        let from = p.points[end - 1]
+        for i in start..end {
+            let to = p.points[i]
+            r.add_line(from, to)
+            from = to
+        }
+    }
+}
+
+pub fn Raster.add_line(mut r: Raster, a: Point, b: Point) {
+    if a.y == b.y { return }
+    let down = a.y < b.y
+    let top = if down { a } else { b }
+    let bottom = if down { b } else { a }
+    let slope = (bottom.x - top.x) / (bottom.y - top.y)
+    let height = (r.clip.y1 - r.clip.y0).to_f32()
+    let left = r.clip.x0.to_f32()
+    let y0 = top.y - r.clip.y0.to_f32()
+    let y1 = (bottom.y - r.clip.y0.to_f32()).min(height)
+    let x = top.x - left
+    if y0 < 0.0 {
+        x -= y0 * slope
+        y0 = 0.0
+    }
+    if y0 >= y1 { return }
+    // To the right of the clip an edge changes nothing that shows.
+    let width = (r.clip.x1 - r.clip.x0).to_f32()
+    if x >= width && x + (y1 - y0) * slope >= width { return }
+    let row = y0.to_u64()
+    let id = r.edges.len().to_u32()
+    r.edges.push(Edge { x, y0, y1, slope, winding: if down { 1.0 } else { -1.0 }, next: r.rows[row] })
+    r.rows[row] = id
+    r.first_row = std.num.min(r.first_row, row)
+    r.last_row = std.num.max(r.last_row, y1.ceil().to_u64())
+}
+
+/// Send the shape to `sink` and forget it.
+pub fn Raster.sweep<S: Sink>(mut r: Raster, rule: Rule, mut sink: S) {
+    r.active.clear()
+    for row in r.first_row..r.last_row {
+        let id = r.rows[row]
+        r.rows[row] = NO_EDGE
+        while id != NO_EDGE {
+            r.active.push(id)
+            id = r.edges[id.to_u64()].next
+        }
+        if r.active.is_empty() { continue }
+        r.cover_row(row.to_f32())
+        r.emit_row(rule, r.clip.y0 + row.to_i32(), mut sink)
+    }
+}
+
+/// Add the area of every active edge in this row and drop those that end in it.
+@overflow(wrap)
+fn Raster.cover_row(mut r: Raster, top: f32) {
+    let width = (r.clip.x1 - r.clip.x0).to_f32()
+    let kept: u64 = 0
+    for i in 0..r.active.len() {
+        let id = r.active[i]
+        let e = r.edges[id.to_u64()]
+        let y0 = e.y0.max(top)
+        let y1 = e.y1.min(top + 1.0)
+        let xa = e.x + (y0 - e.y0) * e.slope
+        let xb = e.x + (y1 - e.y0) * e.slope
+        let x0 = xa.min(xb)
+        let x1 = xa.max(xb)
+        let dy = (y1 - y0) * e.winding
+        if x0 >= 0.0 && x1 <= width {
+            cover_line(mut r.cells, mut r.touched, x0, x1, dy)
+        } else if x1 <= 0.0 {
+            cover_line(mut r.cells, mut r.touched, 0.0, 0.0, dy)
+        } else if x0 < width {
+            // What lies left of the clip covers its rows from the first cell
+            // on, and what lies right of it covers nothing that shows.
+            let from = x0.max(0.0)
+            let to = x1.min(width)
+            let per_cell = dy / (x1 - x0)
+            if x0 < 0.0 { cover_line(mut r.cells, mut r.touched, 0.0, 0.0, -x0 * per_cell) }
+            cover_line(mut r.cells, mut r.touched, from, to, (to - from) * per_cell)
+        }
+        if e.y1 > top + 1.0 {
+            r.active[kept] = id
+            kept += 1
+        }
+    }
+    r.active.truncate(kept)
+}
+
+/// A line that goes from `x0` to `x1` while it covers `dy` of the row.
+@inline
+@overflow(wrap)
+fn cover_line(mut cells: Vec<f32>, mut touched: Vec<u64>, x0: f32, x1: f32, dy: f32) {
+    let first = x0.floor()
+    let i = first.to_u64()
+    let end = x1.ceil()
+    if end <= first + 1.0 {
+        let right = dy * (0.5 * (x0 + x1) - first)
+        cells[i] += dy - right
+        cells[i + 1] += right
+        mark(mut touched, i)
+        mark(mut touched, i + 1)
+        return
+    }
+    // The area right of the line, cell by cell: a triangle in the first
+    // cell, equal steps between, and what is left in the last one.
+    let per_cell = dy / (x1 - x0)
+    let x = x0
+    let before: f32 = 0.0
+    let cell = i
+    let edge = first + 1.0
+    while true {
+        let stop = edge.min(x1)
+        let part = (stop - x) * per_cell
+        let right = part * (0.5 * (x + stop) - (edge - 1.0))
+        cells[cell] += before + part - right
+        mark(mut touched, cell)
+        before = right
+        cell += 1
+        if edge >= x1 { break }
+        x = stop
+        edge += 1.0
+    }
+    cells[cell] += before
+    mark(mut touched, cell)
+}
+
+@inline(always)
+@overflow(wrap)
+fn mark(mut touched: Vec<u64>, i: u64) {
+    touched[i >> 6] |= 1u64 << (i & 63)
+}
+
+@overflow(wrap)
+fn Raster.emit_row<S: Sink>(mut r: Raster, rule: Rule, y: i32, mut sink: S) {
+    let left = r.clip.x0
+    let width = (r.clip.x1 - r.clip.x0).to_u64()
+    let sum: f32 = 0.0
+    let x: u64 = 0
+    for w in 0..(width + 2) / 64 + 1 {
+        let bits = r.touched[w]
+        if bits == 0 { continue }
+        r.touched[w] = 0
+        while bits != 0 {
+            let i = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if i > x && x < width {
+                let cover = cover_of(sum, rule)
+                if cover > 0 { sink.span(y, left + x.to_i32(), left + std.num.min(i, width).to_i32(), cover) }
+            }
+            sum += r.cells[i]
+            r.cells[i] = 0.0
+            if i < width {
+                let cover = cover_of(sum, rule)
+                if cover > 0 { sink.span(y, left + i.to_i32(), left + i.to_i32() + 1, cover) }
+            }
+            x = i + 1
+        }
+    }
+    if x < width {
+        let cover = cover_of(sum, rule)
+        if cover > 0 { sink.span(y, left + x.to_i32(), left + width.to_i32(), cover) }
+    }
+}
+
+@inline(always)
+fn cover_of(sum: f32, rule: Rule) -> u32 {
+    let a = sum.abs()
+    if rule is .EvenOdd {
+        a -= 2.0 * (a * 0.5).floor()
+        if a > 1.0 { a = 2.0 - a }
+    }
+    (a.min(1.0) * 255.0 + 0.5).to_u32()
+}

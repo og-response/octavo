@@ -1,0 +1,369 @@
+/// Runs the content of a page and draws it on a canvas.
+namespace octavo
+
+/// Forms inside forms.
+const MAX_FORM_DEPTH: u64 = 32
+/// Forms drawn for one page. Ten forms that each draw the next one ten times
+/// would never end.
+const MAX_FORMS: u64 = 100_000
+/// Saved states, before a file that only saves is stopped.
+const MAX_STATES: u64 = 512
+/// Masks that lie inside each other. Deeper clips are cut to their box only.
+const MAX_MASKS: u64 = 32
+/// Decoded bytes of all forms of one page. A small file can hold a large form
+/// and draw it again and again.
+const MAX_FORM_BYTES: u64 = 536_870_912
+/// Operands kept for one operator. A long text array is the largest there is.
+const MAX_OPERANDS: u64 = 100_000
+
+struct State {
+    ctm: Matrix
+    fill: u32
+    stroke: u32
+    /// 0 to 255.
+    fill_alpha: u32
+    stroke_alpha: u32
+    pen: Pen
+    /// The part of `Painter.dashes` in use.
+    dash_start: u64
+    dash_len: u64
+    dash_phase: f64
+    clip: Clip
+}
+
+pub struct Painter {
+    pub canvas: Canvas
+    priv raster: Raster
+    priv path: Path
+    priv state: State
+    priv saved: Vec<State>
+    priv dashes: Vec<f64>
+    priv operands: Vec<Token>
+    /// A clip takes effect after the path is painted.
+    priv clip_rule: Option<Rule>
+    /// Where the current point is on the page, which `v` curves need.
+    priv last: (f64, f64)
+    /// The forms being drawn now, the outer one first, and how many were drawn.
+    priv open_forms: Vec<pdf.ObjId>
+    priv forms: u64
+    priv form_bytes: u64
+}
+
+pub fn Painter.new(width: u32, height: u32, ctm: Matrix) -> Painter {
+    let canvas = Canvas.new(width, height)
+    let area = canvas.area()
+    Painter {
+        canvas
+        raster: Raster.new()
+        path: Path.new()
+        state: State {
+            ctm
+            fill: 0x0000_00FF
+            stroke: 0x0000_00FF
+            fill_alpha: 255
+            stroke_alpha: 255
+            pen: Pen { width: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
+            dash_start: 0
+            dash_len: 0
+            dash_phase: 0.0
+            clip: Clip { area, mask: NO_MASK }
+        }
+        saved: []
+        dashes: []
+        operands: []
+        clip_rule: .None
+        last: (0.0, 0.0)
+        open_forms: []
+        forms: 0
+        form_bytes: 0
+    }
+}
+
+
+/// Draw `data`, whose names stand in `resources`.
+pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
+    let floor = p.saved.len()
+    // States past the limit are not saved, and their `Q` gives nothing back.
+    let unsaved: u64 = 0
+    let scan = Scanner { at: 0 }
+    p.operands.clear()
+    while true {
+        match scan.next(data) {
+            .End => break
+            .Op(code) => {
+                match code {
+                    OP_SAVE => { if p.saved.len() < floor + MAX_STATES { p.saved.push(p.state.clone()) } else { unsaved += 1 } }
+                    OP_RESTORE => { if unsaved > 0 { unsaved -= 1 } else if p.saved.len() > floor { p.restore() } }
+                    OP_OBJECT => p.draw_object(mut file, resources, data)
+                    OP_EXT_STATE => p.set_ext_state(mut file, resources, data)
+                    OP_INLINE_DATA => skip_inline_image(mut scan, data)
+                    _ => p.execute(code)
+                }
+                p.operands.clear()
+            }
+            t => { if p.operands.len() < MAX_OPERANDS { p.operands.push(t) } }
+        }
+    }
+    while p.saved.len() > floor { p.restore() }
+}
+
+fn Painter.restore(mut p: Painter) {
+    let .Some(s) = (try p.saved.pop()).ok() else { return }
+    p.dashes.truncate(s.dash_start + s.dash_len)
+    p.canvas.masks.truncate(masks_of(s))
+    p.state = s
+}
+
+/// How many masks a state needs: its own and the ones before it.
+fn masks_of(s: State) -> u64 { if s.clip.mask == NO_MASK { 0 } else { s.clip.mask.to_u64() + 1 } }
+
+/// Operand `i`, 0 when it is missing or no number.
+fn Painter.arg(p: Painter, i: u64) -> f64 {
+    if i < p.operands.len() && p.operands[i] is .Number(n) { n } else { 0.0 }
+}
+
+fn Painter.to_px(p: Painter, x: f64, y: f64) -> Point { p.state.ctm.apply(x, y) }
+
+fn Painter.execute(mut p: Painter, code: u32) {
+    match code {
+        OP_CONCAT => {
+            let m = Matrix { a: p.arg(0), b: p.arg(1), c: p.arg(2), d: p.arg(3), e: p.arg(4), f: p.arg(5) }
+            if p.operands.len() >= 6 { p.state.ctm = m.then(p.state.ctm) }
+        }
+        OP_LINE_WIDTH => p.state.pen.width = p.arg(0)
+        OP_CAP => p.state.pen.cap = cap_of(p.arg(0))
+        OP_JOIN => p.state.pen.join = join_of(p.arg(0))
+        OP_MITER => p.state.pen.miter = p.arg(0)
+        OP_DASH => p.set_dash()
+        OP_MOVE => {
+            p.last = (p.arg(0), p.arg(1))
+            p.path.move_to(p.to_px(p.last.0, p.last.1))
+        }
+        OP_LINE => {
+            p.last = (p.arg(0), p.arg(1))
+            p.path.line_to(p.to_px(p.last.0, p.last.1))
+        }
+        OP_CURVE => p.curve(p.to_px(p.arg(0), p.arg(1)), p.to_px(p.arg(2), p.arg(3)), 4)
+        OP_CURVE_FROM => p.curve(p.to_px(p.last.0, p.last.1), p.to_px(p.arg(0), p.arg(1)), 2)
+        OP_CURVE_TO => p.curve(p.to_px(p.arg(0), p.arg(1)), p.to_px(p.arg(2), p.arg(3)), 2)
+        OP_CLOSE => p.path.close()
+        OP_RECT => {
+            let (x, y, w, h) = (p.arg(0), p.arg(1), p.arg(2), p.arg(3))
+            p.add_rect(x, y, x + w, y + h)
+            p.last = (x, y)
+        }
+        OP_STROKE => p.paint(.None, true)
+        OP_CLOSE_STROKE => {
+            p.path.close()
+            p.paint(.None, true)
+        }
+        OP_FILL | OP_FILL_OLD => p.paint(.Some(.NonZero), false)
+        OP_FILL_ODD => p.paint(.Some(.EvenOdd), false)
+        OP_BOTH => p.paint(.Some(.NonZero), true)
+        OP_BOTH_ODD => p.paint(.Some(.EvenOdd), true)
+        OP_CLOSE_BOTH => {
+            p.path.close()
+            p.paint(.Some(.NonZero), true)
+        }
+        OP_CLOSE_BOTH_ODD => {
+            p.path.close()
+            p.paint(.Some(.EvenOdd), true)
+        }
+        OP_NO_PAINT => p.paint(.None, false)
+        OP_CLIP => p.clip_rule = .Some(.NonZero)
+        OP_CLIP_ODD => p.clip_rule = .Some(.EvenOdd)
+        OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED => { if p.color() is .Some(c) { p.state.fill = c } }
+        OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE => {
+            if p.color() is .Some(c) { p.state.stroke = c }
+        }
+        OP_SPACE => p.state.fill = 0x0000_00FF
+        OP_SPACE_STROKE => p.state.stroke = 0x0000_00FF
+        _ => {}
+    }
+}
+
+fn cap_of(n: f64) -> Cap { if n == 1.0 { .Round } else if n == 2.0 { .Square } else { .Butt } }
+
+fn join_of(n: f64) -> Join { if n == 1.0 { .Round } else if n == 2.0 { .Bevel } else { .Miter } }
+
+/// The curve's end is at operand `end`.
+fn Painter.curve(mut p: Painter, c1: Point, c2: Point, end: u64) {
+    p.last = (p.arg(end), p.arg(end + 1))
+    p.path.cubic_to(c1, c2, p.to_px(p.last.0, p.last.1))
+}
+
+fn Painter.add_rect(mut p: Painter, x0: f64, y0: f64, x1: f64, y1: f64) {
+    p.path.move_to(p.to_px(x0, y0))
+    p.path.line_to(p.to_px(x1, y0))
+    p.path.line_to(p.to_px(x1, y1))
+    p.path.line_to(p.to_px(x0, y1))
+    p.path.close()
+}
+
+/// The color that the operands name, by how many there are.
+fn Painter.color(p: Painter) -> Option<u32> {
+    match p.operands.len() {
+        1 => { if p.operands[0] is .Number(g) { .Some(pack_rgb(g, g, g)) } else { .None } }
+        3 => .Some(pack_rgb(p.arg(0), p.arg(1), p.arg(2)))
+        4 => .Some(pack_cmyk(p.arg(0), p.arg(1), p.arg(2), p.arg(3)))
+        _ => .None
+    }
+}
+
+fn Painter.set_dash(mut p: Painter) {
+    // The dashes of saved states stay, and the ones before in this state go.
+    let n = p.saved.len()
+    let start = if n == 0 { 0 } else { p.saved[n - 1].dash_start + p.saved[n - 1].dash_len }
+    p.dashes.truncate(start)
+    let phase: f64 = 0.0
+    let inside = false
+    for t in p.operands {
+        match t {
+            .ArrayOpen => inside = true
+            .ArrayClose => inside = false
+            .Number(n) => { if inside { p.dashes.push(n) } else { phase = n } }
+            _ => {}
+        }
+    }
+    p.state.dash_start = start
+    p.state.dash_len = p.dashes.len() - start
+    p.state.dash_phase = phase
+}
+
+/// The dash of a graphics state object: an array of its lengths and the phase.
+fn Painter.set_dash_object(mut p: Painter, mut file: File, pair: pdf.ObjId) {
+    let .Some(list) = file.item(pair, 0) else { return }
+    p.operands.clear()
+    p.operands.push(.ArrayOpen)
+    for i in 0..std.num.min(file.array_len(list), MAX_OPERANDS) {
+        if file.item(list, i) is .Some(id) { p.operands.push(.Number(file.number(id) ?? 0.0)) }
+    }
+    p.operands.push(.ArrayClose)
+    if file.item(pair, 1) is .Some(id) { p.operands.push(.Number(file.number(id) ?? 0.0)) }
+    p.set_dash()
+}
+
+/// Fill and stroke the path, cut the clip with it if that was asked, and drop it.
+fn Painter.paint(mut p: Painter, fill: Option<Rule>, stroke: bool) {
+    let area = p.state.clip.area
+    if !p.path.is_empty() && !area.is_empty() {
+        p.canvas.mask = p.state.clip.mask
+        if fill is .Some(rule) {
+            p.canvas.color = p.state.fill
+            p.canvas.alpha = p.state.fill_alpha
+            p.raster.begin(area)
+            p.raster.add_path(p.path)
+            p.raster.sweep(rule, mut p.canvas)
+        }
+        if stroke {
+            p.canvas.color = p.state.stroke
+            p.canvas.alpha = p.state.stroke_alpha
+            p.raster.begin(area)
+            let dash = p.dashes.view_of()[p.state.dash_start..(p.state.dash_start + p.state.dash_len)]
+            p.raster.add_stroke(p.path, p.state.pen, p.state.ctm, dash, p.state.dash_phase)
+            p.raster.sweep(.NonZero, mut p.canvas)
+        }
+    }
+    if p.clip_rule is .Some(rule) { p.cut_clip(rule) }
+    p.clip_rule = .None
+    p.path.clear()
+}
+
+fn Painter.cut_clip(mut p: Painter, rule: Rule) {
+    let clip = p.state.clip
+    if p.path.as_rect() is .Some(r) {
+        p.state.clip.area = clip.area.intersect(r)
+        return
+    }
+    let area = clip.area.intersect(p.path.bounds())
+    p.state.clip.area = area
+    if area.is_empty() || p.canvas.masks.len() >= MAX_MASKS { return }
+    let m = Mask.new(area)
+    p.raster.begin(area)
+    p.raster.add_path(p.path)
+    p.raster.sweep(rule, mut m)
+    if clip.mask != NO_MASK { m.multiply(p.canvas.masks[clip.mask.to_u64()]) }
+    let n = p.saved.len()
+    p.canvas.masks.truncate(if n == 0 { 0 } else { masks_of(p.saved[n - 1]) })
+    p.state.clip.mask = p.canvas.masks.len().to_u32()
+    p.canvas.masks.push(move m)
+}
+
+/// The object that operand 0 names in a part of the resources.
+fn Painter.named(p: Painter, mut file: File, resources: Option<pdf.ObjId>, part: [u8], data: [u8]) -> Option<pdf.ObjId> {
+    if p.operands.is_empty() { return .None }
+    let .Name { start, end } = p.operands[p.operands.len() - 1] else { return .None }
+    let .Some(res) = resources else { return .None }
+    let .Some(dict) = file.get(res, part) else { return .None }
+    file.get(dict, data[start..end])
+}
+
+fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
+    let .Some(gs) = p.named(mut file, resources, "ExtGState", data) else { return }
+    if file.get_number(gs, "ca") is .Some(a) { p.state.fill_alpha = to_byte(a) }
+    if file.get_number(gs, "CA") is .Some(a) { p.state.stroke_alpha = to_byte(a) }
+    if file.get_number(gs, "LW") is .Some(w) { p.state.pen.width = w }
+    if file.get_number(gs, "LC") is .Some(c) { p.state.pen.cap = cap_of(c) }
+    if file.get_number(gs, "LJ") is .Some(j) { p.state.pen.join = join_of(j) }
+    if file.get_number(gs, "ML") is .Some(m) { p.state.pen.miter = m }
+    if file.get(gs, "D") is .Some(pair) { p.set_dash_object(mut file, pair) }
+}
+
+fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
+    let .Some(object) = p.named(mut file, resources, "XObject", data) else { return }
+    let .Some(kind) = file.get(object, "Subtype") else { return }
+    if file.is_name(kind, "Form") { p.draw_form(mut file, object, resources) }
+}
+
+fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources: Option<pdf.ObjId>) {
+    if p.open_forms.len() >= MAX_FORM_DEPTH || p.forms >= MAX_FORMS || p.form_bytes >= MAX_FORM_BYTES { return }
+    // A form that draws itself would never end.
+    if p.open_forms.contains(form) { return }
+    let .Some(content) = file.stream(form) else { return }
+    p.open_forms.push(form)
+    p.forms += 1
+    p.form_bytes += content.len()
+    p.saved.push(p.state.clone())
+    let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    if file.get(form, "Matrix") is .Some(m) {
+        if file.numbers(m, mut v) {
+            p.state.ctm = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }.then(p.state.ctm)
+        }
+    }
+    if file.get(form, "BBox") is .Some(b) {
+        if file.rect(b) is .Some(r) {
+            p.path.clear()
+            p.add_rect(r.x0, r.y0, r.x1, r.y1)
+            p.cut_clip(.NonZero)
+            p.path.clear()
+        }
+    }
+    let own = file.get(form, "Resources")
+    p.run(mut file, if own is .Some(_) { own } else { resources }, content)
+    p.restore()
+    p.open_forms.truncate(p.open_forms.len() - 1)
+}
+
+/// Go past the data of an inline image, to the end of its `EI`.
+fn skip_inline_image(mut scan: Scanner, data: [u8]) {
+    let i = scan.at + 1
+    while i + 1 < data.len() {
+        if data[i] == 'E' && data[i + 1] == 'I' && is_content(data, i + 2) {
+            scan.at = i + 2
+            return
+        }
+        i += 1
+    }
+    scan.at = data.len()
+}
+
+/// Whether content goes on at `at`: a space and then readable text, which
+/// the data of a picture is not for long.
+fn is_content(data: [u8], at: u64) -> bool {
+    if at >= data.len() { return true }
+    if !is_space(data[at]) { return false }
+    for b in data[at..std.num.min(at + 12, data.len())] {
+        if !is_space(b) && (b < ' ' || b > '~') { return false }
+    }
+    true
+}

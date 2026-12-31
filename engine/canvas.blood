@@ -1,0 +1,121 @@
+/// The picture of a page, and the clip and the color that drawing goes through.
+namespace octavo
+
+/// Opaque pixels, `0xRRGGBBAA` each, as Ovel's frame buffer has them.
+pub struct Bitmap {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u32>
+}
+
+/// Coverage of a box of pixels, one byte each.
+pub struct Mask {
+    pub area: Box
+    pub cover: Vec<u8>
+}
+
+pub fn Mask.new(area: Box) -> Mask {
+    Mask { area, cover: Vec.filled((area.x1 - area.x0).to_u64() * (area.y1 - area.y0).to_u64(), 0) }
+}
+
+/// Where row `y` of the mask starts, for a pixel at the left of the area.
+@inline(always)
+fn Mask.row(m: Mask, y: i32) -> u64 {
+    (y - m.area.y0).to_u64() * (m.area.x1 - m.area.x0).to_u64()
+}
+
+/// Keep only what `outer` lets through. It covers all of this mask.
+fn Mask.multiply(mut m: Mask, outer: Mask) {
+    let width = (m.area.x1 - m.area.x0).to_u64()
+    for y in m.area.y0..m.area.y1 {
+        let at = m.row(y)
+        let from = outer.row(y) + (m.area.x0 - outer.area.x0).to_u64()
+        for i in 0..width { m.cover[at + i] = scale255(m.cover[at + i].to_u32(), outer.cover[from + i].to_u32()).to_u8() }
+    }
+}
+
+impl Sink for Mask {
+    fn span(mut s: Mask, y: i32, x0: i32, x1: i32, cover: u32) {
+        let at = s.row(y)
+        let from = at + (x0 - s.area.x0).to_u64()
+        let row = s.cover.items.slice_mut(from, from + (x1 - x0).to_u64())
+        row.fill(cover.to_u8())
+    }
+}
+
+/// What shows of a drawing: a box, and a mask inside it when the clip is no box.
+@derive(Copy, Eq, Show)
+pub struct Clip {
+    pub area: Box
+    /// Which of the canvas's masks, `NO_MASK` for none.
+    pub mask: u32
+}
+
+pub const NO_MASK: u32 = 0xFFFF_FFFF
+
+pub struct Canvas {
+    pub bitmap: Bitmap
+    pub masks: Vec<Mask>
+    /// The mask that spans go through now.
+    pub mask: u32
+    /// The color of the spans, `0xRRGGBBFF`, and how opaque it is, 0 to 255.
+    pub color: u32
+    pub alpha: u32
+}
+
+pub fn Canvas.new(width: u32, height: u32) -> Canvas {
+    Canvas {
+        bitmap: Bitmap { width, height, pixels: Vec.filled(width.to_u64() * height.to_u64(), 0xFFFF_FFFF) }
+        masks: []
+        mask: NO_MASK
+        color: 0x0000_00FF
+        alpha: 255
+    }
+}
+
+pub fn Canvas.area(c: Canvas) -> Box {
+    Box { x0: 0, y0: 0, x1: c.bitmap.width.to_i32(), y1: c.bitmap.height.to_i32() }
+}
+
+/// `a * b / 255` for two values of 0 to 255, right at both ends.
+@inline(always)
+@overflow(wrap)
+fn scale255(a: u32, b: u32) -> u32 {
+    let t = a * b + 128
+    (t + (t >> 8)) >> 8
+}
+
+/// `src` over the opaque `dst`, `alpha` of 0 to 255.
+@inline(always)
+@overflow(wrap)
+fn over(dst: u32, src: u32, alpha: u32) -> u32 {
+    let a = alpha + (alpha >> 7)
+    let k = 256 - a
+    let rb = ((src >> 8) & 0x00FF_00FF) * a + ((dst >> 8) & 0x00FF_00FF) * k
+    let g = (src & 0x00FF_0000) * a / 256 + (dst & 0x00FF_0000) / 256 * k
+    (rb & 0xFF00_FF00) | (g & 0x00FF_0000) | 0xFF
+}
+
+impl Sink for Canvas {
+    @overflow(wrap)
+    fn span(mut s: Canvas, y: i32, x0: i32, x1: i32, cover: u32) {
+        let n = (x1 - x0).to_u64()
+        let at = y.to_u64() * s.bitmap.width.to_u64() + x0.to_u64()
+        let alpha = scale255(cover, s.alpha)
+        let color = s.color
+        if s.mask == NO_MASK {
+            let row = s.bitmap.pixels.items.slice_mut(at, at + n)
+            if alpha == 255 {
+                row.fill(color)
+            } else {
+                for i in 0..row.len() { row[i] = over(row[i], color, alpha) }
+            }
+            return
+        }
+        let m = s.masks[s.mask.to_u64()]
+        let from = m.row(y) + (x0 - m.area.x0).to_u64()
+        let through = m.cover.view_of()[from..(from + n)]
+        let row = s.bitmap.pixels.items.slice_mut(at, at + n)
+        for i in 0..row.len() { row[i] = over(row[i], color, scale255(through[i].to_u32(), alpha)) }
+    }
+}
