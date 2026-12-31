@@ -141,7 +141,7 @@ fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // The question about the signature is answered first.
-    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
+    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_) { return }
     // A text that is still being typed counts, once it is on its page.
     r.end_writing(mut host, true)
     if r.after == .Some(.Quit) {
@@ -163,14 +163,12 @@ fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
 }
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
-    r.confirm = .Some(after.clone())
-    r.card = .None
-    r.dialog = .None
-    r.close_menus(mut host)
-    r.n.tip.hide(mut host.tree)
-    r.rest = 0.0
-    r.place_confirm(mut host)
-    host.input.focus(r.n.ask.save)
+    // Asked again while it is open: what comes after is the newer one.
+    if r.confirm is .Some(_) {
+        r.confirm = .Some(after.clone())
+        return
+    }
+    r.put_question(mut host, .Confirm(after.clone()))
 }
 
 fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
@@ -184,15 +182,19 @@ fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After
 fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
     let .Some(after) = std.mem.replace(mut r.confirm, .None) else { return }
     host.input.focus(NONE)
+    r.place_confirm(mut host)
+    // What is not to be saved drops the saves that wait to be asked about.
+    if which == 1 { r.drop_held_saves() }
     if which > 1 {
         r.after = .None
-        return
+        return r.next_question(mut host)
     }
     // A text that is still typed is dropped with the rest, not sent again.
     if which == 1 { r.end_writing(mut host, false) }
     r.after = .Some(after)
     r.keeping = which == 0
     r.discard = which == 1
+    r.next_question(mut host)
     r.proceed(mut host)
 }
 

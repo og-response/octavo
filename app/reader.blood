@@ -35,16 +35,13 @@ enum Wish {
     Change(Change)
     Undo
     Redo
-    Save { path: str, fresh: bool, flatten: bool }
-    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
+    Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
+    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed = Allowed {} }
     /// Ask the user for a picture, which comes back as a `File` event.
     ChoosePicture
     ReadPicture(str)
     /// List the text blocks, or the links, of a page.
     Blocks(u64)
-    /// The answer about the signature, for the save that follows.
-    Erase(bool)
-    Overwrite(str)
     Links(u64)
     /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
     ChooseInsert
@@ -163,9 +160,13 @@ struct Reader {
     confirm: Option<After>
     /// The path of a save that waits to hear what may break the signature, and
     /// whether it must be a new file.
-    erase_ask: Option<(str, bool)> = .None
+    erase_ask: Option<SaveReq> = .None
     /// The save that waits to hear whether another program's one may go.
-    over_ask: Option<str> = .None
+    over_ask: Option<SaveReq> = .None
+    /// What waits to hear whether a signature may be lost.
+    sign_ask: Option<SignAsk> = .None
+    /// Questions that wait for the open one to be answered.
+    held: Vec<Question> = []
     /// The items as the worker last told them.
     told_items: Vec<Item> = []
     /// Where the link under the pointer leads, empty over none.
@@ -464,6 +465,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.confirm = .None
     r.erase_ask = .None
     r.over_ask = .None
+    r.sign_ask = .None
+    r.held.clear()
     r.told_items.clear()
     r.over_link = ""
     r.after = .None
@@ -629,8 +632,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             }
             r.proceed(mut host)
         }
-        .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
-        .AskOverwrite { path } => r.ask_overwrite(mut host, path)
+        .AskErase { path, fresh, flatten, allow } => r.put_question(mut host, .Erase(SaveReq { path: path.clone(), fresh, flatten, allow }))
+        .AskOverwrite { path, fresh, flatten, allow } => r.put_question(mut host, .Over(SaveReq { path: path.clone(), fresh, flatten, allow }))
+        .AskFix { path, fresh, allow } => r.put_question(mut host, .Sign(.Fix(SaveReq { path: path.clone(), fresh, flatten: true, allow })))
+        .AskPart { path, pages, fresh, source, allow } => r.put_question(mut host, .Sign(.Part { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow }))
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

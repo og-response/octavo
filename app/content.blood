@@ -305,7 +305,7 @@ fn Reader.take_back(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Op
     let held = host.input.focused
     r.start_writing(mut host, Writing { page: i.page, x: i.x0, y: i.y0, id: i.id, field: "" }, text)
     // An open question keeps the keys.
-    if r.confirm is .Some(_) { host.input.focus(held) }
+    if r.asks_now() { host.input.focus(held) }
 }
 
 /// Give back the box of a text field whose value was refused, with the value.
@@ -376,7 +376,7 @@ fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: O
     let held = host.input.focused
     r.start_writing(mut host, Writing { page, x: rect.x0, y: rect.y0, id: 0, field: "", block: .Some(block), stamp, lines }, typed)
     // An open question keeps the keys.
-    if r.confirm is .Some(_) { host.input.focus(held) }
+    if r.asks_now() { host.input.focus(held) }
 }
 
 /// Letters typed while a block is picked take its place. False without one.

@@ -15,7 +15,7 @@ fn Reader.frame_areas(r: Reader, host: ovel.host.HeadlessHost) -> Vec<ovel_windo
     let t = host.tree
     let (w, h) = host.size()
     let open = r.open_menu_at() is .Some(_) || r.n.menu.is_open()
-    let over = r.card is .Some(_) || r.dialog is .Some(_) || r.signing is .Some(_) || r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_)
+    let over = r.card is .Some(_) || r.dialog is .Some(_) || r.signing is .Some(_) || r.asks_now()
     out.push(ovel_window.FrameArea { part: .Drag, x: 0.0, y: 0.0, w, h: BAR })
     if open || over { out.push(ovel_window.FrameArea { part: .Client, x: 0.0, y: 0.0, w, h }) }
     if !open && !over {

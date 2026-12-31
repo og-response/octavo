@@ -84,12 +84,10 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Quit | .PickTab(_) | .CloseTab(_) | .NewTab | .Exit => {}
                 .Forget => { let _ = asks.send(Job { tab, ask: .None }) }
                 .Change(c) => { let _ = asks.send(Job { tab, ask: .Some(.Change(c.clone())) }) }
-                .Erase(erase) => { let _ = asks.send(Job { tab, ask: .Some(.Erase(erase)) }) }
-                .Overwrite(path) => { let _ = asks.send(Job { tab, ask: .Some(.Overwrite(path.clone())) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
                 .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }
-                .Save { path, fresh, flatten } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten }) }) }
-                .Extract { path, pages, fresh, source } => { let _ = asks.send(Job { tab, ask: .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() }) }) }
+                .Save { path, fresh, flatten, allow } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten, allow }) }) }
+                .Extract { path, pages, fresh, source, allow } => { let _ = asks.send(Job { tab, ask: .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow }) }) }
                 .WindowMin => window.minimize()
                 .WindowMax => window.toggle_maximize()
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
