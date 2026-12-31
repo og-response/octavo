@@ -320,10 +320,14 @@ fn Reader.hear_saved(mut r: Reader, path: str) {
     r.set_dirty(false)
     let said = if r.removed { "Saved ${r.name}; removed content is erased" } else { "Saved ${r.name}" }
     // It stays to be read: the file looks other than what it holds.
-    for f in r.fields {
-        if !f.unshown.is_empty() { return r.say(.Bad, "$said. ${unshown_words(f)}", folder_of(path)) }
-    }
+    if r.unshown_said() is .Some(lacking) { return r.say(.Bad, "$said. $lacking", folder_of(path)) }
     r.say(.Done, said, folder_of(path))
+}
+
+/// What is said of the first box that cannot show all of its value.
+fn Reader.unshown_said(r: Reader) -> Option<str> {
+    for f in r.fields { if !f.unshown.is_empty() { return .Some(unshown_words(f)) } }
+    .None
 }
 
 /// What the user is told of a box that cannot show all of its value.

@@ -78,6 +78,10 @@ const MAX_CHOICES: u64 = 10_000
 /// The key of an appearance that lacks signs of the value, and holds them.
 const UNSHOWN: str = "OctavoUnshown"
 
+/// The key of a form that says `NeedAppearances` only for such appearances,
+/// and not because its other pictures are out of date.
+const ASKED: str = "OctavoAsked"
+
 const READ_ONLY: i64 = 0x1
 const MULTILINE: i64 = 0x1000
 const PASSWORD: i64 = 0x2000
@@ -457,7 +461,6 @@ fn Editor.set_text_now(mut e: Editor, name: str, value: str) needs { SystemFonts
         e.hold(n, if secret { Value.Null } else { text_value(value) })
     }
     e.settle_form(name)?
-    e.ask_readers(name)
 }
 
 /// Choose values of the list or drop-down field `name`, by what they hold or
@@ -518,7 +521,6 @@ fn Editor.set_choice_now(mut e: Editor, name: str, values: [str]) needs { System
         }
     }
     e.settle_form(name)?
-    e.ask_readers(name)
 }
 
 /// Turn the check box `name` on or off.
@@ -588,40 +590,47 @@ fn Editor.gen_of(e: Editor, n: Node, k: u64) -> u16 {
     0
 }
 
+/// Whether the form says that its pictures are out of date, and not only that
+/// some lack signs.
+fn Editor.out_of_date(mut e: Editor, form: [Entry]) -> bool {
+    !has_key(form, ASKED) && e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)
+}
+
 /// Take away what would make a reader draw the form in another way, and draw
 /// the fields that only such a reader would have shown.
 fn Editor.settle_form(mut e: Editor, changed: str) needs { SystemFonts } fails { EditError } {
-    let (num, gen, catalog) = e.catalog()
-    let held = value_in(catalog, "AcroForm")
-    let form = entries_of(e.resolve(held.clone()))
-    if !has_key(form, "NeedAppearances") && !has_key(form, "XFA") { return }
-    let asked = e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)
-    drop_key(mut form, "NeedAppearances")
-    drop_key(mut form, "XFA")
-    if held is .Ref { num: own, gen: own_gen } {
-        e.put(own, own_gen, .Dict(form))
-    } else {
-        set_key(mut catalog, "AcroForm", .Dict(form))
-        e.put(num, gen, .Dict(catalog))
+    let form = e.form()
+    if has_key(form, "XFA") || has_key(form, "NeedAppearances") && !has_key(form, ASKED) {
+        let asked = e.out_of_date(form)
+        drop_key(mut form, "NeedAppearances")
+        drop_key(mut form, ASKED)
+        drop_key(mut form, "XFA")
+        e.put_form(move form)
+        if asked && e.draw_missing(.Some(changed.clone()), .All, .None)? {
+            // A field could not be drawn: others still have to be told to do it.
+            let again = e.form()
+            set_key(mut again, "NeedAppearances", .Bool(true))
+            e.put_form(move again)
+        }
     }
-    if asked && e.draw_missing(changed, .All, .None)? {
-        // A field could not be drawn: others still have to be told to do it.
-        let again = entries_of(e.resolve(value_in(entries_of(e.load(num)), "AcroForm")))
-        set_key(mut again, "NeedAppearances", .Bool(true))
-        e.put_form(move again)
-    }
+    e.keep_asking()
 }
 
-/// When the pictures of the field `name` lack signs of its value, tell readers
-/// to draw it with fonts of their own.
-fn Editor.ask_readers(mut e: Editor, name: str) {
+/// Tell readers to draw the form with fonts of their own while some picture
+/// lacks signs of its value, and no longer.
+fn Editor.keep_asking(mut e: Editor) {
     let lacking = false
-    for n in move e.read_fields() {
-        if n.field.name == name && !n.field.unshown.is_empty() { lacking = true }
-    }
-    if !lacking { return }
+    for n in move e.read_fields() { if !n.field.unshown.is_empty() { lacking = true } }
     let form = e.form()
-    set_key(mut form, "NeedAppearances", .Bool(true))
+    if lacking && !(e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)) {
+        set_key(mut form, "NeedAppearances", .Bool(true))
+        set_key(mut form, ASKED, .Bool(true))
+    } else if !lacking && has_key(form, ASKED) {
+        drop_key(mut form, "NeedAppearances")
+        drop_key(mut form, ASKED)
+    } else {
+        return
+    }
     e.put_form(move form)
 }
 
@@ -706,7 +715,7 @@ fn Editor.check_choice(mut e: Editor, n: Node) fails { EditError } {
 /// field that was drawn already. A field that cannot be drawn keeps the
 /// picture it has; true when one has none. That fails when `must`, as the
 /// value would not show.
-fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> bool needs { SystemFonts } fails { EditError } {
+fn Editor.draw_missing(mut e: Editor, skip: Option<str>, redraw: Redraw, must: Must) -> bool needs { SystemFonts } fails { EditError } {
     let left = false
     for n in move e.read_fields() {
         if !(n.field.kind is .Text | .Combo | .List) {
@@ -721,7 +730,7 @@ fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> 
             }
             continue
         }
-        if n.field.name == skip || n.field.values.is_empty() { continue }
+        if skip is .Some(drawn) && n.field.name == drawn || n.field.values.is_empty() { continue }
         let missing = false
         for box in n.boxes {
             let dict = entries_of(e.load(box))
@@ -735,7 +744,8 @@ fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> 
         let drawn = try e.draw_value(n)
         if drawn is .Err(why) && (missing || lacking) {
             if must.holds(n.field) { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
-            left = true
+            // One that lacks signs has its picture.
+            if missing { left = true }
         }
     }
     left
@@ -1114,24 +1124,34 @@ fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64], lacking: Lackin
     let style = e.field_style(n.look)
     let labels: Vec<str> = []
     for c in n.field.choices { labels.push(c.label.clone()) }
-    let (labels, unshown) = e.drawable(labels, style.face, lacking)
-    let font = e.font_for(labels, style.face)?
+    // Only the lines that some box shows are written.
+    let spans: Vec<(u64, u64, u64)> = []
+    let seen: Vec<u64> = []
+    let size = if style.size > 0.0 { style.size } else { 12.0 }
+    let step = size * LINE_HEIGHT
     for k in 0..n.boxes.len() {
         let dict = entries_of(e.load(n.boxes[k]))
         let .Some(frame) = e.frame_of(dict, false) else { continue }
-        let size = if style.size > 0.0 { style.size } else { 12.0 }
-        let step = size * LINE_HEIGHT
-        let pad = frame.border + 2.0
         let visible = std.num.max(((frame.height - 2.0 * frame.border) / step).max(1.0).min(10_000.0).to_u64(), 1)
         // The first chosen line is brought into view.
         let top: u64 = 0
         if !chosen.is_empty() && chosen[0] >= visible { top = chosen[0] + 1 - visible }
+        let end = std.num.min(labels.len(), top + visible + 1)
+        for l in top..end { if !has_place(seen, l) { seen.push(l) } }
+        spans.push((k, top, end))
+    }
+    let (written, unshown) = e.drawable([labels[l].clone() for l in seen], style.face, lacking)
+    let font = e.font_for(written, style.face)?
+    for i in 0..seen.len() { labels[seen[i]] = written[i].clone() }
+    for (k, top, end) in spans {
+        let dict = entries_of(e.load(n.boxes[k]))
+        let .Some(frame) = e.frame_of(dict, false) else { continue }
+        let pad = frame.border + 2.0
         let out = std.bytes.Bytes.new()
         out.push_bytes(frame.around)
         out.push_str("/Tx BMC\nq\n")
         push_op(mut out, [frame.border, frame.border, (frame.width - 2.0 * frame.border).max(0.0), (frame.height - 2.0 * frame.border).max(0.0)], "re")
         out.push_str("W n\n")
-        let end = std.num.min(labels.len(), top + visible + 1)
         for l in top..end {
             if !has_place(chosen, l) { continue }
             out.push_str("0.6 0.75 0.95 rg\n")
@@ -1234,6 +1254,7 @@ fn Editor.shrunk(mut e: Editor, listed: Set<u32>) -> bool {
     let any = !left.is_empty()
     set_key(mut form, "Fields", .Array(left))
     e.put_form(move form)
+    e.keep_asking()
     any
 }
 
@@ -1255,6 +1276,17 @@ fn Editor.forget_boxes(mut e: Editor, i: u64) {
     for num in gone.items_view() { e.put(num, 0, .Null) }
 }
 
+/// Whether a picture on one of the pages `indices` lacks signs.
+fn Editor.lacks_on(mut e: Editor, indices: [u64]) -> bool {
+    for n in move e.read_fields() {
+        if n.field.unshown.is_empty() { continue }
+        for w in n.field.widgets {
+            for i in indices { if w.page == i { return true } }
+        }
+    }
+    false
+}
+
 /// The form of a new document of some pages.
 fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value {
     let form = e.form()
@@ -1266,6 +1298,10 @@ fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value 
     let left = e.pruned(top, stays, .Only, mut c.over, mut seen, 0)
     if left.is_empty() { return .Null }
     drop_key(mut form, "XFA")
+    if has_key(form, ASKED) && !e.lacks_on(indices) {
+        drop_key(mut form, "NeedAppearances")
+        drop_key(mut form, ASKED)
+    }
     e.keep_order(mut form, c.over)
     set_key(mut form, "Fields", .Array(left))
     .Dict(form)

@@ -99,3 +99,12 @@ test "a refused value comes back in its field, and nothing is saved without it" 
     assert !r.saving && r.queue.is_empty()
     assert r.writing is .Some(_) && r.n.writer.content().eq("Ada")
 }
+
+test "a save that leaves remains still says what a box cannot show" {
+    let h = small_window()
+    let r = form_reader(mut h)
+    r.fields[0].unshown = "漢"
+    r.saving = true
+    r.hear(mut h, .SavedWithRemains { path: "f.pdf", why: "" })
+    assert r.notice is .Some(said) && said.text.contains("still in the file") && said.text.contains("cannot show 漢")
+}

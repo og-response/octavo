@@ -182,3 +182,87 @@ test "a computer without fonts holds any value too" {
         assert field.value == "Zoë Ω" && field.unshown == "Ω"
     }
 }
+
+/// A form whose `cost` another program shows formatted, with a text field
+/// besides, and one without a name.
+fn priced_form() -> Vec<u8> {
+    let drawn = "BT /F 10 Tf 2 5 Td (USD 1,000.00) Tj ET"
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cost) /V (1000) /Rect [10 70 190 90] /AP << /N 6 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 40 190 60] >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 180 20] /Resources << /Font << /F 8 0 R >> >> /Length ${drawn.len()} >>\nstream\n$drawn\nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 10 190 30] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ])
+}
+
+/// Whether a file written anew still holds `what`, as it does while the
+/// picture that says it is in use.
+fn keeps(out: [u8], what: str) -> bool fails { Unreadable, EditError } {
+    let e = Editor.open(out.to_vec())?
+    has_text(e.save_compact()?, what)
+}
+
+fn has_text(out: [u8], what: str) -> bool { std.bytes.find(out, 0, out.len(), what) < out.len() }
+
+test "a value that cannot be shown leaves the pictures of the other fields" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(priced_form())?
+        e.set_text("note", "\u{4E00}")?
+        let held = e.save()?
+        assert keeps(held, "USD 1,000.00")?
+        let again = Editor.open(held)?
+        again.set_text("note", "\u{4E8C}")?
+        assert keeps(again.save()?, "USD 1,000.00")?
+        // With the last such value gone, readers are asked nothing more.
+        again.set_text("note", "plain")?
+        let clean = again.save()?
+        let last = Editor.open(clean.clone())?
+        assert keeps(clean, "USD 1,000.00")?
+        let out = last.save_compact()?
+        assert !has_text(out, "/NeedAppearances") && !has_text(out, "/OctavoAsked")
+    }
+}
+
+test "a field without a name is not flattened with signs missing" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(priced_form())?
+        e.set_text("", "\u{4E00}")?
+        assert (try e.flatten()).is_err()
+        assert (try e.flatten_page(0)).is_err()
+    }
+}
+
+test "pages taken out and brought in keep whose request to draw it is" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(priced_form())?
+        e.set_text("note", "\u{4E00}")?
+        let held = e.save()?
+        let other = Editor.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]))?
+        other.insert_pages(1, held, [])?
+        let joined = other.save_compact()?
+        assert has_text(joined, "/NeedAppearances") && has_text(joined, "/OctavoAsked")
+    }
+}
+
+test "a list is marked only for the options that its picture shows" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (town) /Rect [10 50 90 66] /Opt [(Rome) (Oslo) (Kyiv) <FEFF4E00>] >>",
+        ]))?
+        e.set_choice("town", ["Rome"])?
+        assert e.field_named("town")?.unshown == ""
+        e.set_choice("town", ["\u{4E00}"])?
+        assert e.field_named("town")?.unshown == "\u{4E00}"
+    }
+}

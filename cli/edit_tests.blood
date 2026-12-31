@@ -80,3 +80,8 @@ test "the names of a box win over the words that mean off" {
 test "text of a file is printed with nothing that steers a terminal" {
     assert printable("a\u{1B}[2J\u{9B}b\tc\nd") == "a [2J b c d"
 }
+
+test "a warning about a box prints nothing that steers a terminal" {
+    let f = octavo.Field { name: "a\u{9B}b", kind: .Text, value: "", values: [], choices: [], read_only: false, multiple: false, max_length: 0, widgets: [], unshown: "\u{9D}x" }
+    assert unshown_line(f) == "octavo: the box 'a b' keeps its value, but cannot show  x"
+}

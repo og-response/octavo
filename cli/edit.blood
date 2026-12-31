@@ -18,9 +18,13 @@ fn edit(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } 
     std.sys.Fs.write_atomic(args[2], out)?
     if command == "fill" {
         for f in move e.fields() {
-            if !f.unshown.is_empty() { std.sys.Stdio.eprintln("octavo: the box '${f.name}' keeps its value, but cannot show ${f.unshown}") }
+            if !f.unshown.is_empty() { std.sys.Stdio.eprintln(unshown_line(f)) }
         }
     }
+}
+
+fn unshown_line(f: octavo.Field) -> str {
+    "octavo: the box '${printable(f.name)}' keeps its value, but cannot show ${printable(f.unshown)}"
 }
 
 /// Make the change that `args` ask for.
