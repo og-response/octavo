@@ -4,7 +4,7 @@ fn want(page: u64) -> Want { Want { page, scale: 1.0, part: octavo.Crop { x: 0, 
 
 test "a file that is missing or no PDF fails with a reason" {
     let w = Worker.new()
-    provide { std.sys.MemFs } {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
         std.sys.Fs.write("note.txt", std.bytes.of_str("Buy bread"))?
         let Option.Some(.Failed { reason, .. }) = w.take(.Open("note.txt")) else { assert false; return }
         assert reason.eq("It is not a PDF")
@@ -21,7 +21,7 @@ test "each picture is drawn once, also when the window asks before it has it" {
         "<< /Type /Page /Parent 2 0 R >>",
         "<< /Type /Page /Parent 2 0 R >>",
     ])
-    provide { std.sys.MemFs } {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
         std.sys.Fs.write("two.pdf", file)?
         let Option.Some(.Opened { sizes, .. }) = w.take(.Open("two.pdf")) else { assert false; return }
         assert sizes.len() == 2
@@ -36,5 +36,43 @@ test "each picture is drawn once, also when the window asks before it has it" {
         // It let both go, and comes back to page 1.
         assert w.take(.Draw { list: [want(0)], taken: 2 }) is .None
         assert w.draw() is .Some(.Drawn { .. }) && w.draw() is .None
+    }
+}
+
+fn says(s: str) -> str {
+    let content = "BT /F 10 Tf 10 40 Td ($s) Tj ET"
+    "<< /Length ${content.len()} >>\nstream\n$content\nendstream"
+}
+
+test "the worker reads, finds and copies text" {
+    let w = Worker.new()
+    let page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 9 0 R >> >>"
+    let file = octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 60] >>",
+        "$page /Contents 6 0 R >>",
+        "$page /Contents 7 0 R >>",
+        "$page /Contents 8 0 R >>",
+        says("Bread and bread"),
+        says("nothing"),
+        says("more bread"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /Widths [${"500 ".repeat(224)}] >>",
+    ])
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("three.pdf", file)?
+        assert w.take(.Open("three.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Read([2, 0])) is .None && w.take(.Find { what: "bread", from: 1 }) is .None
+        // The pages that show come first.
+        let Option.Some(.Read { page: first, text }) = w.go_on() else { assert false; return }
+        assert first == 2 && text.string(0, 99).eq("more bread")
+        assert w.go_on() is .Some(.Read { .. })
+        assert w.go_on() is .None && !w.is_idle()
+        let Option.Some(.Found { hits, left, .. }) = w.go_on() else { assert false; return }
+        assert hits.len() == 1 && hits[0].page == 2 && left == 1
+        let Option.Some(.Found { hits: rest, left: none, .. }) = w.go_on() else { assert false; return }
+        assert rest.len() == 2 && none == 0 && w.is_idle()
+        let Option.Some(.Copied(s)) = w.take(.Copy(Stretch { from: Place { page: 0, letter: 10 }, to: Place { page: 2, letter: 4 } })) else { assert false; return }
+        assert s.eq("bread\nnothing\nmore")
+        assert w.take(.Find { what: "", from: 0 }) is .None && w.is_idle()
     }
 }

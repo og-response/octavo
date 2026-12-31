@@ -16,12 +16,21 @@ enum Ask {
     /// Draw these, the first one first, and forget the list before. `taken`
     /// counts the pictures the window had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
+    /// Read the text of these pages, and forget the ones before.
+    Read(Vec<u64>)
+    /// Look for `what` on every page, on `from` and the ones after it first. Empty ends the search.
+    Find { what: str, from: u64 }
+    Copy(Stretch)
 }
 
 enum Told {
     Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize> }
     Failed { path: str, reason: str }
     Drawn { want: Want, picture: octavo.Bitmap }
+    Read { page: u64, text: octavo.PageText }
+    /// What one page has of `what`, or none with the last page. `left` pages are still to come.
+    Found { what: str, hits: Vec<Hit>, left: u64 }
+    Copied(str)
 }
 
 struct Worker {
@@ -32,15 +41,31 @@ struct Worker {
     /// The pictures that the window did not have yet when it made the list.
     sent: Vec<Want>
     drawn: u64
+    /// Pages to read, the next one last.
+    unread: Vec<u64>
+    search: Search
 }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0 } }
+struct Search {
+    what: str
+    needle: octavo.Needle
+    /// The next page, and how many there are to come with it.
+    page: u64
+    left: u64
+    found: u64
+}
 
-fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
+fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
+
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], search: Search.none() } }
+
+fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     match ask {
         .Open(path) => {
             w.list.clear()
             w.done = 0
+            w.unread.clear()
+            w.search = Search.none()
             w.document = .None
             .Some(w.open(path))
         }
@@ -51,6 +76,16 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             w.done = 0
             .None
         }
+        .Read(pages) => {
+            w.unread = [pages[pages.len() - 1 - i] for i in 0..pages.len()]
+            .None
+        }
+        .Find { what, from } => {
+            let left = if what.is_empty() || w.document is .None { 0 } else { w.pages() }
+            w.search = Search { needle: octavo.Needle.new(what), what, page: from, left, found: 0 }
+            .None
+        }
+        .Copy(s) => .Some(.Copied(w.gather(s)))
     }
 }
 
@@ -92,18 +127,72 @@ fn Worker.draw(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     .None
 }
 
+fn Worker.pages(w: Worker) -> u64 { if w.document is .Some(d) { d.page_count() } else { 0 } }
+
+/// The text of a page, `.None` when there is no such page.
+fn Worker.text_of(mut w: Worker, page: u64) -> Option<octavo.PageText> needs { octavo.SystemFonts } {
+    if page >= w.pages() { return .None }
+    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let text = document.read_text(page)
+    w.document = .Some(document)
+    .Some(text)
+}
+
+fn Worker.read(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    let .Ok(page) = (try w.unread.pop()) else { return .None }
+    let .Some(text) = w.text_of(page) else { return .None }
+    .Some(.Read { page, text })
+}
+
+/// Search one more page.
+fn Worker.look(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    if w.search.left == 0 { return .None }
+    let page = w.search.page % w.pages()
+    let .Some(text) = w.text_of(page) else { return .None }
+    let hits: Vec<Hit> = []
+    for run in text.find(w.search.needle) {
+        if w.search.found == MAX_HITS { break }
+        let a = text.letters[run.from].area
+        hits.push(Hit { page, run, x: a.x0, y: a.y0 })
+        w.search.found += 1
+    }
+    w.search.page = page + 1
+    w.search.left = if w.search.found == MAX_HITS { 0 } else { w.search.left - 1 }
+    if hits.is_empty() && w.search.left > 0 { return .None }
+    .Some(.Found { what: w.search.what.clone(), hits, left: w.search.left })
+}
+
+fn Worker.gather(mut w: Worker, s: Stretch) -> str needs { octavo.SystemFonts } {
+    let out = ""
+    for page in s.from.page..std.num.min(s.to.page + 1, w.pages()) {
+        let .Some(text) = w.text_of(page) else { break }
+        if page > s.from.page { out.push("\n") }
+        let run = s.on(page)
+        out.push(text.string(run.from, run.to))
+    }
+    out
+}
+
+/// What the window waits for most: pictures, then the text of what shows, then the search.
+fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    if w.done < w.list.len() { return w.draw() }
+    if w.unread.is_empty() { w.look() } else { w.read() }
+}
+
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.unread.is_empty() && w.search.left == 0 }
+
 /// Answer until `asks` is closed. A new question comes before the next picture.
 fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {
     let w = Worker.new()
     while true {
         let answer: Option<Told> = .None
-        if w.done == w.list.len() {
+        if w.is_idle() {
             let ask = (try asks.recv()).ok()
             if ask is .Some(a) { answer = w.take(move a) } else { return }
         } else {
             let next = asks.try_recv()
             if next is .Err(.Closed) { return }
-            if next is .Ok(a) { answer = w.take(move a) } else { answer = w.draw() }
+            if next is .Ok(a) { answer = w.take(move a) } else { answer = w.go_on() }
         }
         if answer is .Some(a) {
             if told.send(move a) is .Err(_) { return }

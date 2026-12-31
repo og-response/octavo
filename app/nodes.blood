@@ -15,11 +15,15 @@ struct Slot {
     shows: Want
 }
 
+/// Lines of text that are marked at once: more than fit on a screen.
+const MARKS: u64 = 600
+
 const NO_WANT: Want = Want { page: NO_PAGE, scale: 0.0, part: octavo.Crop { x: 0, y: 0, width: 0, height: 0 } }
 
 struct Nodes {
     view: u32
     slots: Vec<Slot>
+    marks: Vec<u32>
     thumb: u32
     bar: u32
     line: u32
@@ -32,7 +36,16 @@ struct Nodes {
     smaller: Key
     zoom: u32
     larger: Key
+    search: Key
     light: Key
+    panel_edge: u32
+    panel: u32
+    query: ovel.controls.TextInput
+    /// How many places were found.
+    says: u32
+    hit_before: Key
+    hit_after: Key
+    close: Key
     /// What stands in the middle while there are no pages.
     say: u32
     why: u32
@@ -59,6 +72,12 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
         t.set_visible(sheet, false)
         slots.push(Slot { page: NO_PAGE, paper, sheet, image: ovel.image.NO_IMAGE, shows: NO_WANT })
     }
+    let marks = Vec.with_capacity<u32>(MARKS)
+    for _ in 0..MARKS {
+        let mark = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, SELECTED, 0)
+        t.set_visible(mark, false)
+        marks.push(mark)
+    }
     let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
     t.set_radius(thumb, 1.5)
     let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
@@ -73,14 +92,24 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 26.0, BUTTON, 0, theme.text)
     t.set_radius(zoom, theme.radius)
     let larger = key(mut t, theme, ovel.icons.PLUS, "Larger (Ctrl++)")
+    let search = key(mut t, theme, ovel.icons.SEARCH, "Find (Ctrl+F)")
     let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
     let say = note(mut t, theme.text)
     let why = note(mut t, theme.text_muted)
     let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 70.0, 16.0).node_id
     t.set_fg(choose, ON_ACCENT)
+    let panel_edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(panel_edge, theme.radius + 0.5)
+    let panel = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(panel, theme.radius)
+    let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
+    let says = note(mut t, theme.text_muted)
+    let hit_before = key(mut t, theme, ovel.icons.CHEVRON_UP, "Match before (Shift+F3)")
+    let hit_after = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next match (F3)")
+    let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     menu.popup.hot_bg = theme.surface_alt
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
-    Nodes { view, slots, thumb, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, light, say, why, choose, menu, tip, ring }
+    Nodes { view, slots, marks, thumb, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring }
 }

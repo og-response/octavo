@@ -1,0 +1,192 @@
+/// The text that the user selects, and the marks on the pages for it and for
+/// what a search found.
+namespace octavo_app
+
+/// Before a letter of a page.
+@derive(Copy, Eq, Show)
+struct Place {
+    page: u64
+    letter: u64
+}
+
+/// The text from one place to a later one.
+@derive(Copy, Eq, Show)
+struct Stretch {
+    from: Place
+    to: Place
+}
+
+/// What a press took hold of: a drag selects from it on, in steps of `unit`.
+@derive(Copy)
+struct Grasp {
+    first: Stretch
+    unit: Unit
+    /// Where the pointer is.
+    x: f32
+    y: f32
+}
+
+@derive(Copy, Eq)
+enum Unit {
+    Letter
+    Word
+    Line
+}
+
+/// The text of a page that shows.
+struct PageWords {
+    page: u64
+    text: octavo.PageText
+}
+
+/// Past the last letter of any page.
+const PAGE_END: u64 = 0xFFFF_FFFF
+
+fn Place.before(a: Place, b: Place) -> bool { a.page < b.page || a.page == b.page && a.letter < b.letter }
+
+fn Stretch.is_empty(s: Stretch) -> bool { s.from == s.to }
+
+fn Stretch.with(a: Stretch, b: Stretch) -> Stretch {
+    Stretch { from: if b.from.before(a.from) { b.from } else { a.from }, to: if a.to.before(b.to) { b.to } else { a.to } }
+}
+
+/// The part of it that is on a page.
+fn Stretch.on(s: Stretch, page: u64) -> octavo.Run {
+    if page < s.from.page || page > s.to.page { return octavo.Run { from: 0, to: 0 } }
+    octavo.Run { from: if page == s.from.page { s.from.letter } else { 0 }, to: if page == s.to.page { s.to.letter } else { PAGE_END } }
+}
+
+fn Reader.words(r: Reader, page: u64) -> Option<u64> {
+    for i in 0..r.texts.len() { if r.texts[i].page == page { return .Some(i) } }
+    .None
+}
+
+/// The page under a point of the window, and the point on it.
+fn Reader.point_on_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> (u64, f64, f64) {
+    let px = host.tree.zoom.to_f64()
+    let page = r.sheets.page_at(r.y + (y - BAR).to_f64())
+    let (left, top) = r.corner(host, page)
+    let scale = r.sheets.scale() * px
+    (page, (x.to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
+}
+
+/// The text of `unit` at a point of the window. `.None` until the page is read.
+fn Reader.stretch_at(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32, unit: Unit) -> Option<Stretch> {
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let .Some(i) = r.words(page) else { return .None }
+    let t = r.texts[i].text
+    let run = if unit == .Letter {
+        let edge = t.edge_at(across, down)
+        octavo.Run { from: edge, to: edge }
+    } else {
+        let .Some(letter) = t.letter_at(across, down) else { return .None }
+        if unit == .Word { t.word_at(letter) } else { t.line_at(letter) }
+    }
+    .Some(Stretch { from: Place { page, letter: run.from }, to: Place { page, letter: run.to } })
+}
+
+/// Whether a point of the window is on a letter.
+fn Reader.is_text(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> bool {
+    if !r.has_pages() { return false }
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let .Some(i) = r.words(page) else { return false }
+    let .Some(letter) = r.texts[i].text.letter_at(across, down) else { return false }
+    let a = r.texts[i].text.letters[letter].area
+    across >= a.x0 - 4.0 && across <= a.x1 + 4.0 && down >= a.y0 - 2.0 && down <= a.y1 + 2.0
+}
+
+/// A press on the pages: `clicks` of them take a letter, a word or a line,
+/// and with Shift the selection goes on to there.
+fn Reader.grab(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32, clicks: u32, shift: bool) {
+    if !r.has_pages() { return }
+    let unit = if clicks == 2 { Unit.Word } else if clicks >= 3 { Unit.Line } else { Unit.Letter }
+    let first = r.stretch_at(host, x, y, unit)
+    if shift && r.selection is .Some(s) { first = .Some(Stretch { from: s.from, to: s.from }) }
+    r.selection = first
+    let .Some(f) = first else { return }
+    r.grasp = .Some(Grasp { first: f, unit, x, y })
+    host.input.capture(r.n.view, 0.0)
+    r.pull(host, x, y)
+}
+
+/// The pointer that holds the selection is at a point now.
+fn Reader.pull(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    let .Some(g) = r.grasp else { return }
+    r.grasp = .Some(Grasp { x, y, ..g })
+    if r.stretch_at(host, x, y, g.unit) is .Some(s) { r.selection = .Some(g.first.with(s)) }
+}
+
+/// Scroll while the pointer holds the selection past the view. False when it does not.
+fn Reader.pull_on(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool {
+    let .Some(g) = r.grasp else { return false }
+    let (_, h) = host.size()
+    let past = (g.y - h).max(0.0) - (BAR - g.y).max(0.0)
+    if past == 0.0 { return false }
+    r.scroll_to(host, r.x, r.y + (past * dt).to_f64() * 12.0)
+    // The point stays at the edge, where a page shows.
+    let edge = g.y.max(BAR + 1.0).min(h - 1.0)
+    r.pull(host, g.x, edge)
+    r.grasp = .Some(g)
+    r.settle(mut host)
+    true
+}
+
+fn Reader.select_all(mut r: Reader) {
+    if !r.has_pages() { return }
+    r.selection = .Some(Stretch { from: Place { page: 0, letter: 0 }, to: Place { page: r.sheets.sizes.len() - 1, letter: PAGE_END } })
+}
+
+fn Reader.copy_selection(mut r: Reader) {
+    if r.selection is .Some(s) && !s.is_empty() { r.wishes.push(.Copy(s)) }
+}
+
+/// Keep the text of the pages from `first` to `last`, and ask for what is missing.
+fn Reader.read_pages(mut r: Reader, first: u64, last: u64) {
+    let kept: Vec<PageWords> = []
+    while (try r.texts.pop()) is .Ok(t) { if t.page >= first && t.page <= last { kept.push(move t) } }
+    r.texts = kept
+    let missing = [page for page in first..last + 1 if r.words(page) is .None]
+    if missing != r.reading {
+        if !missing.is_empty() { r.wishes.push(.Read(missing.clone())) }
+        r.reading = missing
+    }
+}
+
+const SELECTED: u32 = 0x2F6FDE55
+const FOUND: u32 = 0xFFC21D5C
+const FOUND_NOW: u32 = 0xFF860080
+
+/// Put the marks over the pages, the ones of the selection first.
+fn Reader.place_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let used: u64 = 0
+    for t in r.texts {
+        if r.selection is .Some(s) { r.mark(mut host, t, s.on(t.page), SELECTED, mut used) }
+        if !r.find.open { continue }
+        for i in r.find.first_on(t.page)..r.find.hits.len() {
+            if r.find.hits[i].page != t.page { break }
+            r.mark(mut host, t, r.find.hits[i].run, if r.find.at == .Some(i) { FOUND_NOW } else { FOUND }, mut used)
+        }
+    }
+    for i in used..r.marked { host.tree.set_visible(r.n.marks[i], false) }
+    r.marked = used
+}
+
+/// A mark on each line of `run` that shows.
+fn Reader.mark(r: Reader, mut host: ovel.host.HeadlessHost, t: PageWords, run: octavo.Run, color: u32, mut used: u64) {
+    if run.from >= run.to { return }
+    let px = host.tree.zoom.to_f64()
+    let (_, h) = host.size()
+    let (left, top) = r.corner(host, t.page)
+    let scale = r.sheets.scale()
+    for b in t.text.boxes(run) {
+        if used == MARKS { return }
+        let y = BAR + (top / px + b.y0 * scale).to_f32()
+        let height = ((b.y1 - b.y0) * scale).to_f32()
+        if y + height < BAR || y > h { continue }
+        let id = r.n.marks[used]
+        let _ = host.tree.set_rect(id, (left / px + b.x0 * scale).to_f32(), y, ((b.x1 - b.x0) * scale).to_f32(), height)
+        host.tree.set_bg(id, color)
+        host.tree.set_visible(id, true)
+        used += 1
+    }
+}
