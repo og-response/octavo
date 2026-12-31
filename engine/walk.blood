@@ -1,0 +1,506 @@
+/// Goes through the content of a page for changing its text: every operator that
+/// shows text with its bytes, the state it ran in, and each of its characters.
+namespace octavo
+
+/// The key in the dictionary of a content stream that marks it as a watermark,
+/// a header or a footer of ours.
+const MARK_KEY: str = "OctavoMark"
+
+/// Why a piece of text cannot be changed.
+const IN_FORM: str = "it is in a drawing that other places may share"
+const IN_MARK: str = "it is a watermark, a header or a footer of Octavo, which is removed as one"
+const IN_HIDDEN: str = "it is hidden text, such as that over a scan"
+const IN_CLIP_MODE: str = "its letters also cut out what is drawn after them"
+const SPELLED: str = "the file spells these words out a second time for readers, which would keep the old ones"
+const BAD_ENCODING: str = "its font is written down the page or splits text in a way that Octavo cannot follow"
+const NO_WIDTHS: str = "its font does not say how wide its letters are"
+const NO_SIZE: str = "its text has no size"
+
+/// Operators of marked content.
+const OP_MARK: u32 = 0x434D42
+const OP_MARK_WITH: u32 = 0x434442
+const OP_MARK_END: u32 = 0x434D45
+
+/// Characters that one page may hold to be changed.
+const MAX_SHOWN: u64 = 500_000
+/// Forms inside forms that are read for their text.
+const MAX_WALK_DEPTH: u64 = 16
+
+/// A part of the operand of an operator that shows text.
+@derive(Copy)
+enum Piece {
+    /// The character `shown`.
+    Code { shown: u64 }
+    /// A number that moves the pen, in thousandths of the size.
+    Gap(f64)
+}
+
+/// A character that an operator shows.
+struct Shown {
+    op: u64
+    /// Where the pen is before it, and how far it moves it, in the space of the text.
+    pen: f64
+    advance: f64
+    /// Its bytes in `Walk.codes`.
+    at: u64
+    len: u64
+    /// As the user sees the page: the start on its line, the direction of the
+    /// line, one long, and the height of the font.
+    x: f64
+    y: f64
+    dx: f64
+    dy: f64
+    width: f64
+    size: f64
+    area: Rect
+    face: Face
+    color: Color
+    text: str
+}
+
+/// An operator that shows text.
+struct ShowOp {
+    /// Its bytes in the content of the page, operands and all.
+    from: u64
+    to: u64
+    code: u32
+    /// The text matrix before its first character, and the matrix of its line.
+    tm: Matrix
+    line: Matrix
+    ctm: Matrix
+    size: f64
+    stretch: f64
+    char_space: f64
+    word_space: f64
+    /// The place of its font among the painter's.
+    font: u64
+    /// The bytes of the operator that chose the font.
+    font_from: u64
+    font_to: u64
+    /// How far the whole operand moves the pen.
+    moved: f64
+    /// The box that what it shows is cut to, as the user sees the page.
+    clip: Rect
+    pieces: Vec<Piece>
+    lock: str
+}
+
+/// What `q` keeps beside the state of the painter.
+@derive(Copy)
+struct Extra {
+    font_from: u64
+    font_to: u64
+    clip: Rect
+}
+
+struct Walk {
+    painter: Painter
+    ops: Vec<ShowOp>
+    shown: Vec<Shown>
+    codes: Vec<u8>
+    /// From the space of the page to what the user sees.
+    view: Matrix
+    /// Page number in the tree of the structure, when the page has one.
+    parents: Option<i64>
+    /// Set when there is more than can be changed.
+    full: bool
+}
+
+const EVERYWHERE: Rect = Rect { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }
+
+/// A part of the content of a page: the stream at `item` of `Contents`.
+@derive(Copy)
+struct StreamPart {
+    item: u64
+    from: u64
+    to: u64
+    marked: bool
+}
+
+/// The content of page `index` with where each stream of it lies. `.None` when
+/// a stream cannot be read, so that a change could lose it.
+fn Document.parts(mut d: Document, index: u64) -> Option<(Vec<u8>, Vec<StreamPart>)> {
+    let data: Vec<u8> = []
+    let parts: Vec<StreamPart> = []
+    let num = d.pages[index].obj_num
+    let .Some(page) = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok() else { return .None }
+    let .Some(raw) = d.file.raw(page, "Contents") else { return .Some((data, parts)) }
+    let .Some(content) = d.file.resolve(raw) else { return .None }
+    d.file.unpacked = 0
+    let ids: Vec<pdf.ObjId> = []
+    if d.file.value(content) is .Stream { .. } {
+        ids.push(content)
+    } else {
+        for i in 0..d.file.array_len(content) {
+            let .Some(id) = d.file.item(content, i) else { return .None }
+            ids.push(id)
+        }
+    }
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if !(d.file.value(id) is .Stream { .. }) { return .None }
+        let from = data.len()
+        let marked = d.file.raw(id, MARK_KEY) is .Some(_)
+        let .Some(bytes) = d.file.stream(id) else { return .None }
+        data.push_bytes(bytes)
+        data.push('\n')
+        if data.len() >= pdf.MAX_STREAM_DECODE { return .None }
+        parts.push(StreamPart { item: i, from, to: data.len(), marked })
+    }
+    .Some((data, parts))
+}
+
+/// The dictionary of the page and the resources that its content names.
+fn Document.page_resources(mut d: Document, index: u64) -> Option<pdf.ObjId> {
+    let resources = d.pages[index].inh_resources
+    if resources is .Some(id) { resources = d.file.resolve(id) }
+    resources
+}
+
+/// All the text that page `index` shows, in the order that it draws it.
+fn Document.walk(mut d: Document, index: u64, data: [u8], parts: [StreamPart]) -> Walk needs { SystemFonts } {
+    let painter = Painter.new()
+    painter.start(0, 0, IDENTITY)
+    let w = Walk { painter, ops: [], shown: [], codes: [], view: d.to_picture(index, 1.0), parents: .None, full: false }
+    let num = d.pages[index].obj_num
+    if (try pdf.get_obj(d.file.data, mut d.file.doc, num)) is .Ok(page) {
+        if d.file.get_number(page, "StructParents") is .Some(n) { w.parents = .Some(n.max(0.0).min(1.0e12).to_i64()) }
+    }
+    let resources = d.page_resources(index)
+    d.walk_content(mut w, data, resources, parts, "", 0)
+    w
+}
+
+/// What marked content holds is open.
+@derive(Copy)
+struct Marked {
+    spelled: bool
+}
+
+fn Document.walk_content(mut d: Document, mut w: Walk, data: [u8], resources: Option<pdf.ObjId>, parts: [StreamPart], outer: str, depth: u64) needs { SystemFonts } {
+    let floor = w.painter.saved.len()
+    let kept: Vec<Extra> = []
+    let extra = Extra { font_from: 0, font_to: 0, clip: EVERYWHERE }
+    let marked: Vec<Marked> = []
+    let points: Vec<(f64, f64)> = []
+    let clipping = false
+    let scan = Scanner { at: 0 }
+    let from: u64 = 0
+    w.painter.operands.clear()
+    while !w.full {
+        let before = scan.at
+        let token = scan.next(data)
+        match token {
+            .End => break
+            .Op(code) => {
+                let start = if w.painter.operands.is_empty() { before } else { from }
+                if code == OP_SAVE {
+                    if w.painter.saved.len() < floor + MAX_STATES {
+                        w.painter.saved.push(w.painter.state.clone())
+                        kept.push(extra)
+                    }
+                } else if code == OP_RESTORE {
+                    if w.painter.saved.len() > floor {
+                        w.painter.restore()
+                        if (try kept.pop()) is .Ok(old) { extra = old }
+                    }
+                } else if code == OP_OBJECT {
+                    d.walk_form(mut w, data, resources, outer, depth)
+                } else if code == OP_EXT_STATE {
+                    let font = w.painter.state.text.font
+                    let size = w.painter.state.text.size
+                    w.painter.set_ext_state(mut d.file, resources, data)
+                    if w.painter.state.text.font != font || w.painter.state.text.size != size {
+                        extra.font_from = start
+                        extra.font_to = scan.at
+                    }
+                } else if code == OP_INLINE {
+                    while true {
+                        let t = scan.next(data)
+                        if t is .End { break }
+                        if t is .Op(c) && c == op("ID") { break }
+                    }
+                    let at = std.num.min(scan.at + 1, data.len())
+                    scan.at = std.num.min(inline_end(data, at) + 2, data.len())
+                } else if code == OP_SPACE || code == OP_SPACE_STROKE {
+                    let space = w.painter.space_named(mut d.file, resources, data)
+                    if code == OP_SPACE {
+                        w.painter.state.fill_space = space
+                        w.painter.state.fill = w.painter.spaces[space].first()
+                    } else {
+                        w.painter.state.stroke_space = space
+                        w.painter.state.stroke = w.painter.spaces[space].first()
+                    }
+                } else if code == OP_TEXT_FONT {
+                    w.painter.choose_font(mut d.file, resources, data)
+                    extra.font_from = start
+                    extra.font_to = scan.at
+                } else if code == OP_SHOW || code == OP_SHOW_ALL || code == OP_SHOW_LINE || code == OP_SHOW_LINE_SPACED {
+                    if code == OP_SHOW_LINE_SPACED {
+                        w.painter.state.text.word_space = w.painter.arg(0)
+                        w.painter.state.text.char_space = w.painter.arg(1)
+                    }
+                    if code == OP_SHOW_LINE || code == OP_SHOW_LINE_SPACED { w.painter.next_line(0.0, -w.painter.state.text.leading) }
+                    let lock = outer.clone()
+                    for m in marked { if m.spelled && lock.is_empty() { lock = SPELLED } }
+                    for p in parts {
+                        if start >= p.from && start < p.to {
+                            if p.marked { lock = IN_MARK }
+                            // An operator whose parts lie in two streams cannot be cut out of one.
+                            if scan.at > p.to && lock.is_empty() { lock = BAD_ENCODING }
+                        }
+                    }
+                    d.walk_show(mut w, data, code, start, scan.at, extra, lock)
+                } else if code == OP_MARK || code == OP_MARK_WITH {
+                    let spelled = code == OP_MARK_WITH && d.spells(w, data, resources)
+                    marked.push(Marked { spelled })
+                } else if code == OP_MARK_END {
+                    if !marked.is_empty() { marked.truncate(marked.len() - 1) }
+                } else if code == OP_CLIP || code == OP_CLIP_ODD {
+                    clipping = true
+                } else if code == OP_MOVE || code == OP_LINE || code == OP_CURVE || code == OP_CURVE_FROM || code == OP_CURVE_TO {
+                    let i: u64 = 0
+                    while i + 1 < w.painter.operands.len() && points.len() < MAX_SHOWN {
+                        points.push(w.page_point(w.painter.arg(i), w.painter.arg(i + 1)))
+                        i += 2
+                    }
+                } else if code == OP_RECT {
+                    let (x, y) = (w.painter.arg(0), w.painter.arg(1))
+                    let (right, top) = (x + w.painter.arg(2), y + w.painter.arg(3))
+                    if points.len() < MAX_SHOWN {
+                        for (px, py) in [(x, y), (right, y), (x, top), (right, top)] { points.push(w.page_point(px, py)) }
+                    }
+                } else if code == OP_STROKE || code == OP_CLOSE_STROKE || code == OP_FILL || code == OP_FILL_OLD || code == OP_FILL_ODD || code == OP_BOTH || code == OP_BOTH_ODD || code == OP_CLOSE_BOTH || code == OP_CLOSE_BOTH_ODD || code == OP_NO_PAINT {
+                    if clipping && !points.is_empty() { extra.clip = extra.clip.intersect(around(points)) }
+                    clipping = false
+                    points.clear()
+                } else if code != OP_LINE_WIDTH && code != OP_CAP && code != OP_JOIN && code != OP_MITER && code != OP_DASH {
+                    w.painter.execute(code)
+                }
+                w.painter.operands.clear()
+            }
+            t => {
+                if w.painter.operands.is_empty() { from = before }
+                if w.painter.operands.len() < MAX_OPERANDS { w.painter.operands.push(t) }
+            }
+        }
+    }
+    while w.painter.saved.len() > floor { w.painter.restore() }
+}
+
+/// A point of the page as the user sees it.
+fn Walk.page_point(w: Walk, x: f64, y: f64) -> (f64, f64) {
+    let m = w.painter.state.ctm.then(w.view)
+    (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+}
+
+fn around(points: [(f64, f64)]) -> Rect {
+    let out = Rect { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+    for (x, y) in points {
+        out = Rect { x0: out.x0.min(x), y0: out.y0.min(y), x1: out.x1.max(x), y1: out.y1.max(y) }
+    }
+    out
+}
+
+fn Document.walk_form(mut d: Document, mut w: Walk, data: [u8], resources: Option<pdf.ObjId>, outer: str, depth: u64) needs { SystemFonts } {
+    if depth >= MAX_WALK_DEPTH { return }
+    let .Some(object) = w.painter.named(mut d.file, resources, "XObject", data) else { return }
+    let .Some(kind) = d.file.get(object, "Subtype") else { return }
+    if !d.file.is_name(kind, "Form") || !w.painter.enter(object) { return }
+    if d.file.stream(object) is .Some(bytes) {
+        let content = bytes.view_of().to_vec()
+        let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        if d.file.get(object, "Matrix") is .Some(m) && d.file.numbers(m, mut v) {
+            w.painter.state.ctm = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }.then(w.painter.state.ctm)
+        }
+        let own = d.file.get(object, "Resources")
+        // The form has operands and text matrices of its own.
+        let (text, line) = (w.painter.text, w.painter.line)
+        let lock = if outer.is_empty() { IN_FORM.clone() } else { outer.clone() }
+        d.walk_content(mut w, content, if own is .Some(_) { own } else { resources }, [], lock, depth + 1)
+        w.painter.text = text
+        w.painter.line = line
+    }
+    w.painter.leave()
+}
+
+/// Whether the marked content that opens here says its text in another way,
+/// itself or in the tree of the structure.
+fn Document.spells(mut d: Document, w: Walk, data: [u8], resources: Option<pdf.ObjId>) -> bool {
+    let operands = w.painter.operands.view_of()
+    if operands.len() < 2 { return false }
+    let number: Option<i64> = .None
+    if operands[1] is .Name { start, end } {
+        let .Some(res) = resources else { return false }
+        let .Some(all) = d.file.get(res, "Properties") else { return false }
+        let .Some(dict) = d.file.get(all, data[start..end]) else { return false }
+        for key in ["ActualText", "Alt", "E"] { if d.file.raw(dict, key) is .Some(_) { return true } }
+        if d.file.get_number(dict, "MCID") is .Some(n) { number = .Some(n.max(0.0).min(1.0e9).to_i64()) }
+    } else {
+        for i in 1..operands.len() {
+            let .Name { start, end } = operands[i] else { continue }
+            let key = data[start..end]
+            if key.eq("ActualText") || key.eq("Alt") || key.eq("E") { return true }
+            if key.eq("MCID") && i + 1 < operands.len() && operands[i + 1] is .Number(n) { number = .Some(n.max(0.0).min(1.0e9).to_i64()) }
+        }
+    }
+    let .Some(mcid) = number else { return false }
+    d.structure_spells(w.parents, mcid)
+}
+
+/// Whether the element of the structure that holds `mcid`, or one above it,
+/// says the text in another way.
+fn Document.structure_spells(mut d: Document, parents: Option<i64>, mcid: i64) -> bool {
+    let .Some(key) = parents else { return false }
+    let .Some(catalog) = d.catalog() else { return false }
+    let .Some(root) = d.file.get(catalog, "StructTreeRoot") else { return false }
+    let .Some(tree) = d.file.get(root, "ParentTree") else { return false }
+    let nodes: Vec<pdf.ObjId> = [tree]
+    let visited: u64 = 0
+    while visited < 10_000 {
+        let .Ok(node) = (try nodes.pop()) else { break }
+        visited += 1
+        if d.file.get(node, "Nums") is .Some(list) {
+            for i in 0..d.file.array_len(list) / 2 {
+                if d.file.number_in(list, i * 2).to_i64() != key { continue }
+                let .Some(elements) = d.file.item(list, i * 2 + 1) else { return false }
+                let at = d.file.item(elements, mcid.to_u64())
+                for _ in 0..32 {
+                    let .Some(element) = at else { return false }
+                    for name in ["ActualText", "Alt", "E"] { if d.file.raw(element, name) is .Some(_) { return true } }
+                    at = d.file.get(element, "P")
+                }
+                return false
+            }
+        }
+        if d.file.get(node, "Kids") is .Some(kids) {
+            for i in 0..std.num.min(d.file.array_len(kids), 10_000) {
+                if d.file.item(kids, i) is .Some(kid) { nodes.push(kid) }
+            }
+        }
+    }
+    false
+}
+
+/// Why the font at `font` of the painter cannot be written around.
+fn Document.font_lock(mut d: Document, w: Walk, font: u64) -> str {
+    let .Some(id) = w.painter.font_ids[font] else { return NO_WIDTHS }
+    let kind = d.file.get(id, "Subtype")
+    if kind is .Some(k) && d.file.is_name(k, "Type0") {
+        let .Some(encoding) = d.file.get(id, "Encoding") else { return "" }
+        if d.file.value(encoding) is .Stream { .. } {
+            let vertical = (d.file.get_number(encoding, "WMode") ?? 0.0) != 0.0
+            return if vertical { BAD_ENCODING } else { "" }
+        }
+        return if d.file.is_name(encoding, "Identity-H") { "" } else { BAD_ENCODING }
+    }
+    if d.file.raw(id, "Widths") is .Some(_) { return "" }
+    // Without widths only the standard fonts are sure, which the computer's match.
+    let .Some(name) = d.file.get(id, "BaseFont") else { return NO_WIDTHS }
+    let standard = ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique", "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic", "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"]
+    let known = false
+    for s in standard { if d.file.is_name(name, s) { known = true } }
+    if known && w.painter.fonts[font].file != NO_FILE { "" } else { NO_WIDTHS }
+}
+
+fn Document.walk_show(mut d: Document, mut w: Walk, data: [u8], code: u32, from: u64, to: u64, extra: Extra, move lock: str) {
+    let t = w.painter.state.text
+    if t.font == NO_FONT { return }
+    let mode = t.mode
+    if lock.is_empty() && mode & 3 == 3 { lock = IN_HIDDEN }
+    if lock.is_empty() && mode >= 4 { lock = IN_CLIP_MODE }
+    if lock.is_empty() { lock = d.font_lock(w, t.font) }
+    if lock.is_empty() && !(t.size.abs() * t.stretch.abs() > 1.0e-6) { lock = NO_SIZE }
+    let ctm = w.painter.state.ctm
+    let tm = w.painter.text
+    let face = w.painter.fonts[t.font].face
+    let rgba = if mode & 3 == 1 { w.painter.state.stroke } else { w.painter.state.fill }
+    let alpha = if mode & 3 == 1 { w.painter.state.stroke_alpha } else { w.painter.state.fill_alpha }
+    let color = Color { r: (rgba >> 24).to_u8(), g: (rgba >> 16 & 0xFF).to_u8(), b: (rgba >> 8 & 0xFF).to_u8(), a: std.num.min(alpha, 255).to_u8() }
+    let op_at = w.ops.len()
+    let pieces: Vec<Piece> = []
+    let pen = 0.0f64
+    let in_array = false
+    let meant: Vec<u32> = []
+    let operands = std.mem.take(mut w.painter.operands)
+    for k in 0..operands.len() {
+        let token = operands[k]
+        match token {
+            .ArrayOpen => in_array = true
+            .Number(n) if in_array => {
+                pieces.push(.Gap(n))
+                pen += -n / 1000.0 * t.size * t.stretch
+            }
+            .Text { .. } | .Hex { .. } => {
+                let bytes: Vec<u8> = []
+                push_string(data, token, mut bytes)
+                let at: u64 = 0
+                while at < bytes.len() {
+                    if w.shown.len() >= MAX_SHOWN {
+                        w.full = true
+                        break
+                    }
+                    let start = at
+                    let c = w.painter.fonts[t.font].next(w.painter.font_files, bytes, mut at)
+                    let advance = (c.width * t.size + t.char_space + (if c.space { t.word_space } else { 0.0 })) * t.stretch
+                    w.painter.fonts[t.font].read(mut w.painter.font_files, mut d.file, c.code, mut meant)
+                    let text = ""
+                    for m in meant { if m >= 32 { std.text.push_char(mut text, std.text.Char.check(m) ?? UNKNOWN_LETTER) } }
+                    // The em of the character in what the user sees.
+                    let em = Matrix { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: pen, f: t.rise }.then(tm).then(ctm).then(w.view)
+                    let long = (em.a * em.a + em.b * em.b).sqrt()
+                    let size = (em.c * em.c + em.d * em.d).sqrt()
+                    let base = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: pen, f: 0.0 }.then(tm).then(ctm).then(w.view)
+                    let (dx, dy): (f64, f64) = if long > 0.0 { (em.a / long, em.b / long) } else { (1.0, 0.0) }
+                    let unit = (base.a * base.a + base.b * base.b).sqrt()
+                    let glyph_width = if t.stretch == 0.0 || t.size == 0.0 { 0.0 } else { c.width }
+                    let room = letter_area(em, 0.0, glyph_width)
+                    let code_at = w.codes.len()
+                    w.codes.push_bytes(bytes[start..at])
+                    pieces.push(.Code { shown: w.shown.len() })
+                    w.shown.push(Shown {
+                        op: op_at
+                        pen
+                        advance
+                        at: code_at
+                        len: at - start
+                        x: base.e
+                        y: base.f
+                        dx
+                        dy
+                        width: advance.abs() * unit
+                        size
+                        area: room
+                        face
+                        color
+                        text
+                    })
+                    pen += advance
+                }
+            }
+            _ => {}
+        }
+    }
+    w.painter.operands = operands
+    let shown = Rect { x0: extra.clip.x0, y0: extra.clip.y0, x1: extra.clip.x1, y1: extra.clip.y1 }
+    w.ops.push(ShowOp {
+        from
+        to
+        code
+        tm
+        line: w.painter.line
+        ctm
+        size: t.size
+        stretch: t.stretch
+        char_space: t.char_space
+        word_space: t.word_space
+        font: t.font
+        font_from: extra.font_from
+        font_to: extra.font_to
+        moved: pen
+        clip: shown
+        pieces
+        lock
+    })
+    w.painter.text = moved(pen, 0.0).then(w.painter.text)
+}

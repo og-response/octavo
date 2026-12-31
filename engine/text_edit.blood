@@ -1,0 +1,656 @@
+/// Changes the text that a page already has: lists it in blocks, replaces,
+/// moves and takes away a block. The old characters leave the content of the
+/// page; all else of it stays byte for byte.
+namespace octavo
+
+/// Lines of text that belong together. Its place in the list names it until
+/// the page changes.
+@derive(Eq, Show)
+pub struct TextBlock {
+    /// As the user sees the page: points from its top left corner.
+    pub rect: Rect
+    /// Its lines with a line end between them.
+    pub text: str
+    pub face: Face
+    /// The height of the font, in points.
+    pub size: f64
+    pub color: Color
+    /// The direction of the lines, clockwise in degrees: 0 reads as usual.
+    pub angle: f64
+    /// Why it cannot be changed, empty when it can.
+    pub locked: str
+}
+
+/// A line of a block: its characters in the order of reading.
+struct Line {
+    chars: Vec<u64>
+}
+
+struct Block {
+    lines: Vec<Line>
+}
+
+/// What to do with a block.
+enum Change {
+    Delete
+    /// By so many points, to the right and down.
+    Move { dx: f64, dy: f64 }
+    Replace(str)
+}
+
+/// How far `shown` of one line may stand apart from the one before, and how
+/// much lines of one block, in heights of the font.
+const WORD_GAP: f64 = 1.0
+const BACK_GAP: f64 = 0.6
+const LINE_GAP: f64 = 1.8
+
+fn alike(w: Walk, a: u64, b: u64) -> bool {
+    w.shown[a].face == w.shown[b].face && w.shown[a].color == w.shown[b].color
+        && (w.shown[a].size - w.shown[b].size).abs() <= 0.02 * w.shown[a].size
+        && w.shown[a].dx * w.shown[b].dx + w.shown[a].dy * w.shown[b].dy > 0.995
+        && w.ops[w.shown[a].op].lock == w.ops[w.shown[b].op].lock
+}
+
+/// How far `b` stands along the line of `a`, and how far below it.
+fn offset(w: Walk, a: u64, b: u64) -> (f64, f64) {
+    let (x, y) = (w.shown[b].x - w.shown[a].x, w.shown[b].y - w.shown[a].y)
+    let (dx, dy) = (w.shown[a].dx, w.shown[a].dy)
+    (x * dx + y * dy, y * dx - x * dy)
+}
+
+fn is_blank(text: str) -> bool { text.trim().is_empty() }
+
+/// The blocks of what a page shows.
+fn blocks_of(w: Walk) -> Vec<Block> {
+    let lines: Vec<Line> = []
+    for i in 0..w.shown.len() {
+        let joins = if lines.is_empty() {
+            false
+        } else {
+            let last = lines.len() - 1
+            let prior = lines[last].chars[lines[last].chars.len() - 1]
+            let (along, below) = offset(w, prior, i)
+            let gap = along - w.shown[prior].width
+            alike(w, prior, i) && below.abs() <= 0.2 * w.shown[prior].size && gap <= WORD_GAP * w.shown[prior].size && gap >= -BACK_GAP * w.shown[prior].size - w.shown[prior].width
+        }
+        if joins { lines[lines.len() - 1].chars.push(i) } else { lines.push(Line { chars: [i] }) }
+    }
+    let blocks: Vec<Block> = []
+    for line in move lines {
+        let blank = true
+        for i in line.chars { if !is_blank(w.shown[i].text) { blank = false } }
+        if blank { continue }
+        let first = line.chars[0]
+        let (start, end) = extent(w, line, first)
+        let into: Option<u64> = .None
+        for k in 0..blocks.len() {
+            let n = blocks[k].lines.len()
+            let lowest = blocks[k].lines[n - 1].chars[0]
+            if !alike(w, lowest, first) { continue }
+            let (_, below) = offset(w, lowest, first)
+            let size = w.shown[lowest].size
+            if !(below > 0.5 * size && below <= LINE_GAP * size) { continue }
+            if n > 1 {
+                let (_, step) = offset(w, blocks[k].lines[n - 2].chars[0], lowest)
+                if (below - step).abs() > 0.3 * size { continue }
+            }
+            let (from, to) = extent(w, blocks[k].lines[n - 1], first)
+            if from < end && start < to { into = .Some(k) }
+        }
+        match into {
+            .Some(k) => blocks[k].lines.push(line)
+            .None => blocks.push(Block { lines: [line] })
+        }
+    }
+    blocks
+}
+
+/// Where a line starts and ends along the direction of `from`.
+fn extent(w: Walk, line: Line, from: u64) -> (f64, f64) {
+    let start = 1.0e30f64
+    let end = -1.0e30f64
+    for i in line.chars {
+        let (along, _) = offset(w, from, i)
+        start = start.min(along)
+        end = end.max(along + w.shown[i].width)
+    }
+    (start, end)
+}
+
+/// The text of a line, with a space where the file only leaves room.
+fn line_text(w: Walk, line: Line) -> str {
+    let out = ""
+    for k in 0..line.chars.len() {
+        let i = line.chars[k]
+        if k > 0 {
+            let prior = line.chars[k - 1]
+            let (along, _) = offset(w, prior, i)
+            let gap = along - w.shown[prior].width
+            if gap > 0.2 * w.shown[prior].size && !out.ends_with(" ") && !w.shown[i].text.starts_with(" ") { out.push(" ") }
+        }
+        out.push(w.shown[i].text)
+    }
+    out.trim()
+}
+
+fn block_rect(w: Walk, b: Block) -> Rect {
+    let out = w.shown[b.lines[0].chars[0]].area
+    for line in b.lines {
+        for i in line.chars { out = out.around(w.shown[i].area) }
+    }
+    out
+}
+
+fn described(w: Walk, b: Block) -> TextBlock {
+    let first = b.lines[0].chars[0]
+    let text = ""
+    for k in 0..b.lines.len() {
+        if k > 0 { text.push("\n") }
+        text.push(line_text(w, b.lines[k]))
+    }
+    let (dx, dy) = (w.shown[first].dx, w.shown[first].dy)
+    let angle = dy.atan2(dx) * 180.0 / 3.141592653589793
+    TextBlock {
+        rect: block_rect(w, b)
+        text
+        face: w.shown[first].face
+        size: w.shown[first].size
+        color: w.shown[first].color
+        angle: if angle.abs() < 0.01 { 0.0 } else { angle }
+        locked: w.ops[w.shown[first].op].lock.clone()
+    }
+}
+
+/// The document as it is now, read from scratch.
+fn Editor.present(mut e: Editor) -> Document fails { EditError } {
+    let bytes = if e.is_changed() { e.save()? } else { e.file.data.clone() }
+    let opened = try Document.open(bytes)
+    let .Ok(d) = opened else { fail refused("the document cannot be read back") }
+    d
+}
+
+/// The blocks of text on page `i`.
+pub fn Editor.text_blocks(mut e: Editor, i: u64) -> Vec<TextBlock> needs { SystemFonts } fails { EditError } {
+    e.check_page(i)?
+    let d = e.present()?
+    let .Some((data, parts)) = d.parts(i) else { fail refused("a part of page ${i + 1} cannot be read") }
+    let w = d.walk(i, data, parts)
+    if w.full { fail refused("page ${i + 1} has too much text to change") }
+    let out: Vec<TextBlock> = []
+    for b in blocks_of(w) { out.push(described(w, b)) }
+    out
+}
+
+/// Take block `block` of page `i` away. `save` leaves the old content in the
+/// bytes of the file, where it can be found: `save_compact` does not.
+pub fn Editor.delete_block(mut e: Editor, i: u64, block: u64) needs { SystemFonts } fails { EditError } {
+    e.change_block(i, block, .Delete)?
+}
+
+/// Move block `block` of page `i` by `dx` to the right and `dy` down, in points.
+pub fn Editor.move_block(mut e: Editor, i: u64, block: u64, dx: f64, dy: f64) needs { SystemFonts } fails { EditError } {
+    e.change_block(i, block, .Move { dx, dy })?
+}
+
+/// Write `text` in place of block `block` of page `i`, from where its first
+/// line starts, in its size and color. It keeps its font when that has all the
+/// letters, and else takes one like it. Lines end where `text` ends them.
+pub fn Editor.replace_block(mut e: Editor, i: u64, block: u64, text: str) needs { SystemFonts } fails { EditError } {
+    if is_blank(text) { return e.delete_block(i, block)? }
+    if text.len() > MAX_TEXT { fail refused("the text is too long") }
+    e.change_block(i, block, .Replace(text.clone()))?
+}
+
+fn Editor.change_block(mut e: Editor, i: u64, block: u64, change: Change) needs { SystemFonts } fails { EditError } {
+    e.check_page(i)?
+    // Before the change starts: reading writes what the document has so far.
+    let d = e.present()?
+    e.begin_change()
+    let done = try e.change_block_now(mut d, i, block, change)
+    e.end_change(done)?
+}
+
+/// A number with the digits that a matrix needs.
+fn push_fine(mut out: std.bytes.Bytes, v: f64) {
+    let limited = if v == v { v.max(-1.0e9).min(1.0e9) } else { 0.0 }
+    let scaled = (limited.abs() * 1.0e9).round().to_u64()
+    if limited < 0.0 && scaled != 0 { out.push_byte('-') }
+    out.push_u64(scaled / 1_000_000_000)
+    let part = scaled % 1_000_000_000
+    if part == 0 { return }
+    out.push_byte('.')
+    let place: u64 = 100_000_000
+    while part > 0 {
+        out.push_byte('0' + (part / place).to_u8())
+        part %= place
+        place /= 10
+    }
+}
+
+fn push_matrix(mut out: std.bytes.Bytes, m: Matrix) {
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        push_fine(mut out, v)
+        out.push_byte(' ')
+    }
+    out.push_str("Tm\n")
+}
+
+/// What an operator shows next: characters of the file and room between them.
+struct Showing {
+    out: std.bytes.Bytes
+    size: f64
+    /// Bytes of characters that wait, and room in thousandths that waits.
+    codes: Vec<u8>
+    gap: f64
+    any: bool
+}
+
+fn Showing.new(size: f64) -> Showing { Showing { out: std.bytes.Bytes.new(), size, codes: [], gap: 0.0, any: false } }
+
+fn Showing.flush_codes(mut s: Showing) {
+    if s.codes.is_empty() { return }
+    s.out.push_byte('<')
+    for b in s.codes { push_hex_byte(mut s.out, b) }
+    s.out.push_byte('>')
+    s.codes.clear()
+}
+
+fn Showing.flush_gap(mut s: Showing) {
+    if s.gap == 0.0 { return }
+    s.out.push_byte(' ')
+    push_fine(mut s.out, s.gap)
+    s.out.push_byte(' ')
+    s.gap = 0.0
+}
+
+fn Showing.code(mut s: Showing, bytes: [u8]) {
+    s.flush_gap()
+    s.codes.push_bytes(bytes)
+    s.any = true
+}
+
+/// Move the pen on by `pen` in the space of the text.
+fn Showing.room(mut s: Showing, pen: f64) {
+    if pen == 0.0 || s.size == 0.0 { return }
+    s.flush_codes()
+    s.gap -= pen * 1000.0 / s.size
+    s.any = true
+}
+
+fn Showing.finish(mut s: Showing) -> Vec<u8> {
+    s.flush_codes()
+    s.flush_gap()
+    if !s.any { return [] }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    out.push_bytes(s.out.view_of())
+    out.push_str("] TJ\n")
+    out.into_vec()
+}
+
+/// New text to write at an operator, and how to get back to what it chose.
+struct Added {
+    op: u64
+    body: Vec<u8>
+}
+
+/// The bytes that take the place of operator `op`: what it keeps, then `added`,
+/// after which the matrices of the text are as they were.
+fn rewrite_op(w: Walk, data: [u8], at: u64, taken: Set<u64>, added: [u8]) -> Vec<u8> fails { EditError } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('\n')
+    let code = w.ops[at].code
+    let scale = w.ops[at].size * w.ops[at].stretch
+    if code == OP_SHOW_LINE_SPACED {
+        push_fine(mut out, w.ops[at].word_space)
+        out.push_str(" Tw ")
+        push_fine(mut out, w.ops[at].char_space)
+        out.push_str(" Tc\n")
+    }
+    if code == OP_SHOW_LINE || code == OP_SHOW_LINE_SPACED { out.push_str("T*\n") }
+    let kept = Showing.new(scale)
+    for piece in w.ops[at].pieces {
+        match piece {
+            .Gap(n) => kept.room(-n / 1000.0 * scale)
+            .Code { shown } => {
+                if taken.contains(shown) {
+                    kept.room(w.shown[shown].advance)
+                } else {
+                    let from = w.shown[shown].at
+                    kept.code(w.codes[from..(from + w.shown[shown].len)])
+                }
+            }
+        }
+    }
+    out.push_bytes(kept.finish())
+    if !added.is_empty() {
+        out.push_bytes(added)
+        // The font as the file chose it, and the matrices as the operator left them.
+        out.push_bytes(data[w.ops[at].font_from..w.ops[at].font_to])
+        out.push_byte('\n')
+        let after = moved(w.ops[at].moved, 0.0).then(w.ops[at].tm)
+        let .Some(back) = w.ops[at].line.inverse() else { fail refused("the text of the page has no size") }
+        let along = after.then(back).e
+        push_matrix(mut out, w.ops[at].line)
+        let rest = Showing.new(scale)
+        rest.room(along)
+        out.push_bytes(rest.finish())
+    }
+    out.into_vec()
+}
+
+fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, change: Change) needs { SystemFonts } fails { EditError } {
+    let .Some((data, parts)) = d.parts(i) else { fail refused("a part of page ${i + 1} cannot be read") }
+    let w = d.walk(i, data, parts)
+    if w.full { fail refused("page ${i + 1} has too much text to change") }
+    let blocks = blocks_of(w)
+    if block >= blocks.len() { fail refused("page ${i + 1} has no block of text ${block + 1}") }
+    let rect = block_rect(w, blocks[block])
+    let taken: Set<u64> = Set.new()
+    for line in blocks[block].lines {
+        for k in line.chars {
+            let why = w.ops[w.shown[k].op].lock.clone()
+            if !why.is_empty() { fail refused("this text cannot be changed: $why") }
+            taken.insert(k)
+        }
+    }
+    let size = d.page_size(i)
+    let added: Vec<Added> = []
+    let font: Option<u64> = .None
+    match change {
+        .Delete => {}
+        .Move { dx, dy } => {
+            let to = Rect { x0: rect.x0 + dx, y0: rect.y0 + dy, x1: rect.x1 + dx, y1: rect.y1 + dy }
+            let page = Rect { x0: 0.0, y0: 0.0, x1: size.width, y1: size.height }
+            if !within_box(to, page.around(rect)) { fail refused("the text would leave the page") }
+            added = e.moved_text(w, taken, dx, dy, rect)?
+        }
+        .Replace(text) => {
+            let (made, new_font) = e.new_text(mut d, mut w, data, blocks[block], text, size)?
+            added.push(made)
+            font = new_font
+        }
+    }
+    // The operators that lose characters, each with what comes after it.
+    let edits: Vec<(u64, u64, Vec<u8>)> = []
+    for k in 0..w.ops.len() {
+        let touched = false
+        for piece in w.ops[k].pieces {
+            if piece is .Code { shown } && taken.contains(shown) { touched = true }
+        }
+        if !touched { continue }
+        let body: Vec<u8> = []
+        for a in added { if a.op == k { body.push_bytes(a.body) } }
+        edits.push((w.ops[k].from, w.ops[k].to, rewrite_op(w, data, k, taken, body)?))
+    }
+    edits.sort_by(|a, b| a.0.cmp(b.0))
+    e.write_parts(i, data, parts, edits)?
+    if font is .Some(f) { e.add_resource(i, e.font_resource(f))? }
+}
+
+fn within_box(r: Rect, page: Rect) -> bool {
+    r.x0 >= page.x0 - 1.0 && r.y0 >= page.y0 - 1.0 && r.x1 <= page.x1 + 1.0 && r.y1 <= page.y1 + 1.0
+}
+
+/// Each run of characters of the block again, moved, at its own operator.
+fn Editor.moved_text(mut e: Editor, w: Walk, taken: Set<u64>, dx: f64, dy: f64, rect: Rect) -> Vec<Added> fails { EditError } {
+    let out: Vec<Added> = []
+    for k in 0..w.ops.len() {
+        let body = std.bytes.Bytes.new()
+        let scale = w.ops[k].size * w.ops[k].stretch
+        let run = Showing.new(scale)
+        let start: Option<f64> = .None
+        let .Some(back) = w.ops[k].ctm.then(w.view).inverse() else { continue }
+        // The way of the move in the space that the matrix of the text leads to.
+        let (tx, ty) = (back.a * dx + back.c * dy, back.b * dx + back.d * dy)
+        for n in 0..w.ops[k].pieces.len() {
+            let piece = w.ops[k].pieces[n]
+            match piece {
+                .Gap(g) => { if start is .Some(_) { run.room(-g / 1000.0 * scale) } }
+                .Code { shown } => {
+                    if taken.contains(shown) {
+                        if start is .None {
+                            start = .Some(w.shown[shown].pen)
+                            let area = w.shown[shown].area
+                            let to = Rect { x0: area.x0 + dx, y0: area.y0 + dy, x1: area.x1 + dx, y1: area.y1 + dy }
+                            if within_box(area, w.ops[k].clip) && !within_box(to, w.ops[k].clip) {
+                                fail refused("the text would be cut off where the page cuts it now")
+                            }
+                        }
+                        let from = w.shown[shown].at
+                        run.code(w.codes[from..(from + w.shown[shown].len)])
+                    } else if start is .Some(pen) {
+                        push_run(mut body, w, k, pen, tx, ty, run.finish())
+                        run = Showing.new(scale)
+                        start = .None
+                    }
+                }
+            }
+        }
+        if start is .Some(pen) { push_run(mut body, w, k, pen, tx, ty, run.finish()) }
+        if body.len() > 0 { out.push(Added { op: k, body: body.into_vec() }) }
+    }
+    out
+}
+
+fn push_run(mut out: std.bytes.Bytes, w: Walk, op: u64, pen: f64, tx: f64, ty: f64, run: [u8]) {
+    push_matrix(mut out, moved(pen, 0.0).then(w.ops[op].tm).then(moved(tx, ty)))
+    out.push_bytes(run)
+}
+
+/// The codes with which the font of the block writes letters, as far as the
+/// file shows that its glyphs are there.
+fn known_codes(mut d: Document, mut w: Walk, font: u64) -> Map<u32, Vec<u8>> {
+    let out: Map<u32, Vec<u8>> = Map.new()
+    // What the page shows with this font is there for sure.
+    for k in 0..w.shown.len() {
+        if w.ops[w.shown[k].op].font != font { continue }
+        let .Some(c) = only_char(w.shown[k].text) else { continue }
+        if !out.contains(c) { out.insert(c, w.codes[w.shown[k].at..(w.shown[k].at + w.shown[k].len)].to_vec()) }
+    }
+    if w.painter.fonts[font].procs is .Some(_) { return out }
+    // Other codes count when the font has them with a width.
+    let wide = w.painter.fonts[font].cmap is .Some(_)
+    let most: u64 = if wide { 0x1_0000 } else { 256 }
+    let meant: Vec<u32> = []
+    for code in 0..most {
+        let bytes: Vec<u8> = if wide { [(code >> 8).to_u8(), (code & 0xFF).to_u8()] } else { [code.to_u8()] }
+        let at: u64 = 0
+        let c = w.painter.fonts[font].next(w.painter.font_files, bytes, mut at)
+        if at != bytes.len() || !(c.width > 0.0) { continue }
+        w.painter.fonts[font].read(mut w.painter.font_files, mut d.file, c.code, mut meant)
+        if meant.len() != 1 || meant[0] == 0xFFFD || out.contains(meant[0]) { continue }
+        // A font that the file leaves out has all that its names say.
+        let left_out = !wide && w.painter.fonts[font].stand_in is .Some(_)
+        if meant[0] != 32 && !left_out {
+            let path = Path.new()
+            let _ = w.painter.fonts[font].outline(w.painter.font_files, c, Matrix { a: 100.0, b: 0.0, c: 0.0, d: 100.0, e: 0.0, f: 0.0 }, mut path)
+            if path.is_empty() { continue }
+        }
+        out.insert(meant[0], bytes)
+    }
+    out
+}
+
+/// The character of a text of one.
+fn only_char(text: str) -> Option<u32> {
+    let found: Option<u32> = .None
+    for c in text.chars() {
+        if found is .Some(_) { return .None }
+        let code: u32 = c
+        found = .Some(code)
+    }
+    if found is .Some(c) && c == 0xFFFD { return .None }
+    found
+}
+
+/// The room of a space that a font has no code for, in heights of the font.
+const SPACE_ROOM: f64 = 0.28
+
+/// The new text of a block, written at the operator where its first line
+/// starts, and the new font that it needs, when the old ones lack letters.
+fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: Block, text: str, page: PageSize) -> (Added, Option<u64>) needs { SystemFonts } fails { EditError } {
+    let lines = lines_of(text)
+    // The character that starts the first line.
+    let anchor = b.lines[0].chars[0]
+    for k in b.lines[0].chars {
+        if offset(w, anchor, k).0 < 0.0 { anchor = k }
+    }
+    let op_at = w.shown[anchor].op
+    let size = w.shown[anchor].size
+    let rect = block_rect(w, b)
+    // From one line to the next, as far as the user sees.
+    let step = if b.lines.len() > 1 { offset(w, anchor, b.lines[1].chars[0]).1 } else { size * LINE_HEIGHT }
+
+    // The fonts of the block, the one that writes most of it first.
+    let fonts: Vec<(u64, u64)> = []
+    for line in b.lines {
+        for k in line.chars {
+            let font = w.ops[w.shown[k].op].font
+            let found = false
+            for n in 0..fonts.len() {
+                if fonts[n].0 == font {
+                    fonts[n] = (font, fonts[n].1 + 1)
+                    found = true
+                }
+            }
+            if !found { fonts.push((font, 1)) }
+        }
+    }
+    fonts.sort_by(|a, b| b.1.cmp(a.1))
+    let chosen: Option<(u64, Map<u32, Vec<u8>>, u64)> = .None
+    for (font, _) in fonts {
+        let codes = known_codes(mut d, mut w, font)
+        let all = true
+        for line in lines {
+            for c in line.chars() {
+                let code: u32 = c
+                if code != 32 && !codes.contains(code) { all = false }
+            }
+        }
+        // The operator that chose it, to choose it again at the anchor.
+        let chooser: Option<u64> = .None
+        for k in 0..w.ops.len() { if w.ops[k].font == font && chooser is .None { chooser = .Some(k) } }
+        if all && chooser is .Some(k) && w.ops[k].font_to > w.ops[k].font_from && w.ops[k].size == w.ops[op_at].size {
+            chosen = .Some((font, codes, k))
+            break
+        }
+    }
+    let new_font: Option<u64> = .None
+    if chosen is .None { new_font = .Some(e.font_for(lines, w.shown[anchor].face)?) }
+
+    let size_text = w.ops[op_at].size
+    let stretch = w.ops[op_at].stretch
+    let scale = size_text * stretch
+    let body = std.bytes.Bytes.new()
+    if new_font is .Some(f) {
+        body.push_str("/${e.font_resource(f).name} ")
+        push_fine(mut body, size_text)
+        body.push_str(" Tf\n")
+    } else if chosen is .Some(found) && w.ops[found.2].font != w.ops[op_at].font {
+        // Another font of the block: chosen with the bytes of the file.
+        body.push_bytes(data[w.ops[found.2].font_from..w.ops[found.2].font_to])
+        body.push_byte('\n')
+    }
+    // The matrix at the start of the first line: that of the anchor.
+    let base = moved(w.shown[anchor].pen, 0.0).then(w.ops[op_at].tm)
+    let seen = base.then(w.ops[op_at].ctm).then(w.view)
+    let up = (seen.c * seen.c + seen.d * seen.d).sqrt()
+    if !(up > 0.0) { fail refused("the text of the page has no size") }
+    let bounds = Rect { x0: 0.0, y0: 0.0, x1: page.width, y1: page.height }.around(rect)
+    for n in 0..lines.len() {
+        let down = step * n.to_f64() / up
+        let tm = base
+        tm.e -= tm.c * down
+        tm.f -= tm.d * down
+        push_matrix(mut body, tm)
+        let pen = 0.0f64
+        if new_font is .Some(f) {
+            e.push_shown(mut body, f, lines[n])?
+            for c in lines[n].chars() {
+                let code: u32 = c
+                let one = ""
+                one.push_char(c)
+                pen += (e.width_of(f, one) * size_text + w.ops[op_at].char_space + (if code == 32 && !e.fonts[f].embedded { w.ops[op_at].word_space } else { 0.0 })) * stretch
+            }
+        } else if chosen is .Some(found) {
+            let run = Showing.new(scale)
+            for c in lines[n].chars() {
+                let code: u32 = c
+                match found.1.get_view(code) {
+                    .Some(bytes) => {
+                        let at: u64 = 0
+                        let ch = w.painter.fonts[found.0].next(w.painter.font_files, bytes.view_of(), mut at)
+                        run.code(bytes.view_of())
+                        pen += (ch.width * size_text + w.ops[op_at].char_space + (if ch.space { w.ops[op_at].word_space } else { 0.0 })) * stretch
+                    }
+                    .None => {
+                        let room = SPACE_ROOM * size_text * stretch
+                        run.room(room)
+                        pen += room
+                    }
+                }
+            }
+            body.push_bytes(run.finish())
+        }
+        let em = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }.then(tm).then(w.ops[op_at].ctm).then(w.view)
+        let high = 0.9 * size_text
+        let low = -0.22 * size_text
+        let drawn = around([
+            seen_at(em, 0.0, low), seen_at(em, pen, low), seen_at(em, 0.0, high), seen_at(em, pen, high),
+        ])
+        if !within_box(drawn, bounds) { fail refused("line ${n + 1} of the new text would run off the page") }
+        if within_box(rect, w.ops[op_at].clip) && !within_box(drawn, w.ops[op_at].clip) {
+            fail refused("line ${n + 1} of the new text would be cut off where the page cuts it")
+        }
+    }
+    (Added { op: op_at, body: body.into_vec() }, new_font)
+}
+
+fn seen_at(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
+
+/// Put the changed content of page `i` in place of the old one, stream by
+/// stream. `edits` are in the order of the content.
+fn Editor.write_parts(mut e: Editor, i: u64, data: [u8], parts: [StreamPart], edits: [(u64, u64, Vec<u8>)]) fails { EditError } {
+    let dict = e.page_dict(i)
+    let items = e.content_of(dict)
+    for part in parts {
+        let out = std.bytes.Bytes.new()
+        let at = part.from
+        let changed = false
+        for k in 0..edits.len() {
+            let (from, to) = (edits[k].0, edits[k].1)
+            if from < part.from || from >= part.to { continue }
+            out.push_bytes(data[at..from])
+            out.push_bytes(edits[k].2.view_of())
+            at = to
+            changed = true
+        }
+        if !changed { continue }
+        // Without the line end that reading put after the stream.
+        if at < part.to - 1 { out.push_bytes(data[at..(part.to - 1)]) }
+        if part.item >= items.len() { fail refused("the content of page ${i + 1} cannot be changed") }
+        let old: Value = items[part.item].clone()
+        let .Ref { num, .. } = old else { fail refused("the content of page ${i + 1} cannot be changed") }
+        let entries = entries_of(e.load(num))
+        for key in ["Filter", "DecodeParms", "Length", "DL"] { drop_key(mut entries, key) }
+        let added = e.add(packed_stream(move entries, out.view_of()))
+        items[part.item] = ref_value(added)
+    }
+    set_key(mut dict, "Contents", .Array(items))
+    // A small picture of the page would still show the old text.
+    drop_key(mut dict, "Thumb")
+    e.set_page_dict(i, move dict)
+}
+
+/// Give page `i` the resource `named`, with a dictionary of its own.
+fn Editor.add_resource(mut e: Editor, i: u64, move named: Named) fails { EditError } {
+    let dict = e.page_dict(i)
+    if e.is_lost(value_in(dict, "Resources")) { fail refused("a part of page ${i + 1} cannot be read") }
+    let all = entries_of(e.lookup(dict, "Resources"))
+    let part = entries_of(e.lookup(all, named.kind))
+    set_key(mut part, named.name, named.value.clone())
+    set_key(mut all, named.kind, .Dict(part))
+    set_key(mut dict, "Resources", .Dict(all))
+    e.set_page_dict(i, move dict)
+}

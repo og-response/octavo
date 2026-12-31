@@ -134,13 +134,47 @@ fn Editor.decoded_content(mut e: Editor, items: [Value]) -> Vec<u8> {
     for item in items {
         if out.len() >= pdf.MAX_STREAM_DECODE { break }
         let .Ref { num, .. } = item else { continue }
-        let .Some(id) = e.find(num) else { continue }
-        if e.file.stream(id) is .Some(bytes) {
+        if e.stream_of(num) is .Some(bytes) {
             out.push_bytes(bytes)
             out.push('\n')
         }
     }
     out
+}
+
+/// What the stream `num` holds now, unpacked, also when a change wrote it.
+fn Editor.stream_of(mut e: Editor, num: u32) -> Option<Vec<u8>> {
+    if e.objects.get_view(num) is .Some(c) {
+        let .Stream(entries, data) = c.value.clone() else { return .None }
+        let dict = std.bytes.Bytes.new()
+        write_dict(mut dict, entries, .Some(data.len()))
+        let .Some(id) = e.file.add_stream(dict.view_of(), data) else { return .None }
+        let .Some(bytes) = e.file.stream(id) else { return .None }
+        return .Some(bytes.view_of().to_vec())
+    }
+    let .Some(id) = e.find(num) else { return .None }
+    let .Some(bytes) = e.file.stream(id) else { return .None }
+    .Some(bytes.view_of().to_vec())
+}
+
+/// The content of page `i` with all states closed that it leaves open, so that
+/// what follows draws as on a new page. The closing stands in streams of its
+/// own: what is added after them can be taken away again.
+fn Editor.closed_content(mut e: Editor, i: u64, dict: [Entry]) -> Vec<Value> {
+    let items = e.content_of(dict)
+    if items.is_empty() || !e.closed.insert(e.pages[i].num) { return items }
+    e.closed_before.push(e.pages[i].num)
+    let (lead, trail, in_text) = open_states(e.decoded_content(items))
+    let before = std.bytes.Bytes.new()
+    for _ in 0..lead { before.push_str("q\n") }
+    let all: Vec<Value> = [ref_value(e.add(.Stream([], before.into_vec())))]
+    for item in items { all.push(item.clone()) }
+    let after = std.bytes.Bytes.new()
+    after.push_byte('\n')
+    if in_text { after.push_str("ET\n") }
+    for _ in 0..trail { after.push_str("Q\n") }
+    all.push(ref_value(e.add(.Stream([], after.into_vec()))))
+    all
 }
 
 /// Draw `body` over page `i`. It speaks of the page as the user sees it, or
@@ -159,22 +193,8 @@ fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<
         }
         set_key(mut dict, "Resources", .Dict(all))
     }
-    let items = e.content_of(dict)
+    let items = e.closed_content(i, dict)
     let out = std.bytes.Bytes.new()
-    let first_time = !items.is_empty() && e.closed.insert(e.pages[i].num)
-    if first_time {
-        e.closed_before.push(e.pages[i].num)
-        let (lead, trail, in_text) = open_states(e.decoded_content(items))
-        let before = std.bytes.Bytes.new()
-        for _ in 0..lead { before.push_str("q\n") }
-        let first = e.add(.Stream([], before.into_vec()))
-        let all: Vec<Value> = [ref_value(first)]
-        for item in items { all.push(item.clone()) }
-        items = all
-        out.push_byte('\n')
-        if in_text { out.push_str("ET\n") }
-        for _ in 0..trail { out.push_str("Q\n") }
-    }
     out.push_str("q\n")
     if !of_page {
         let m = e.from_view(i)
