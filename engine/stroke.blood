@@ -29,6 +29,12 @@ pub struct Pen {
 const THINNEST: f64 = 1.0
 /// A shorter dash pattern, in pixels, is a solid line to the eye.
 const SHORTEST_PATTERN: f64 = 0.1
+/// The most lines that a full circle turns into.
+const MAX_ARC_LINES: f64 = 1000.0
+/// Longer patterns than this are no drawing, and take time for each dash.
+const MAX_PATTERN: u64 = 64
+/// Dashes of one path. The rest of it is solid.
+const MAX_DASHES: f64 = 400_000.0
 
 /// The pen's half width as a transform: it takes a direction of the page to
 /// an offset in pixels, also when the page is stretched one way.
@@ -111,7 +117,7 @@ fn add_piece(mut r: Raster, corners: [Point]) {
 
 /// The pie from direction `a` to direction `b`, `sweep` radians apart.
 fn Nib.add_arc(n: Nib, mut r: Raster, at: Point, a: Way, sweep: f64) {
-    let count = (sweep.abs() / n.step).ceil().max(1.0)
+    let count = (sweep.abs() / n.step).ceil().max(1.0).min(MAX_ARC_LINES)
     let from = n.offset(at, a)
     let i: f64 = 1.0
     while i <= count {
@@ -152,8 +158,9 @@ fn Nib.add_join(n: Nib, mut r: Raster, at: Point, before: Way, after: Way) {
     }
 }
 
-/// Stroke one run of points. A closed one has a join where it ends.
-fn Nib.add_run(n: Nib, mut r: Raster, points: [Point], closed: bool) {
+/// Stroke one run of points. A closed one has a join where it ends. `along`
+/// is the direction of a dash, which it has also without a length.
+fn Nib.add_run(n: Nib, mut r: Raster, points: [Point], closed: bool, along: Option<Way>) {
     let first: Option<Way> = .None
     let last: Option<Way> = .None
     let count = points.len()
@@ -177,10 +184,13 @@ fn Nib.add_run(n: Nib, mut r: Raster, points: [Point], closed: bool) {
                 n.add_cap(mut r, from, b)
             }
         }
-        // A line of no length shows as its caps.
+        // A line of no length shows as its caps, square ones only where the
+        // direction is known, and a move alone not at all.
         _ => {
-            n.add_cap(mut r, from, Way { x: 1.0, y: 0.0 })
-            n.add_cap(mut r, from, Way { x: -1.0, y: 0.0 })
+            if count == 1 && !closed || along is .None && !(n.cap is .Round) { return }
+            let w = along ?? Way { x: 1.0, y: 0.0 }
+            n.add_cap(mut r, from, w)
+            n.add_cap(mut r, from, w.back())
         }
     }
 }
@@ -192,60 +202,150 @@ pub fn Raster.add_stroke(mut r: Raster, path: Path, pen: Pen, ctm: Matrix, dash:
     let pattern: f64 = 0.0
     for d in dash { pattern += d.max(0.0) }
     let back = ctm.inverse()
-    let solid = !(pattern * ctm.determinant().abs().sqrt() > SHORTEST_PATTERN) || back is .None
-    let run: Vec<Point> = []
+    let solid = !(pattern > 0.0) || dash.len() > MAX_PATTERN || back is .None
+    // An odd pattern runs twice before it repeats.
+    let period = if dash.len() % 2 == 1 { pattern * 2.0 } else { pattern }
+    let d = Dasher { at: 0, room: 0.0, period, back: back ?? IDENTITY, seen: n.seen(r.clip), left: MAX_DASHES, run: [] }
     for s in 0..path.subs.len() {
         let points = path.points.view_of()[path.subs[s].start..path.sub_end(s)]
         let closed = path.subs[s].closed
         if solid {
-            n.add_run(mut r, points, closed)
+            n.add_run(mut r, points, closed, .None)
         } else {
-            n.add_dashes(mut r, points, closed, back ?? IDENTITY, dash, phase, pattern, mut run)
+            d.add_dashes(n, mut r, points, closed, dash, phase)
         }
     }
 }
 
-fn Nib.add_dashes(n: Nib, mut r: Raster, points: [Point], closed: bool, back: Matrix, dash: [f64], phase: f64, pattern: f64, mut run: Vec<Point>) {
-    // An odd pattern runs twice before it repeats.
-    let period = if dash.len() % 2 == 1 { pattern * 2.0 } else { pattern }
-    let left = phase - (phase / period).floor() * period
-    let at: u64 = 0
-    while left >= dash[at % dash.len()].max(0.0) {
-        left -= dash[at % dash.len()].max(0.0)
-        at += 1
+/// Where the pen can stand and still reach into the clip.
+@derive(Copy)
+struct Seen {
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+}
+
+fn Nib.seen(n: Nib, clip: Box) -> Seen {
+    let m = n.to_px
+    let reach = (m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d).sqrt() * n.miter.max(1.5) + 1.0
+    Seen {
+        x0: clip.x0.to_f64() - reach
+        y0: clip.y0.to_f64() - reach
+        x1: clip.x1.to_f64() + reach
+        y1: clip.y1.to_f64() + reach
     }
-    let room = dash[at % dash.len()].max(0.0) - left
-    run.clear()
+}
+
+/// The part of a line, 0 to 1, that is not beyond the sides `lo` and `hi`.
+fn part_between(from: f64, step: f64, lo: f64, hi: f64) -> (f64, f64) {
+    if step == 0.0 { return if from < lo || from > hi { (1.0, 0.0) } else { (0.0, 1.0) } }
+    let a = (lo - from) / step
+    let b = (hi - from) / step
+    (a.min(b).max(0.0), a.max(b).min(1.0))
+}
+
+fn between(a: Point, b: Point, t: f64) -> Point {
+    Point { x: a.x + ((b.x - a.x).to_f64() * t).to_f32(), y: a.y + ((b.y - a.y).to_f64() * t).to_f32() }
+}
+
+struct Dasher {
+    /// The dash or gap that the pen is in, and how much of it is left.
+    at: u64
+    room: f64
+    period: f64
+    /// From pixels to the units of the dashes.
+    back: Matrix
+    seen: Seen
+    /// How many more dashes this path may have.
+    left: f64
+    /// The points of the dash that is being drawn.
+    run: Vec<Point>
+}
+
+fn Dasher.on(d: Dasher) -> bool { d.at % 2 == 0 }
+
+fn Dasher.next(mut d: Dasher, dash: [f64]) {
+    d.at += 1
+    d.room = dash[d.at % dash.len()].max(0.0)
+}
+
+/// Move on by `len` without drawing.
+fn Dasher.skip(mut d: Dasher, len: f64, dash: [f64]) {
+    let left = len - (len / d.period).floor() * d.period
+    while left > 0.0 && left >= d.room {
+        left -= d.room
+        d.next(dash)
+    }
+    d.room -= left
+}
+
+fn Dasher.finish(mut d: Dasher, n: Nib, mut r: Raster, along: Option<Way>) {
+    if d.run.len() > 1 { n.add_run(mut r, d.run, false, along) }
+    d.run.clear()
+}
+
+fn Dasher.add_dashes(mut d: Dasher, n: Nib, mut r: Raster, points: [Point], closed: bool, dash: [f64], phase: f64) {
+    d.at = 0
+    d.room = dash[0].max(0.0)
+    d.skip(phase - (phase / d.period).floor() * d.period, dash)
     let count = points.len()
     let from = points[0]
-    if at % 2 == 0 { run.push(from) }
     for i in 1..=count {
         if i == count && !closed { break }
         let to = points[if i == count { 0 } else { i }]
-        let dx = (to.x - from.x).to_f64()
-        let dy = (to.y - from.y).to_f64()
-        let ux = back.a * dx + back.c * dy
-        let uy = back.b * dx + back.d * dy
-        let len = (ux * ux + uy * uy).sqrt()
-        let done: f64 = 0.0
-        while len - done > room {
-            done += room
-            let t = done / len
-            let p = Point { x: from.x + (dx * t).to_f32(), y: from.y + (dy * t).to_f32() }
-            if at % 2 == 0 {
-                run.push(p)
-                n.add_run(mut r, run, false)
-                run.clear()
-            } else {
-                run.push(p)
-            }
-            at += 1
-            room = dash[at % dash.len()].max(0.0)
-        }
-        room -= len - done
-        if at % 2 == 0 { run.push(to) }
+        d.add_line(n, mut r, from, to, dash)
         from = to
     }
-    if at % 2 == 0 && run.len() > 1 { n.add_run(mut r, run, false) }
-    run.clear()
+    d.finish(n, mut r, .None)
+}
+
+/// Dash one line, but only where it can show.
+fn Dasher.add_line(mut d: Dasher, n: Nib, mut r: Raster, from: Point, to: Point, dash: [f64]) {
+    let dx = (to.x - from.x).to_f64()
+    let dy = (to.y - from.y).to_f64()
+    let ux = d.back.a * dx + d.back.c * dy
+    let uy = d.back.b * dx + d.back.d * dy
+    let len = (ux * ux + uy * uy).sqrt()
+    let (ax, bx) = part_between(from.x.to_f64(), dx, d.seen.x0, d.seen.x1)
+    let (ay, by) = part_between(from.y.to_f64(), dy, d.seen.y0, d.seen.y1)
+    let start = ax.max(ay)
+    let end = bx.min(by)
+    if !(start < end) {
+        d.finish(n, mut r, .None)
+        d.skip(len, dash)
+        return
+    }
+    if start > 0.0 {
+        d.finish(n, mut r, .None)
+        d.skip(len * start, dash)
+    }
+    let first = between(from, to, start)
+    if d.on() && d.run.is_empty() { d.run.push(first) }
+    let last = between(from, to, end)
+    let dashes = len * (end - start) / d.period * dash.len().to_f64()
+    let px = (dx * dx + dy * dy).sqrt()
+    if dashes > d.left || px * d.period < SHORTEST_PATTERN * len {
+        if d.run.is_empty() { d.run.push(first) }
+        d.run.push(last)
+        d.finish(n, mut r, .None)
+        d.skip(len * (1.0 - start), dash)
+        return
+    }
+    d.left -= dashes
+    let along = n.way(from, to)
+    let done = len * start
+    let stop = len * end
+    while stop - done > d.room {
+        done += d.room
+        d.run.push(between(from, to, done / len))
+        if d.on() { d.finish(n, mut r, along) }
+        d.next(dash)
+    }
+    d.room -= stop - done
+    if d.on() { d.run.push(last) }
+    if end < 1.0 {
+        d.finish(n, mut r, .None)
+        d.skip(len - stop, dash)
+    }
 }
