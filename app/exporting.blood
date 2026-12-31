@@ -95,5 +95,5 @@ fn Reader.export_to(mut r: Reader, path: str, x: Export, page: u64) {
     r.say(.Busy, "Exporting…", .None)
     let from = if x == .Page { page } else { 0u64 }
     let to = if x == .Page { page + 1 } else { r.sheets.sizes.len() }
-    r.wishes.push(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added }))
+    r.wishes.push(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added, source: r.path.clone() }))
 }

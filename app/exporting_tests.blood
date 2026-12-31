@@ -67,7 +67,7 @@ test "pictures of all pages are written one at a time, and over nothing" {
     let out = "${dir.path()}/page.png"
     std.sys.Fs.write_atomic(file, two_pages()) catch { _ => assert false }
     let w = Worker.new()
-    let job = ExportJob { path: out.clone(), format: .Png, from: 0, to: 2, numbered: true, fresh: false }
+    let job = ExportJob { path: out.clone(), format: .Png, from: 0, to: 2, numbered: true, fresh: false, source: file.clone() }
         assert w.take(.Open(file)) is .Some(.Opened { .. })
         assert w.take(.Export(job.clone())) is .None && !w.is_idle()
         let Option.Some(.Exporting { done, total }) = w.go_on() else { assert false; return }
