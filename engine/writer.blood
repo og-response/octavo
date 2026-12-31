@@ -138,6 +138,12 @@ fn Editor.increment(mut e: Editor, old: [Entry], as_stream: bool, previous: u64,
         set_key(mut trailer, "W", .Array([Value.Int(1), .Int(4), .Int(2)]))
         push_object(mut out, own, 0, packed_stream(move trailer, packed))
     } else {
+        // Some readers count the numbers of a table from its first entry, which therefore is that of 0.
+        if rows.is_empty() || rows[0].num != 0 {
+            let all: Vec<Row> = [Row { num: 0, gen: 65535, at: 0 }]
+            for r in rows { all.push(r) }
+            rows = all
+        }
         push_table(mut out, rows)
         set_key(mut trailer, "Size", .Int(size.to_i64()))
         out.push_str("trailer\n")

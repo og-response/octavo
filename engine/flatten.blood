@@ -118,11 +118,17 @@ fn Editor.shrink_form(mut e: Editor, gone: Set<u32>, all: bool) {
     }
 }
 
+/// Whether the form says that its pictures are out of date.
+fn Editor.wants_drawing(mut e: Editor) -> bool {
+    let form = e.form()
+    e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)
+}
+
 /// Draw what forms and annotations show into page `i`: it then looks the same
 /// and nothing of it can be changed. Links stay.
 pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.check_page(i)?
-    e.draw_missing("", false)?
+    e.draw_missing("", e.wants_drawing())?
     let gone: Set<u32> = Set.new()
     e.flatten_annotations(i, mut gone)
     if gone.len() > 0 { e.shrink_form(gone, false) }
@@ -130,7 +136,7 @@ pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { 
 
 /// The same for every page, after which the document has no form.
 pub fn Editor.flatten(mut e: Editor) needs { SystemFonts } fails { EditError } {
-    e.draw_missing("", false)?
+    e.draw_missing("", e.wants_drawing())?
     let gone: Set<u32> = Set.new()
     for i in 0..e.pages.len() { e.flatten_annotations(i, mut gone) }
     e.shrink_form(gone, true)
