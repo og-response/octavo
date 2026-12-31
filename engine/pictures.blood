@@ -8,8 +8,19 @@ const SPACE_PATTERN: u64 = 3
 /// The first space that a file defines.
 const FIRST_OWN_SPACE: u64 = 4
 
+/// What it takes to place a picture that is in the cache.
+@derive(Copy)
+struct PictureTraits {
+    /// The finest size that it has pixels for, its mask counted.
+    width: u64
+    height: u64
+    smooth: bool
+    stencil: bool
+}
+
 struct KnownPicture {
     id: pdf.ObjId
+    traits: PictureTraits
     /// The size it was asked for.
     width: u64
     height: u64
@@ -26,8 +37,17 @@ struct PictureCache {
 }
 
 const MAX_CACHE_BYTES: u64 = 67_108_864
+/// Bytes that the streams of one page unpack to, before its pictures are left out.
+const MAX_UNPACKED: u64 = 1_073_741_824
+/// Pixels of one picture that is drawn. It gets coarser above that.
+const MAX_SHOWN_PIXELS: u64 = 134_217_728
 
 fn PictureCache.new() -> PictureCache { PictureCache { list: [], bytes: 0, clock: 0 } }
+
+fn PictureCache.traits(c: PictureCache, id: pdf.ObjId) -> Option<PictureTraits> {
+    for k in c.list { if k.id == id { return .Some(k.traits) } }
+    .None
+}
 
 fn PictureCache.take(mut c: PictureCache, id: pdf.ObjId, width: u64, height: u64) -> Option<Pixmap> {
     for i in 0..c.list.len() {
@@ -44,7 +64,7 @@ fn PictureCache.drop(mut c: PictureCache, i: u64) -> Option<Pixmap> {
     .Some(k.picture)
 }
 
-fn PictureCache.keep(mut c: PictureCache, id: pdf.ObjId, width: u64, height: u64, move picture: Pixmap) {
+fn PictureCache.keep(mut c: PictureCache, id: pdf.ObjId, traits: PictureTraits, width: u64, height: u64, move picture: Pixmap) {
     let size = picture.pixels.len() * 4
     if size > MAX_CACHE_BYTES / 2 { return }
     while c.bytes + size > MAX_CACHE_BYTES && !c.list.is_empty() {
@@ -54,7 +74,7 @@ fn PictureCache.keep(mut c: PictureCache, id: pdf.ObjId, width: u64, height: u64
     }
     c.bytes += size
     c.clock += 1
-    c.list.push(KnownPicture { id, width, height, picture, drawn: c.clock })
+    c.list.push(KnownPicture { id, traits, width, height, picture, drawn: c.clock })
 }
 
 /// The space that the operand names: one of the device, or one of the resources.
@@ -71,9 +91,8 @@ fn Painter.space_named(mut p: Painter, mut file: File, resources: Option<pdf.Obj
     }
     let .Some(id) = p.named(mut file, resources, "ColorSpace", data) else { return SPACE_GRAY }
     for i in 0..p.space_ids.len() { if p.space_ids[i] == id { return FIRST_OWN_SPACE + i } }
-    let .Some(space) = ColorSpace.load(mut file, id, resources) else { return SPACE_GRAY }
     p.space_ids.push(id)
-    p.spaces.push(space)
+    p.spaces.push(ColorSpace.load(mut file, id, resources) ?? .Gray)
     p.spaces.len() - 1
 }
 
@@ -123,21 +142,36 @@ fn Painter.draw_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
     let .Some(spot) = spot_of(p.state.ctm) else { return }
     let area = spot.area.intersect(p.state.clip.area)
     if area.is_empty() { return }
-    let .Some(head) = read_head(mut file, id, resources) else { return }
-    let width = std.num.min(whole(spot.width), head.width)
-    let height = std.num.min(whole(spot.height), head.height)
+    let known_traits = p.pictures.traits(id)
+    let head: Option<PictureHead> = .None
+    if known_traits is .None {
+        head = read_head(mut file, id, resources)
+        if head is .Some(h) { known_traits = .Some(h.traits(mask_size(mut file, id))) }
+    }
+    let .Some(traits) = known_traits else { return }
+    let width = std.num.min(whole(spot.width), traits.width)
+    let height = std.num.min(whole(spot.height), traits.height)
+    while width * height > MAX_SHOWN_PIXELS {
+        width = std.num.max(width / 2, 1)
+        height = std.num.max(height / 2, 1)
+    }
+    if file.unpacked > MAX_UNPACKED { return }
     let known = p.pictures.take(id, width, height)
-    if known is .None { known = load_picture(mut file, id, head, width, height) }
+    if known is .None {
+        if head is .None { head = read_head(mut file, id, resources) }
+        let .Some(h) = head else { return }
+        known = load_picture(mut file, id, h, width, height, mut p.color_steps)
+    }
     let .Some(picture) = known else { return }
     let to_square = Matrix { a: 1.0 / picture.width.to_f64(), b: 0.0, c: 0.0, d: 1.0 / picture.height.to_f64(), e: 0.0, f: 0.0 }
     if to_square.then(spot.to_page).inverse() is .Some(from_page) {
         // Large pixels keep their edges, unless the file asks for soft ones.
         let grown = (spot.width / picture.width.to_f64()).max(spot.height / picture.height.to_f64())
-        let smooth = (!spot.level || grown > 1.0) && (head.smooth || grown <= 2.0)
+        let smooth = (!spot.level || grown > 1.0) && (traits.smooth || grown <= 2.0)
         p.canvas.mask = p.state.clip.mask
         p.canvas.color = p.state.fill
         p.canvas.alpha = p.state.fill_alpha
-        p.canvas.paint = .Picture(Placement { from_page, smooth, stencil: head.stencil })
+        p.canvas.paint = .Picture(Placement { from_page, smooth, stencil: traits.stencil })
         p.canvas.picture = picture
         if spot.level {
             p.canvas.fill_box(area)
@@ -152,7 +186,7 @@ fn Painter.draw_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
         p.canvas.paint = .Plain
         picture = std.mem.replace(mut p.canvas.picture, Pixmap.empty())
     }
-    if keep { p.pictures.keep(id, width, height, picture) }
+    if keep { p.pictures.keep(id, traits, width, height, picture) }
 }
 
 /// The names of the entries that an inline picture may shorten.
@@ -187,11 +221,14 @@ fn Painter.draw_inline_picture(mut p: Painter, mut file: File, resources: Option
         dict.push_bytes(data[from..scan.at])
     }
     dict.push_bytes(b">>")
-    let from = std.num.min(scan.at + 1, data.len())
-    let to = inline_end(data, from)
-    scan.at = std.num.min(to + 2, data.len())
+    let wide = scan.at + 1 < data.len() && data[scan.at] == '\r' && data[scan.at + 1] == '\n'
+    let from = std.num.min(scan.at + (if wide { 2 } else { 1 }), data.len())
     let pool = file.doc.objstm_pool.len()
     let mark = pdf.arena_mark(file.doc.arena)
+    let least = if file.add_stream(dict, []) is .Some(id) { sure_bytes(mut file, id, resources, data[from..]) } else { 0 }
+    let sure = end_at(data, from + least)
+    let to = if sure is .Some(at) { at } else { inline_end(data, from) }
+    scan.at = std.num.min(to + 2, data.len())
     if file.add_stream(dict, data[from..to]) is .Some(id) {
         let added = (pdf.arena_mark(file.doc.arena), file.doc.objstm_pool.len())
         p.draw_picture(mut file, id, resources, false)
@@ -215,6 +252,27 @@ fn skip_value(mut scan: Scanner, data: [u8]) {
         }
         if depth == 0 { return }
     }
+}
+
+/// How many bytes surely belong to an inline picture, whatever they look like.
+fn sure_bytes(mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, data: [u8]) -> u64 {
+    let filter = file.get(id, "Filter")
+    if filter is .Some(list) && file.value(list) is .Array { .. } { filter = file.item(list, 0) }
+    let .Some(f) = filter else {
+        let .Some(h) = read_head(mut file, id, resources) else { return 0 }
+        return (h.width * h.space.components() * h.bits + 7) / 8 * h.height
+    }
+    if !file.is_name(f, "ASCII85Decode") && !file.is_name(f, "A85") { return 0 }
+    let i: u64 = 0
+    while i < data.len() && data[i] != '~' { i += 1 }
+    i + 2
+}
+
+/// Where the `EI` stands when only spaces are between it and `from`.
+fn end_at(data: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i < data.len() && is_space(data[i]) { i += 1 }
+    if i + 1 < data.len() && data[i] == 'E' && data[i + 1] == 'I' { .Some(i) } else { .None }
 }
 
 /// Where the `EI` after the data of an inline picture stands.

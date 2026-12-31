@@ -36,8 +36,8 @@ const MAX_VALUES: u64 = 100
 /// Read a program. Its steps only go forward, so it always ends.
 fn parse_program(d: [u8]) -> Option<Vec<Step>> {
     let steps: Vec<Step> = []
-    // Where each open bracket put its first step.
-    let open: Vec<u64> = []
+    // Where each open bracket put its first step, and how many blocks were before it.
+    let open: Vec<(u64, u64)> = []
     let blocks: Vec<(u64, u64)> = []
     let w = next_word(d, 0)
     while w.start < d.len() {
@@ -45,12 +45,14 @@ fn parse_program(d: [u8]) -> Option<Vec<Step>> {
         let word = d[w.start..w.end]
         w = next_word(d, w.end)
         if word.eq("{") {
-            open.push(steps.len())
+            open.push((steps.len(), blocks.len()))
             // Room for the jump over this block, of which the outer one has none.
             if open.len() > 1 { steps.push(.Skip(steps.len() + 1)) }
         } else if word.eq("}") {
-            let .Some(start) = open.try_pop() else { return .None }
+            let .Some((start, before)) = open.try_pop() else { return .None }
             if open.is_empty() { return .Some(steps) }
+            // A jump into a block from after its start would go back.
+            blocks.truncate(before)
             blocks.push((start, steps.len()))
         } else if word.eq("if") {
             let .Some((start, end)) = blocks.try_pop() else { return .None }

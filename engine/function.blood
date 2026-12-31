@@ -29,6 +29,8 @@ struct SampleTable {
 
 const MAX_FUNCTION_DEPTH: u64 = 8
 const MAX_SAMPLES: u64 = 4_194_304
+/// The parts of one function, its own and the ones of its parts, a sample counts as one.
+const MAX_FUNCTION_WORK: u64 = 8_388_608
 const MAX_INPUTS: u64 = 8
 /// The most numbers that a function gives.
 pub const MAX_OUTPUTS: u64 = 32
@@ -40,7 +42,10 @@ fn File.number_list(mut f: File, dict: pdf.ObjId, key: [u8]) -> Vec<f64> {
     out
 }
 
-pub fn Function.load(mut file: File, id: pdf.ObjId) -> Option<Function> { load_function(mut file, id, 0) }
+pub fn Function.load(mut file: File, id: pdf.ObjId) -> Option<Function> {
+    let left = MAX_FUNCTION_WORK
+    load_function(mut file, id, 0, mut left)
+}
 
 /// The functions of a value that may be one of them or an array.
 pub fn Function.load_all(mut file: File, id: pdf.ObjId) -> Vec<Function> {
@@ -56,14 +61,15 @@ pub fn Function.load_all(mut file: File, id: pdf.ObjId) -> Vec<Function> {
     out
 }
 
-fn load_function(mut file: File, id: pdf.ObjId, depth: u64) -> Option<Function> {
-    if depth > MAX_FUNCTION_DEPTH { return .None }
+fn load_function(mut file: File, id: pdf.ObjId, depth: u64, mut left: u64) -> Option<Function> {
+    if depth > MAX_FUNCTION_DEPTH || left < 1024 { return .None }
+    left -= 1024
     let domain = file.number_list(id, "Domain")
     let range = file.number_list(id, "Range")
     if domain.len() < 2 { return .None }
     let kind: FunctionKind = match whole(file.get_number(id, "FunctionType") ?? 99.0) {
         0 => {
-            let .Some(table) = load_table(mut file, id, domain.len() / 2, range) else { return .None }
+            let .Some(table) = load_table(mut file, id, domain.len() / 2, range, mut left) else { return .None }
             .Table(table)
         }
         2 => {
@@ -78,7 +84,7 @@ fn load_function(mut file: File, id: pdf.ObjId, depth: u64) -> Option<Function> 
             let .Some(list) = file.get(id, "Functions") else { return .None }
             for i in 0..std.num.min(file.array_len(list), 4096) {
                 let .Some(item) = file.item(list, i) else { return .None }
-                let .Some(f) = load_function(mut file, item, depth + 1) else { return .None }
+                let .Some(f) = load_function(mut file, item, depth + 1, mut left) else { return .None }
                 functions.push(f)
             }
             let bounds = file.number_list(id, "Bounds")
@@ -96,7 +102,7 @@ fn load_function(mut file: File, id: pdf.ObjId, depth: u64) -> Option<Function> 
     .Some(Function { kind, domain, range })
 }
 
-fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64]) -> Option<SampleTable> {
+fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64], mut left: u64) -> Option<SampleTable> {
     let outputs = range.len() / 2
     let sizes = file.number_list(id, "Size")
     if inputs > MAX_INPUTS || sizes.len() < inputs || outputs == 0 || outputs > MAX_OUTPUTS { return .None }
@@ -108,6 +114,8 @@ fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64]) -> Optio
         count *= size[i]
         if count > MAX_SAMPLES { return .None }
     }
+    if count > left { return .None }
+    left -= count
     let encode = file.number_list(id, "Encode")
     if encode.len() < inputs * 2 {
         encode.clear()
@@ -118,6 +126,7 @@ fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64]) -> Optio
     }
     let decode = file.number_list(id, "Decode")
     if decode.len() < outputs * 2 { decode = range.to_vec() }
+    decode.truncate(outputs * 2)
     let bits = whole(file.get_number(id, "BitsPerSample") ?? 8.0)
     if bits < 1 || bits > 32 { return .None }
     let .Some(data) = file.stream(id) else { return .None }
@@ -147,6 +156,20 @@ fn clamp(v: f64, a: f64, b: f64) -> f64 { v.max(a.min(b)).min(a.max(b)) }
 /// `v` moved from `a`..`b` to `c`..`d`.
 fn between_ranges(v: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
     if a == b { c } else { c + (v - a) * (d - c) / (b - a) }
+}
+
+/// About how many steps it takes to run the function.
+pub fn Function.cost(f: Function) -> u64 {
+    match f.kind {
+        .Table(t) => t.decode.len() / 2 << (f.domain.len() / 2)
+        .Power { c0, .. } => c0.len()
+        .Parts { functions, .. } => {
+            let most: u64 = 0
+            for part in functions { most = std.num.max(most, part.cost()) }
+            most + functions.len()
+        }
+        .Program(steps) => steps.len()
+    }
 }
 
 /// Run the function and tell how many numbers it gave.
