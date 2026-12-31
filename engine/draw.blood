@@ -180,6 +180,11 @@ fn Editor.closed_content(mut e: Editor, i: u64, dict: [Entry]) -> Vec<Value> {
 /// Draw `body` over page `i`. It speaks of the page as the user sees it, or
 /// of the space of the page itself with `of_page`.
 fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool) fails { EditError } {
+    e.append_stream(i, body, move resources, of_page, "")?
+}
+
+/// The same, in a stream of its own that `mark` names, unless it is empty.
+fn Editor.append_stream(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool, mark: str) fails { EditError } {
     let dict = e.page_dict(i)
     // What cannot be read would be replaced by what is added.
     let lost = e.is_lost(value_in(dict, "Resources")) || e.is_lost(value_in(dict, "Contents"))
@@ -202,7 +207,9 @@ fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<
     }
     out.push_bytes(body)
     out.push_str("Q\n")
-    let added = e.add(packed_stream([], out.view_of()))
+    let entries: Vec<Entry> = []
+    if !mark.is_empty() { entries.push(entry_of(MARK_KEY, name_value(std.bytes.of_str(mark)))) }
+    let added = e.add(packed_stream(move entries, out.view_of()))
     items.push(ref_value(added))
     set_key(mut dict, "Contents", .Array(items))
     e.set_page_dict(i, move dict)
@@ -517,18 +524,24 @@ pub fn Editor.add_image(mut e: Editor, i: u64, rect: Rect, bytes: [u8]) fails { 
 fn Editor.add_image_now(mut e: Editor, i: u64, rect: Rect, bytes: [u8]) fails { EditError } {
     e.check_page(i)?
     check_rect(rect)?
+    let (num, turn) = e.picture_object(bytes)?
+    e.place_picture(i, rect, num, turn)?
+}
+
+/// Put a JPEG or a PNG into the document. Its object, and the turn that shows
+/// it as it is meant.
+fn Editor.picture_object(mut e: Editor, bytes: [u8]) -> (u32, Matrix) fails { EditError } {
     if jpeg_head(bytes) is .Some(h) {
         let space = if h.components == 1 { "DeviceGray" } else if h.components == 3 { "DeviceRGB" } else { "DeviceCMYK" }
         let dict = picture_dict(h.width, h.height, space)
         dict.push(entry_of("Filter", name_value("DCTDecode")))
         if h.components == 4 && h.adobe { dict.push(entry_of("Decode", numbers_value([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]))) }
         let num = e.add(.Stream(dict, bytes.to_vec()))
-        e.place_picture(i, rect, num, upright(h.orientation))?
-        return
+        return (num, upright(h.orientation))
     }
     let decoded = try image.decode(bytes, .{ max_pixels: MAX_DRAWN_PICTURE })
     let .Ok(picture) = decoded else { fail refused("the picture is neither a JPEG nor a PNG that can be read, or it is too large") }
-    e.add_pixels(i, rect, picture.w, picture.h, picture.pixels)?
+    (e.pixel_object(picture.w, picture.h, picture.pixels)?, IDENTITY)
 }
 
 /// Draw `width` x `height` pixels of red, green, blue and alpha into `rect`.
@@ -541,6 +554,12 @@ pub fn Editor.add_pixels(mut e: Editor, i: u64, rect: Rect, width: u32, height: 
 fn Editor.add_pixels_now(mut e: Editor, i: u64, rect: Rect, width: u32, height: u32, rgba: [u8]) fails { EditError } {
     e.check_page(i)?
     check_rect(rect)?
+    let num = e.pixel_object(width, height, rgba)?
+    e.place_picture(i, rect, num, IDENTITY)?
+}
+
+/// Put `width` x `height` pixels of red, green, blue and alpha into the document.
+fn Editor.pixel_object(mut e: Editor, width: u32, height: u32, rgba: [u8]) -> u32 fails { EditError } {
     let count = width.to_u64() * height.to_u64()
     if count == 0 || count > MAX_DRAWN_PICTURE || rgba.len() != count * 4 { fail refused("the pixels do not fit the size of the picture") }
     let colors: Vec<u8> = Vec.with_capacity(count * 3)
@@ -558,6 +577,5 @@ fn Editor.add_pixels_now(mut e: Editor, i: u64, rect: Rect, width: u32, height: 
         let mask = e.add(packed_stream(picture_dict(width, height, "DeviceGray"), alpha))
         dict.push(entry_of("SMask", ref_value(mask)))
     }
-    let num = e.add(packed_stream(move dict, colors))
-    e.place_picture(i, rect, num, IDENTITY)?
+    e.add(packed_stream(move dict, colors))
 }
