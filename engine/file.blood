@@ -113,8 +113,12 @@ pub fn File.rect(mut f: File, array: pdf.ObjId) -> Option<Rect> {
 pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     let .Str(s) = f.value(id) else { return .None }
     let b = f.bytes(s)
-    if b.starts_with(b"\xEF\xBB\xBF") { return .Some(std.text.from_utf8_lossy(b[3..])) }
     let out = ""
+    if b.starts_with(b"\xEF\xBB\xBF") {
+        let text = std.text.from_utf8_lossy(b[3..])
+        for c in text.chars() { push_char(mut out, c) }
+        return .Some(out)
+    }
     if b.starts_with(b"\xFE\xFF") {
         let i: u64 = 2
         while i + 1 < b.len() {

@@ -75,7 +75,9 @@ const DICT_SELECT: u64 = 0x0C25
 fn dict_get(d: [u8], dict: Range, key: u64, mut out: [f64]) -> Option<u64> {
     let n: u64 = 0
     let i = dict.start
-    while i < dict.end {
+    // Real dictionaries take a few hundred bytes.
+    let end = std.num.min(dict.end, dict.start + 65_536)
+    while i < end {
         let b = d[i].to_u64()
         i += 1
         if b <= 21 {
@@ -180,7 +182,8 @@ pub fn Cff.parse(move data: Vec<u8>) -> Option<Cff> {
     let parts: Vec<Part> = []
     if by_cid {
         let dicts = Index.at(d, number_of(d, top, DICT_PARTS))
-        for i in 0..dicts.count {
+        // A glyph names its part with one byte.
+        for i in 0..std.num.min(dicts.count, 256) {
             let dict = dicts.item(d, i)
             let to_em = match (matrix_of(d, dict), own) {
                 (.Some(inner), .Some(outer)) => inner.then(outer)
@@ -321,16 +324,18 @@ fn Cff.part_of(f: Cff, glyph: u64) -> u64 {
 pub fn Cff.outline(f: Cff, glyph: u32, m: Matrix, mut path: Path) -> u64 {
     let part = f.part_of(glyph.to_u64())
     let o = Outliner.new(f.parts[part].to_em.then(m))
-    let run = Type2 { stems: 0, subrs: f.parts[part].subrs }
+    let run = Type2 { stems: 0, subrs: f.parts[part].subrs, accent: false }
     let _ = run.play(f, f.glyphs.item(f.data, glyph.to_u64()), 0, mut o, mut path)
     o.close(mut path)
-    o.steps
+    o.steps + o.searched
 }
 
 @derive(Copy)
 struct Type2 {
     stems: u64
     subrs: Index
+    /// It draws a part of an accented letter, which has no accents of its own.
+    accent: bool
 }
 
 /// Part `number` of a list, which counts from the middle.
@@ -381,7 +386,7 @@ fn Type2.play(mut t: Type2, f: Cff, code: Range, depth: u64, mut o: Outliner, mu
             }
             14 => {
                 // The old way to put an accent on a letter.
-                if n >= 4 {
+                if n >= 4 && !t.accent {
                     let (dx, dy, base, accent) = (o.top(3), o.top(2), o.top(1), o.top(0))
                     f.add_standard(base, 0.0, 0.0, depth, mut o, mut path)
                     f.add_standard(accent, dx, dy, depth, mut o, mut path)
@@ -404,11 +409,12 @@ fn Type2.play(mut t: Type2, f: Cff, code: Range, depth: u64, mut o: Outliner, mu
 fn Cff.add_standard(f: Cff, code: f64, dx: f64, dy: f64, depth: u64, mut o: Outliner, mut path: Path) {
     if code < 0.0 || code > 255.0 || depth >= MAX_CALL_DEPTH { return }
     let glyph = f.glyph_named(STANDARD_NAMES[code.to_u64()])
+    o.searched += f.charset.len()
     o.close(mut path)
     o.stack.clear()
     o.x = dx
     o.y = dy
-    let run = Type2 { stems: 0, subrs: f.parts[0].subrs }
+    let run = Type2 { stems: 0, subrs: f.parts[0].subrs, accent: true }
     let _ = run.play(f, f.glyphs.item(f.data, glyph.to_u64()), depth + 1, mut o, mut path)
 }
 

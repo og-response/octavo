@@ -57,9 +57,19 @@ test "a crop box cuts the page, and an empty one is ignored" {
     assert d.page_size(1) == PageSize { width: 200.0, height: 100.0 }
 }
 
+test "a box that no page can have is as none" {
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${"9".repeat(400)}.0 600] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 2000000000] >>",
+    ]))?
+    for i in 0..2u64 { assert d.page_size(i) == PageSize { width: 612.0, height: 792.0 } }
+}
+
 test "a title reads as UTF-16 and as plain bytes" {
-    let title_of = ["(Report \\351t\\351)", "<FEFF041F0440D83DDE00>", "<1B5D303B6F0A>"]
-    let want = ["Report \u{e9}t\u{e9}", "\u{41f}\u{440}\u{1f600}", " ]0;o "]
+    let title_of = ["(Report \\351t\\351)", "<FEFF041F0440D83DDE00>", "<1B5D303B6F0A>", "<EFBBBF1B5D303B6F0A>"]
+    let want = ["Report \u{e9}t\u{e9}", "\u{41f}\u{440}\u{1f600}", " ]0;o ", " ]0;o "]
     for i in 0..title_of.len() {
         let d = Document.open(pdf_of([
             "<< /Type /Catalog /Pages 2 0 R >>",

@@ -34,7 +34,12 @@ struct Edge {
 
 const NO_EDGE: u32 = 0xFFFF_FFFF
 
+/// The most work of one shape: the rows that its edges cross, and the cells
+/// that they cross sideways. Edges past it are left out.
+const MAX_SHAPE_WORK: u64 = 100_000_000
+
 pub struct Raster {
+    priv work: u64
     priv clip: Box
     priv edges: Vec<Edge>
     /// The first edge that starts in each row of the clip.
@@ -47,7 +52,7 @@ pub struct Raster {
 }
 
 pub fn Raster.new() -> Raster {
-    Raster {
+    Raster { work: 0,
         clip: Box { x0: 0, y0: 0, x1: 0, y1: 0 }
         edges: []
         rows: []
@@ -63,6 +68,7 @@ pub fn Raster.new() -> Raster {
 pub fn Raster.begin(mut r: Raster, clip: Box) {
     r.clip = clip
     r.edges.clear()
+    r.work = 0
     let width = (clip.x1 - clip.x0).to_u64()
     let height = (clip.y1 - clip.y0).to_u64()
     if r.rows.len() < height { r.rows = Vec.filled(height, NO_EDGE) }
@@ -106,6 +112,8 @@ pub fn Raster.add_line(mut r: Raster, a: Point, b: Point) {
     // To the right of the clip an edge changes nothing that shows.
     let width = (r.clip.x1 - r.clip.x0).to_f32()
     if x >= width && x + (y1 - y0) * slope >= width { return }
+    if r.work > MAX_SHAPE_WORK { return }
+    r.work += (y1 - y0).to_u64() + (slope.abs() * (y1 - y0)).min(width).to_u64() + 1
     let row = y0.to_u64()
     let id = r.edges.len().to_u32()
     r.edges.push(Edge { x, y0, y1, slope, winding: if down { 1.0 } else { -1.0 }, next: r.rows[row] })

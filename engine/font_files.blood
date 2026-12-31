@@ -26,6 +26,13 @@ pub struct FontFiles {
     priv list: Vec<FontFile>
     /// The bytes of all of them, and of the maps of their codes.
     priv size: u64
+    /// Each map once, however many fonts name it.
+    priv maps: Vec<CodeMap>
+}
+
+struct CodeMap {
+    id: pdf.ObjId
+    map: UnicodeMap
 }
 
 /// A document may hold more font files than fit into the memory. The ones past
@@ -34,7 +41,7 @@ const MAX_FONT_BYTES: u64 = 268_435_456
 
 const NO_FILE: u64 = 0
 
-pub fn FontFiles.new() -> FontFiles { FontFiles { list: [FontFile { source: .Nowhere, outlines: .Nothing }], size: 0 } }
+pub fn FontFiles.new() -> FontFiles { FontFiles { list: [FontFile { source: .Nowhere, outlines: .Nothing }], size: 0, maps: [] } }
 
 fn FontFiles.is_full(f: FontFiles) -> bool { f.size > MAX_FONT_BYTES / 2 }
 
@@ -50,6 +57,16 @@ fn FontFiles.add(mut f: FontFiles, source: FontSource, move bytes: Vec<u8>) -> u
     f.size += bytes.len()
     f.list.push(FontFile { source, outlines: outlines_of(move bytes) })
     f.list.len() - 1
+}
+
+/// The place of the `ToUnicode` map in a stream, none when there is no room for it.
+fn FontFiles.meanings(mut f: FontFiles, mut file: File, id: pdf.ObjId) -> Option<u64> {
+    for i in 0..f.maps.len() { if f.maps[i].id == id { return .Some(i) } }
+    if f.size > MAX_FONT_BYTES || file.unpacked > MAX_UNPACKED { return .None }
+    let map = UnicodeMap.parse(file.stream(id) ?? [])
+    f.size += map.size()
+    f.maps.push(CodeMap { id, map })
+    .Some(f.maps.len() - 1)
 }
 
 /// The font file in a stream of the PDF, `NO_FILE` when it is not one.

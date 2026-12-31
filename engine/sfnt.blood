@@ -4,7 +4,7 @@ namespace octavo
 
 /// Parts inside parts of a compound glyph, and parts of one glyph.
 const MAX_PART_DEPTH: u64 = 6
-const MAX_PARTS: u64 = 256
+const MAX_PARTS: u64 = 512
 
 pub struct Sfnt {
     priv data: Vec<u8>
@@ -242,7 +242,9 @@ fn Sfnt.add_glyph(f: Sfnt, glyph: u64, m: Matrix, mut path: Path, depth: u64, mu
 
 fn Sfnt.add_parts(f: Sfnt, d: [u8], m: Matrix, mut path: Path, depth: u64, mut parts: u64) {
     let at: u64 = 10
-    while at + 4 <= d.len() {
+    // A part that draws nothing counts too: a glyph may list millions of them.
+    while at + 4 <= d.len() && parts < MAX_PARTS {
+        parts += 1
         let flags = be16(d, at)
         let glyph = be16(d, at + 2)
         at += 4

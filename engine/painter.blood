@@ -333,7 +333,10 @@ fn Painter.set_dash(mut p: Painter) {
         match t {
             .ArrayOpen => inside = true
             .ArrayClose => inside = false
-            .Number(n) => { if inside { p.dashes.push(n) } else { phase = n } }
+            .Number(n) => {
+                // One more than a pattern may have shows that it is too long.
+                if !inside { phase = n } else if p.dashes.len() - start <= MAX_PATTERN { p.dashes.push(n) }
+            }
             _ => {}
         }
     }
@@ -347,7 +350,7 @@ fn Painter.set_dash_object(mut p: Painter, mut file: File, pair: pdf.ObjId) {
     let .Some(list) = file.item(pair, 0) else { return }
     p.operands.clear()
     p.operands.push(.ArrayOpen)
-    for i in 0..std.num.min(file.array_len(list), MAX_OPERANDS) {
+    for i in 0..std.num.min(file.array_len(list), MAX_PATTERN + 1) {
         if file.item(list, i) is .Some(id) { p.operands.push(.Number(file.number(id) ?? 0.0)) }
     }
     p.operands.push(.ArrayClose)

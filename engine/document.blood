@@ -25,6 +25,9 @@ pub struct Unreadable {
 /// Objects that stay from the pages before. The library stops at 4 million.
 const MAX_KEPT_OBJECTS: u64 = 1_000_000
 
+/// Points. A box past this is no page, and its pixels would not fit a number.
+const MAX_PAGE_SIDE: f64 = 100_000.0
+
 /// US Letter, for a page without a usable box.
 const DEFAULT_BOX: Rect = Rect { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }
 
@@ -67,8 +70,10 @@ fn Document.box_of(mut d: Document, id: Option<pdf.ObjId>) -> Option<Rect> {
     let .Some(raw) = id else { return .None }
     let .Some(array) = d.file.resolve(raw) else { return .None }
     let .Some(r) = d.file.rect(array) else { return .None }
-    if r.width() > 0.0 && r.height() > 0.0 { .Some(r) } else { .None }
+    if page_side(r.width()) && page_side(r.height()) { .Some(r) } else { .None }
 }
+
+fn page_side(length: f64) -> bool { length > 0.0 && length <= MAX_PAGE_SIDE }
 
 /// How far page `index` is turned clockwise: 0, 90, 180 or 270.
 fn Document.rotation(d: Document, index: u64) -> i64 {

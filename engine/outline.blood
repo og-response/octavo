@@ -14,11 +14,13 @@ struct Outliner {
     y: f64
     open: bool
     steps: u64
+    /// Glyphs gone through to find the parts of an accented letter.
+    searched: u64
     to_px: Matrix
 }
 
 fn Outliner.new(to_px: Matrix) -> Outliner {
-    Outliner { stack: [], x: 0.0, y: 0.0, open: false, steps: 0, to_px }
+    Outliner { stack: [], x: 0.0, y: 0.0, open: false, steps: 0, searched: 0, to_px }
 }
 
 fn Outliner.push(mut o: Outliner, v: f64) {

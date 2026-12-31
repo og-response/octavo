@@ -192,13 +192,15 @@ pub fn Type1.name_of(f: Type1, code: u8) -> str {
 pub fn Type1.outline(f: Type1, glyph: u32, m: Matrix, mut path: Path) -> u64 {
     if glyph.to_u64() >= f.glyphs.len() { return 0 }
     let o = Outliner.new(f.to_em.then(m))
-    let run = Type1Run { left: 0.0, up: 0.0, bearing: 0.0, flex: false, bends: [], passed: [] }
+    let run = Type1Run { left: 0.0, up: 0.0, bearing: 0.0, flex: false, bends: [], passed: [], accent: false }
     let _ = run.play(f, f.glyphs[glyph.to_u64()].code, 0, mut o, mut path)
     o.close(mut path)
-    o.steps
+    o.steps + o.searched
 }
 
 struct Type1Run {
+    /// It draws a part of an accented letter, which has no accents of its own.
+    accent: bool
     /// Where the glyph starts: an accent stands beside its letter.
     left: f64
     up: f64
@@ -309,12 +311,14 @@ fn Type1Run.call_other(mut t: Type1Run, mut o: Outliner, mut path: Path) {
 
 /// A letter with an accent, both by their place in the standard encoding.
 fn Type1Run.add_accented(mut t: Type1Run, f: Type1, depth: u64, mut o: Outliner, mut path: Path) {
-    if depth >= MAX_CALL_DEPTH { return }
+    if depth >= MAX_CALL_DEPTH || t.accent { return }
+    t.accent = true
     let (left, up, bearing) = (t.left, t.up, t.bearing)
     let shift = left + bearing - o.arg(0) + o.arg(1)
     let lift = up + o.arg(2)
     for (code, x, y) in [(o.arg(3), left, up), (o.arg(4), shift, lift)] {
         if code < 0.0 || code > 255.0 { continue }
+        o.searched += f.glyphs.len()
         let .Some(glyph) = f.glyph_named(STANDARD_NAMES[code.to_u64()]) else { continue }
         o.close(mut path)
         o.stack.clear()

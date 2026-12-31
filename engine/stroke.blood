@@ -32,7 +32,7 @@ const SHORTEST_PATTERN: f64 = 0.1
 /// The most lines that a full circle turns into.
 const MAX_ARC_LINES: f64 = 1000.0
 /// Longer patterns than this are no drawing, and take time for each dash.
-const MAX_PATTERN: u64 = 64
+pub const MAX_PATTERN: u64 = 64
 /// Pieces of one dashed path, with the lines of round caps. The rest is solid.
 const MAX_DASH_PIECES: f64 = 1_000_000.0
 

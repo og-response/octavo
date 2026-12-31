@@ -23,7 +23,8 @@ pub struct Font {
     priv default_width: f32
     /// What the codes mean, read when somebody asks for the text.
     priv to_unicode: Option<pdf.ObjId>
-    priv meanings: Option<UnicodeMap>
+    /// Where the parsed map stands among the ones of the font files.
+    priv meanings: Option<u64>
     /// The character of each one-byte code by its name, `UNASKED` until the first use.
     priv named: Vec<u32>
     /// Glyphs of a Type 3 font: small pages, by name.
@@ -175,8 +176,12 @@ fn Font.load_composite(mut f: Font, mut files: FontFiles, mut file: File, dict: 
     let .Some(inner) = file.item(list, 0) else { return }
     f.default_width = ((file.get_number(inner, "DW") ?? 1000.0) / 1000.0).to_f32()
     if file.get(inner, "W") is .Some(w) { f.read_cid_widths(mut file, w) }
-    if file.get(inner, "CIDToGIDMap") is .Some(m) {
-        if file.stream(m) is .Some(bytes) { f.cid_glyphs = bytes }
+    if file.get(inner, "CIDToGIDMap") is .Some(m) && file.unpacked <= MAX_UNPACKED {
+        if file.stream(m) is .Some(bytes) {
+            // Two bytes for each CID there can be, and each font keeps its own.
+            f.cid_glyphs = bytes.view_of()[..std.num.min(bytes.len(), MAX_CIDS * 2)].to_vec()
+            files.size += f.cid_glyphs.len()
+        }
     }
     let descriptor = file.get(inner, "FontDescriptor")
     f.load_outlines(mut files, mut file, inner, descriptor)
@@ -264,14 +269,8 @@ pub fn Font.name_of(f: Font, code: u8) -> Option<str> {
 /// Put the characters that a code means into `out`.
 fn Font.read(mut f: Font, mut files: FontFiles, mut file: File, code: u32, mut out: Vec<u32>) {
     out.clear()
-    if f.meanings is .None {
-        let bytes: Vec<u8> = []
-        if f.to_unicode is .Some(id) { bytes = file.stream(id) ?? [] }
-        let m = UnicodeMap.parse(bytes)
-        files.size += m.size()
-        f.meanings = .Some(m)
-    }
-    if f.meanings is .Some(m) && m.look_up(code, mut out) { return }
+    if f.meanings is .None && f.to_unicode is .Some(id) { f.meanings = files.meanings(mut file, id) }
+    if f.meanings is .Some(i) && files.maps[i].map.look_up(code, mut out) { return }
     let c: u32 = 0
     if f.cmap is .None {
         let i = code.to_u64()
