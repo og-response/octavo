@@ -1,0 +1,112 @@
+namespace octavo
+
+fn at(x: f32, y: f32) -> Point { Point { x, y } }
+
+fn shape(corners: [Point]) -> Path {
+    let p = Path.new()
+    for i in 0..corners.len() {
+        if i == 0 { p.move_to(corners[i]) } else { p.line_to(corners[i]) }
+    }
+    p.close()
+    p
+}
+
+fn square(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
+    shape([at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)])
+}
+
+/// The coverage of `paths` together, over `w` x `h` pixels.
+fn coverage(paths: [Path], w: i32, h: i32, rule: Rule) -> Mask {
+    let area = Box { x0: 0, y0: 0, x1: w, y1: h }
+    let m = Mask.new(area)
+    let r = Raster.new()
+    r.begin(area)
+    for p in paths { r.add_path(p) }
+    r.sweep(rule, mut m)
+    m
+}
+
+/// The covered area in pixels.
+fn area_of(m: Mask) -> f64 {
+    let sum: u64 = 0
+    for c in m.cover { sum += c.to_u64() }
+    sum.to_f64() / 255.0
+}
+
+fn close_to(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+test "a rectangle between pixels covers its sides by the part that is inside" {
+    let m = coverage([square(1.25, 1.0, 3.5, 2.5)], 5, 4, .NonZero)
+    assert m.cover == [
+        0, 0, 0, 0, 0,
+        0, 191, 255, 128, 0,
+        0, 96, 128, 64, 0,
+        0, 0, 0, 0, 0,
+    ]
+}
+
+test "a slanted edge covers its exact area" {
+    let m = coverage([shape([at(0.0, 0.0), at(100.0, 0.0), at(0.0, 37.0)])], 100, 40, .NonZero)
+    assert close_to(area_of(m), 1850.0, 2.0)
+    let thin = coverage([shape([at(3.0, 1.0), at(97.0, 20.0), at(97.0, 20.5), at(3.0, 1.5)])], 100, 40, .NonZero)
+    assert close_to(area_of(thin), 47.0, 1.0)
+}
+
+test "a circle of curves covers the area of a circle" {
+    let p = Path.new()
+    let k: f32 = 22.0914
+    p.move_to(at(90.0, 50.0))
+    p.cubic_to(at(90.0, 50.0 + k), at(50.0 + k, 90.0), at(50.0, 90.0))
+    p.cubic_to(at(50.0 - k, 90.0), at(10.0, 50.0 + k), at(10.0, 50.0))
+    p.cubic_to(at(10.0, 50.0 - k), at(50.0 - k, 10.0), at(50.0, 10.0))
+    p.cubic_to(at(50.0 + k, 10.0), at(90.0, 50.0 - k), at(90.0, 50.0))
+    let m = coverage([p], 100, 100, .NonZero)
+    // Chords stay within FLATNESS of the arc, so at most 2/3 of it is lost along the outline.
+    assert close_to(area_of(m), 5026.5, 251.3 * FLATNESS.to_f64() * 2.0 / 3.0)
+}
+
+test "the rule decides what an overlap does" {
+    let both = [square(0.0, 0.0, 6.0, 6.0), square(2.0, 2.0, 8.0, 8.0)]
+    assert close_to(area_of(coverage(both, 10, 10, .NonZero)), 56.0, 0.01)
+    assert close_to(area_of(coverage(both, 10, 10, .EvenOdd)), 40.0, 0.01)
+}
+
+test "what lies outside the clip adds nothing, and what crosses it is cut" {
+    let area = Box { x0: 10, y0: 10, x1: 20, y1: 20 }
+    let r = Raster.new()
+    let shapes = [
+        (square(-50.0, -50.0, 500.0, 500.0), 100.0f64),
+        (square(0.0, 0.0, 15.0, 15.0), 25.0),
+        (square(30.0, 0.0, 40.0, 40.0), 0.0),
+        (square(0.0, 0.0, 5.0, 40.0), 0.0),
+        (square(0.0, 30.0, 40.0, 40.0), 0.0),
+        (shape([at(10.0, 10.0), at(30.0, 10.0), at(10.0, 30.0)]), 100.0),
+    ]
+    for (p, want) in shapes {
+        let m = Mask.new(area)
+        r.begin(area)
+        r.add_path(p)
+        r.sweep(.NonZero, mut m)
+        assert close_to(area_of(m), want, 0.05)
+    }
+}
+
+test "drawing on the canvas blends, and a mask holds it back" {
+    let c = Canvas.new(4, 1)
+    c.color = 0xFF00_00FF
+    c.span(0, 0, 2, 255)
+    c.span(0, 2, 3, 128)
+    assert c.bitmap.pixels == [0xFF00_00FF, 0xFF00_00FF, 0xFF7E_7EFF, 0xFFFF_FFFF]
+    c.masks.push(Mask { area: c.area(), cover: [0, 255, 0, 255] })
+    c.mask = 0
+    c.color = 0x0000_FFFF
+    c.span(0, 0, 4, 255)
+    assert c.bitmap.pixels == [0xFF00_00FF, 0x0000_FFFF, 0xFF7E_7EFF, 0x0000_FFFF]
+}
+
+test "a rectangle is known as one, whichever way it was drawn" {
+    let want = Option.Some(Box { x0: 1, y0: 2, x1: 5, y1: 7 })
+    assert square(1.0, 2.0, 5.0, 7.0).as_rect() == want
+    assert shape([at(1.4, 6.5), at(1.4, 2.0), at(4.5, 2.0), at(4.5, 6.5)]).as_rect() == want
+    assert shape([at(1.0, 2.0), at(5.0, 2.5), at(5.0, 7.0), at(1.0, 7.0)]).as_rect() == .None
+}

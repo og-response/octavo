@@ -1,0 +1,74 @@
+/// Points, transforms and pixel boxes.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+/// A PDF transform: `x' = a x + c y + e`, `y' = b x + d y + f`.
+@derive(Copy, Eq, Show)
+pub struct Matrix {
+    pub a: f64
+    pub b: f64
+    pub c: f64
+    pub d: f64
+    pub e: f64
+    pub f: f64
+}
+
+pub const IDENTITY: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+/// `m` first, then `n`.
+pub fn Matrix.then(m: Matrix, n: Matrix) -> Matrix {
+    Matrix {
+        a: m.a * n.a + m.b * n.c
+        b: m.a * n.b + m.b * n.d
+        c: m.c * n.a + m.d * n.c
+        d: m.c * n.b + m.d * n.d
+        e: m.e * n.a + m.f * n.c + n.e
+        f: m.e * n.b + m.f * n.d + n.f
+    }
+}
+
+@inline
+pub fn Matrix.apply(m: Matrix, x: f64, y: f64) -> Point {
+    Point { x: (m.a * x + m.c * y + m.e).to_f32(), y: (m.b * x + m.d * y + m.f).to_f32() }
+}
+
+pub fn Matrix.determinant(m: Matrix) -> f64 { m.a * m.d - m.b * m.c }
+
+/// The transform back, `.None` when `m` flattens the plane.
+pub fn Matrix.inverse(m: Matrix) -> Option<Matrix> {
+    let det = m.determinant()
+    if !(det.abs() > 1.0e-12) { return .None }
+    .Some(Matrix {
+        a: m.d / det
+        b: -m.b / det
+        c: -m.c / det
+        d: m.a / det
+        e: (m.c * m.f - m.d * m.e) / det
+        f: (m.b * m.e - m.a * m.f) / det
+    })
+}
+
+/// Whole pixels: `x0` and `y0` are inside, `x1` and `y1` are not.
+@derive(Copy, Eq, Show)
+pub struct Box {
+    pub x0: i32
+    pub y0: i32
+    pub x1: i32
+    pub y1: i32
+}
+
+pub fn Box.is_empty(b: Box) -> bool { b.x0 >= b.x1 || b.y0 >= b.y1 }
+
+pub fn Box.intersect(a: Box, b: Box) -> Box {
+    Box {
+        x0: std.num.max(a.x0, b.x0)
+        y0: std.num.max(a.y0, b.y0)
+        x1: std.num.min(a.x1, b.x1)
+        y1: std.num.min(a.y1, b.y1)
+    }
+}
