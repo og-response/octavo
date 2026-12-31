@@ -1,0 +1,37 @@
+/// `octavo info FILE`: what a PDF holds, without drawing it.
+namespace octavo_cli
+
+const USAGE: str = "usage: octavo info FILE"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.len() == 2 && args[0] == "info" {
+            info(args[1])?
+            0
+        } else {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("octavo: $path: $kind")
+            1
+        }
+        octavo.Unreadable { reason } => {
+            std.sys.Stdio.eprintln("octavo: ${args[1]}: $reason")
+            1
+        }
+    }
+}
+
+fn info(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable } {
+    let d = octavo.Document.open(std.sys.Fs.read(path)?)?
+    let out = "PDF ${d.version()}, ${d.page_count()} pages\n"
+    if d.title() is .Some(t) { out.push("title: $t\n") }
+    for i in 0..d.page_count() {
+        let s = d.page_size(i)
+        out.push("page ${i + 1}: ${s.width} x ${s.height} pt\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}

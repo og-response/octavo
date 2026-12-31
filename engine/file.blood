@@ -1,0 +1,128 @@
+/// Reading values out of a parsed PDF. Every getter follows references and
+/// answers `.None` for a value that is missing, broken or of another type:
+/// a reader has to skip what it cannot use and show the rest.
+namespace octavo
+
+pub struct File {
+    pub data: Vec<u8>
+    pub doc: pdf.Doc
+}
+
+/// Left, bottom, right and top, in that order whatever the file says.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x0: f64
+    pub y0: f64
+    pub x1: f64
+    pub y1: f64
+}
+
+pub fn Rect.width(r: Rect) -> f64 { r.x1 - r.x0 }
+
+pub fn Rect.height(r: Rect) -> f64 { r.y1 - r.y0 }
+
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    Rect { x0: a.x0.max(b.x0), y0: a.y0.max(b.y0), x1: a.x1.min(b.x1), y1: a.y1.min(b.y1) }
+}
+
+pub fn File.open(move data: Vec<u8>) -> File fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    File { data, doc }
+}
+
+pub fn File.value(f: File, id: pdf.ObjId) -> pdf.Obj { pdf.arena_get(f.doc.arena, id) }
+
+/// The object that `id` stands for, itself unless it is a reference.
+pub fn File.resolve(mut f: File, id: pdf.ObjId) -> Option<pdf.ObjId> {
+    if !(f.value(id) is .Ref { .. }) { return .Some(id) }
+    (try pdf.resolve_obj(f.data, mut f.doc, id)).ok()
+}
+
+/// The value of `key` in a dictionary or in the dictionary of a stream.
+pub fn File.get(mut f: File, dict: pdf.ObjId, key: [u8]) -> Option<pdf.ObjId> {
+    let .Some(id) = pdf.dict_get(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), dict, key) else { return .None }
+    f.resolve(id)
+}
+
+/// The bytes of a name, a string or a real number.
+pub fn File.bytes(f: File, s: pdf.ByteSpan) -> [u8] from { f } {
+    let src: [u8] = match s.src {
+        .Main => f.data.view_of()
+        .Pool => f.doc.arena.pool()
+        .ObjStm => f.doc.objstm_pool.view_of()
+    }
+    if s.start <= src.len() && s.len <= src.len() - s.start { src[s.start..(s.start + s.len)] } else { src[0..0] }
+}
+
+pub fn File.number(f: File, id: pdf.ObjId) -> Option<f64> {
+    match f.value(id) {
+        .Int(n) => .Some(n.to_f64())
+        .Real(s) => (try std.num.parse_f64_bytes(f.bytes(s))).ok()
+        _ => .None
+    }
+}
+
+pub fn File.get_number(mut f: File, dict: pdf.ObjId, key: [u8]) -> Option<f64> {
+    let .Some(id) = f.get(dict, key) else { return .None }
+    f.number(id)
+}
+
+/// The length of an array, 0 for anything else.
+pub fn File.array_len(f: File, id: pdf.ObjId) -> u64 {
+    if f.value(id) is .Array { len, .. } { len.to_u64() } else { 0 }
+}
+
+/// Item `i` of an array.
+pub fn File.item(mut f: File, array: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
+    let .Array { start, len } = f.value(array) else { return .None }
+    if i >= len { return .None }
+    let id = f.doc.arena.items()[start.to_u64() + i]
+    f.resolve(id)
+}
+
+/// Read an array of numbers into `out`. False when it is shorter or holds something else.
+pub fn File.numbers(mut f: File, array: pdf.ObjId, mut out: [f64]) -> bool {
+    for i in 0..out.len() {
+        let .Some(id) = f.item(array, i) else { return false }
+        let .Some(n) = f.number(id) else { return false }
+        out[i] = n
+    }
+    true
+}
+
+pub fn File.rect(mut f: File, array: pdf.ObjId) -> Option<Rect> {
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    if !f.numbers(array, mut v) { return .None }
+    .Some(Rect { x0: v[0].min(v[2]), y0: v[1].min(v[3]), x1: v[0].max(v[2]), y1: v[1].max(v[3]) })
+}
+
+/// A text string: UTF-16 with its byte order mark, UTF-8 with its mark, or
+/// the PDF's own encoding, read as Latin-1.
+pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
+    let .Str(s) = f.value(id) else { return .None }
+    let b = f.bytes(s)
+    if b.starts_with(b"\xEF\xBB\xBF") { return .Some(std.text.from_utf8_lossy(b[3..])) }
+    let out = ""
+    if b.starts_with(b"\xFE\xFF") {
+        let i: u64 = 2
+        while i + 1 < b.len() {
+            let unit = std.bytes.load_u16_be(b, i).to_u32()
+            i += 2
+            let low = if unit >= 0xD800 && unit < 0xDC00 && i + 1 < b.len() { std.bytes.load_u16_be(b, i).to_u32() } else { 0 }
+            if low >= 0xDC00 && low < 0xE000 {
+                i += 2
+                push_char(mut out, 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            } else {
+                push_char(mut out, unit)
+            }
+        }
+    } else {
+        for c in b { push_char(mut out, c.to_u32()) }
+    }
+    .Some(out)
+}
+
+/// Add a character, or the replacement character for a code that is none.
+fn push_char(mut out: str, code: u32) {
+    out.push_char(std.text.Char.check(code) ?? '\u{FFFD}')
+}
