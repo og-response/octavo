@@ -150,3 +150,150 @@ fn push_apart(code: u32, mut out: Vec<u32>) {
     }
     for b in std.bytes.of_str(apart) { out.push(b.to_u32()) }
 }
+
+/// Letters `from` up to `to` of a page.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub from: u64
+    pub to: u64
+}
+
+/// The boxes around some letters: one for each line that they are on.
+pub fn PageText.boxes(t: PageText, run: Run) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let open = false
+    for i in run.from..std.num.min(run.to, t.letters.len()) {
+        let l = t.letters[i]
+        if l.code == '\n' {
+            open = false
+            continue
+        }
+        if open {
+            let last = out.len() - 1
+            out[last] = out[last].around(l.area)
+        } else {
+            out.push(l.area)
+            open = true
+        }
+    }
+    out
+}
+
+/// The least box around both.
+fn Rect.around(a: Rect, b: Rect) -> Rect { Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) } }
+
+/// The letter that is nearest to a point, on the line that is nearest to it.
+/// `.None` on a page without any.
+pub fn PageText.letter_at(t: PageText, x: f64, y: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = (0.0f64, 0.0f64)
+    for i in 0..t.letters.len() {
+        if t.letters[i].code == '\n' { continue }
+        let far = t.letters[i].area.distance(x, y)
+        if best is .None || far.1 < least.1 || far.1 == least.1 && far.0 < least.0 {
+            best = .Some(i)
+            least = far
+        }
+    }
+    best
+}
+
+/// How far a point is beside a box and above or below it. The room between
+/// two lines belongs to both.
+fn Rect.distance(r: Rect, x: f64, y: f64) -> (f64, f64) {
+    let gap = (r.y1 - r.y0) * 0.2
+    ((r.x0 - x).max(x - r.x1).max(0.0), (r.y0 - gap - y).max(y - r.y1 - gap).max(0.0))
+}
+
+/// The end of a letter that a point is nearest to: the letter itself for its start, the next one for its end.
+pub fn PageText.edge_at(t: PageText, x: f64, y: f64) -> u64 {
+    let .Some(i) = t.letter_at(x, y) else { return 0 }
+    let a = t.letters[i].area
+    // On a line that runs up or down the neighbours are above and below.
+    let (dx, dy) = t.step(i)
+    let past = if dx.abs() < 0.1 && dy != 0.0 { (y > (a.y0 + a.y1) / 2.0) == (dy > 0.0) } else { x > (a.x0 + a.x1) / 2.0 }
+    if past { i + 1 } else { i }
+}
+
+/// The way from a letter to its neighbour in the line, 0 when it stands alone.
+fn PageText.step(t: PageText, i: u64) -> (f64, f64) {
+    let (from, to) = if i + 1 < t.letters.len() && t.letters[i + 1].code != '\n' { (i, i + 1) } else if i > 0 && t.letters[i - 1].code != '\n' { (i - 1, i) } else { (i, i) }
+    let (a, b) = (t.letters[from].area, t.letters[to].area)
+    (b.x0 - a.x0, b.y0 - a.y0)
+}
+
+fn is_word(c: std.text.Char) -> bool {
+    c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c >= 0xC0 && !(c >= 0x2000 && c <= 0x206F) && !(c >= 0x3000 && c <= 0x303F)
+}
+
+/// The word around a letter, or the letter alone when it is none of a word.
+pub fn PageText.word_at(t: PageText, i: u64) -> Run {
+    if i >= t.letters.len() { return Run { from: i, to: i } }
+    if !is_word(t.letters[i].code) { return Run { from: i, to: i + 1 } }
+    let (from, to) = (i, i + 1)
+    while from > 0 && is_word(t.letters[from - 1].code) { from -= 1 }
+    while to < t.letters.len() && is_word(t.letters[to].code) { to += 1 }
+    Run { from, to }
+}
+
+/// The line around a letter.
+pub fn PageText.line_at(t: PageText, i: u64) -> Run {
+    let at = std.num.min(i, t.letters.len())
+    let (from, to) = (at, at)
+    while from > 0 && t.letters[from - 1].code != '\n' { from -= 1 }
+    while to < t.letters.len() && t.letters[to].code != '\n' { to += 1 }
+    Run { from, to }
+}
+
+/// A text to look for, ready for many pages. Case does not count, and a line
+/// end on the page is a space.
+pub struct Needle {
+    priv text: str
+    priv letters: u64
+}
+
+pub fn Needle.new(what: str) -> Needle {
+    let text = ""
+    let gap = false
+    for word in what.split_whitespace() {
+        if gap { text.push(" ") }
+        text.push(word)
+        gap = true
+    }
+    let small = std.text.lower(text)
+    Needle { letters: std.text.char_count(small), text: small }
+}
+
+/// Every place where the page says `needle`.
+pub fn PageText.find(t: PageText, needle: Needle) -> Vec<Run> {
+    let out: Vec<Run> = []
+    if needle.letters == 0 { return out }
+    let text = t.small_letters()
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    let letter: u64 = 0
+    while (try std.text.find_from(text, needle.text, at)) is .Ok(found) {
+        for i in at..found { if bytes[i] & 0xC0 != 0x80 { letter += 1 } }
+        out.push(Run { from: letter, to: letter + needle.letters })
+        at = found + needle.text.len()
+        letter += needle.letters
+    }
+    out
+}
+
+/// The page in small letters and on one line, a character for each letter.
+fn PageText.small_letters(t: PageText) -> str {
+    let text = ""
+    for l in t.letters { std.text.push_char(mut text, if l.code == '\n' { std.text.Char(' ') } else { l.code }) }
+    let small = std.text.lower(text)
+    if std.text.char_count(small) == t.letters.len() { return small }
+    // A few letters have a small form of two characters. They stay as they are.
+    let out = ""
+    for c in text.chars() {
+        let one = ""
+        std.text.push_char(mut one, c)
+        let low = std.text.lower(one)
+        out.push(if std.text.char_count(low) == 1 { low } else { one })
+    }
+    out
+}
