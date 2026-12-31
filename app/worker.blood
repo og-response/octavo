@@ -34,6 +34,9 @@ enum Ask {
     Save { path: str, fresh: bool, flatten: bool }
     Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
     Picture(str)
+    /// The blocks of text, or the links, of these pages.
+    Blocks(u64)
+    Links(u64)
 }
 
 enum Told {
@@ -55,6 +58,24 @@ enum Told {
     Saved(str)
     NotSaved(str)
     Picture(Result<Vec<u8>, str>)
+    Blocks { page: u64, stamp: u64, list: Result<Vec<Block>, str> }
+    Links { page: u64, stamp: u64, list: Vec<octavo.Link> }
+}
+
+/// A block of text as the window shows it.
+@derive(Eq, Show)
+struct Block {
+    rect: octavo.Rect
+    text: str
+    /// Why it cannot be replaced, empty when it can.
+    locked: str
+}
+
+/// What is to be listed of a page.
+@derive(Copy, Eq, Show)
+struct Listed {
+    page: u64
+    links: bool
 }
 
 struct Worker {
@@ -78,6 +99,8 @@ struct Worker {
     source: Vec<u8>
     session: Option<Session>
     stamp: u64
+    /// Pages of which text blocks or links are to be listed.
+    wanted: Vec<Listed>
 }
 
 struct Copying {
@@ -98,7 +121,7 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, source: [], session: .None, stamp: 0 } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, source: [], session: .None, stamp: 0, wanted: [] } }
 
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     match ask {
@@ -114,6 +137,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.session = .None
             w.source.clear()
             w.stamp = 0
+            w.wanted.clear()
             w.document = .None
             .Some(w.open(path))
         }
@@ -155,6 +179,14 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Redo => w.step(false)
         .Save { path, fresh, flatten } => .Some(w.save(path, SaveHow { fresh, flatten }))
         .Extract { path, pages, fresh, source } => .Some(w.extract(path, pages, ExtractHow { fresh, source }))
+        .Blocks(page) => {
+            w.wanted.push(Listed { page, links: false })
+            .None
+        }
+        .Links(page) => {
+            w.wanted.push(Listed { page, links: true })
+            .None
+        }
         .Copy(all) => {
             w.copying = .Some(Copying { all, page: all.from.page, text: "" })
             .None
@@ -271,19 +303,45 @@ fn Worker.contents(mut w: Worker) -> Option<Told> {
     .Some(.Outline(entries))
 }
 
+/// List one page. The items put on pages are not yet a part of them, so the
+/// lists are of the document under them.
+fn Worker.list(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    let .Ok(want) = (try w.wanted.pop()) else { return .None }
+    let stamp = w.stamp
+    let page = want.page
+    let bytes = if w.session is .Some(s) { s.bytes() } else { w.source.clone() }
+    let opened = try octavo.Editor.open(move bytes)
+    let .Ok(e) = opened else {
+        return .Some(if want.links { .Links { page, stamp, list: [] } } else { .Blocks { page, stamp, list: .Err("The text of this file can't be changed.") } })
+    }
+    if want.links {
+        let list: Vec<octavo.Link> = e.links(page) catch { octavo.EditError { .. } => [] }
+        return .Some(.Links { page, stamp, list })
+    }
+    let list: Result<Vec<Block>, str> = try {
+        let out: Vec<Block> = []
+        for b in e.text_blocks(page)? { out.push(Block { rect: b.rect, text: b.text.clone(), locked: b.locked.clone() }) }
+        .Ok(out)
+    } catch {
+        octavo.EditError { reason } => .Err(sentence(reason))
+    }
+    .Some(.Blocks { page, stamp, list })
+}
+
 /// What the window waits for most: pictures, then what it copies, the text of
 /// what shows, the panel beside the pages and the search.
 fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     if w.done < w.list.len() { return w.draw() }
     if w.copying is .Some(_) { return w.gather() }
     if !w.unread.is_empty() { return w.read() }
+    if !w.wanted.is_empty() { return w.list() }
     if w.outline { return w.contents() }
     if w.exporting is .Some(_) { return w.export() }
     if !w.thumbs.is_empty() { return w.thumb() }
     w.look()
 }
 
-fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.wanted.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
 
 /// What a tab asks; `.None` when it is closed and its document can go.
 struct Job {

@@ -17,7 +17,8 @@ fn Reader.ask_worker(mut r: Reader, move wish: Wish) {
 fn Reader.dispatch(mut r: Reader, move wish: Wish) {
     if wish is .Change(c) {
         r.changing = true
-        r.flying = .Some(c.clone())
+        // How many pages a file brings is not known: what waits is told as after an undo.
+        r.flying = if c is .InsertFile { .. } { .None } else { .Some(c.clone()) }
     } else if wish is .Undo | .Redo {
         r.changing = true
         r.flying = .None
@@ -123,6 +124,22 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
                 }
                 .Erase(id) => .Erase(id)
                 .Fill { name, value } => .Fill { name: name.clone(), value: value.clone() }
+                // Their numbers are of a list that is no more.
+                .Text { .. } | .RemoveLink { .. } => return .None
+                .Watermark { pages, text, size, percent, angle } => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Watermark { pages: now, text: text.clone(), size, percent, angle }
+                }
+                .Running { pages, footer, left, center, right, size } => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Running { pages: now, footer, left: left.clone(), center: center.clone(), right: right.clone(), size }
+                }
+                .Unmark { watermark } => .Unmark { watermark }
+                // After an undo or a redo nobody knows which page was meant.
+                .AddLink { .. } => return .None
+                .InsertFile { at, path, pages } => .InsertFile { at: std.num.min(at, last + 1), path: path.clone(), pages: pages.clone() }
             }
             .Some(.Change(next))
         }

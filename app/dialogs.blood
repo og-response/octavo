@@ -1,0 +1,328 @@
+/// The dialogs that ask for what a change needs: a watermark, a header or a
+/// footer, where a new link leads, and which pages of a file come in.
+namespace octavo_app
+
+@derive(Eq, Show)
+enum Dialog {
+    Watermark
+    Running { footer: bool }
+    Link { page: u64, rect: octavo.Rect, stamp: u64 }
+    Insert { path: str }
+}
+
+/// A link that was drawn and waits for where it leads.
+@derive(Copy)
+struct NewLink {
+    page: u64
+    rect: octavo.Rect
+    stamp: u64
+}
+
+/// What a dialog says: its head, the names of its fields, what they start
+/// with, and a line below them.
+struct Words {
+    head: str
+    labels: Vec<str>
+    values: Vec<str>
+    hint: str
+}
+
+const DIALOG_FIELDS: u64 = 5
+const DIALOG_W: f32 = 214.0
+const DIALOG_LABEL: f32 = 56.0
+const DIALOG_ROW: f32 = 18.0
+
+struct DialogNodes {
+    dim: u32
+    edge: u32
+    back: u32
+    head: u32
+    labels: Vec<u32>
+    fields: Vec<ovel.controls.TextInput>
+    /// Header or footer.
+    top: u32
+    bottom: u32
+    says: u32
+    apply: u32
+    cancel: u32
+}
+
+fn dialog_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> DialogNodes {
+    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 2.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 2.0)
+    let head = note(mut t, theme.text)
+    let labels: Vec<u32> = []
+    let fields: Vec<ovel.controls.TextInput> = []
+    for _ in 0..DIALOG_FIELDS {
+        labels.push(note(mut t, theme.text_muted))
+        fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 16.0))
+    }
+    let top = plain_button(mut t, theme, "Header", 44.0)
+    let bottom = plain_button(mut t, theme, "Footer", 44.0)
+    let says = note(mut t, theme.text_muted)
+    let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 42.0, 17.0).node_id
+    t.set_fg(apply, theme.accent_ink())
+    let cancel = plain_button(mut t, theme, "Cancel", 44.0)
+    for id in [dim, edge, back, head, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
+    for id in labels { t.set_visible(id, false) }
+    for f in fields { for id in f.box_id..=f.caret { t.set_visible(id, false) } }
+    DialogNodes { dim, edge, back, head, labels, fields, top, bottom, says, apply, cancel }
+}
+
+fn DialogNodes.buttons(n: DialogNodes) -> Vec<u32> { [n.top, n.bottom, n.apply, n.cancel] }
+
+fn Reader.dialog_words(r: Reader, d: Dialog) -> Words {
+    match d {
+        .Watermark => Words { head: "Add a watermark", labels: ["Text", "Size, pt", "Opacity, %", "Angle", "Pages"], values: ["DRAFT", "64", "30", "45", "all"], hint: "Pages: all, or such as 1-3,5" }
+        .Running { .. } => Words { head: "Header and footer", labels: ["Left", "Centre", "Right", "Size, pt", "Pages"], values: ["", "", "{page} of {pages}", "10", "all"], hint: "{page} and {pages} are numbers" }
+        .Link { .. } => Words { head: "Where does the link lead?", labels: ["Address"], values: ["https://"], hint: "A web or mail address, or a page number" }
+        .Insert { path } => Words { head: "Insert from ${name_of(path)}", labels: ["Before page", "Its pages"], values: ["${r.at + 2}", "all"], hint: "The last page + 1 adds at the end" }
+    }
+}
+
+fn Reader.open_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost, move d: Dialog) {
+    if !r.has_pages() { return }
+    r.end_writing(mut host, true)
+    let words = r.dialog_words(d)
+    for i in 0..words.values.len() { r.n.dialog.fields[i].set_content(mut host.tree, words.values[i]) }
+    r.dialog = .Some(d)
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_dialog(mut host)
+    r.focus_field(mut host, 0)
+}
+
+/// Give field `i` the keys, with its text picked.
+fn Reader.focus_field(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    let id = r.n.dialog.fields[i].box_id
+    host.input.focus(id)
+    r.n.dialog.fields[i].show_focus(mut host.tree, id)
+    let _ = r.n.dialog.fields[i].on_key(mut host.tree, id, SELECT_ALL, ovel.input.MOD_CTRL)
+}
+
+fn Reader.choose_insert(mut r: Reader) {
+    if !r.has_pages() { return }
+    r.inserting = true
+    r.wishes.push(.ChooseInsert)
+}
+
+fn Reader.dialog_count(r: Reader) -> u64 {
+    if r.dialog is .Some(d) { r.dialog_words(d).labels.len() } else { 0 }
+}
+
+fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    // A link that was drawn asks for its end here, where the window is at hand.
+    if std.mem.replace(mut r.new_link, .None) is .Some(l) { return r.open_dialog(mut host, .Link { page: l.page, rect: l.rect, stamp: l.stamp }) }
+    let on = r.dialog is .Some(_)
+    for id in [r.n.dialog.dim, r.n.dialog.edge, r.n.dialog.back, r.n.dialog.head, r.n.dialog.says, r.n.dialog.apply, r.n.dialog.cancel] { host.tree.set_visible(id, on) }
+    let running = r.dialog is .Some(.Running { .. })
+    host.tree.set_visible(r.n.dialog.top, running)
+    host.tree.set_visible(r.n.dialog.bottom, running)
+    let count = r.dialog_count()
+    for i in 0..DIALOG_FIELDS {
+        host.tree.set_visible(r.n.dialog.labels[i], i < count)
+        for id in r.n.dialog.fields[i].box_id..=r.n.dialog.fields[i].caret { if i >= count { host.tree.set_visible(id, false) } }
+    }
+    let .Some(d) = r.dialog.clone() else { return }
+    let words = r.dialog_words(d)
+    let theme = theme_of(r.dark)
+    let (w, h) = host.size()
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let chips = if running { DIALOG_ROW } else { 0.0 }
+    let wide = (w - 8.0).min(DIALOG_W)
+    let tall = 2.0 * line + 42.0 + chips + count.to_f32() * DIALOG_ROW
+    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(1.0))
+    let _ = host.tree.set_rect(r.n.dialog.dim, 0.0, 0.0, w, h)
+    let _ = host.tree.set_rect(r.n.dialog.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(r.n.dialog.back, x, y, wide, tall)
+    let _ = write_note(mut host.tree, r.n.dialog.head, words.head, x + 8.0, y + 6.0, wide - 16.0)
+    let at = y + 10.0 + line
+    if d is .Running { footer } {
+        let left = x + 8.0
+        for (id, lit) in [(r.n.dialog.top, !footer), (r.n.dialog.bottom, footer)] {
+            host.tree.move_to(id, left, at)
+            host.tree.set_bg(id, if lit { theme.accent } else { theme.surface_alt })
+            host.tree.set_fg(id, if lit { theme.accent_ink() } else { theme.text })
+            left += host.tree.w[id.to_u64()] + 3.0
+        }
+        at += chips
+    }
+    for i in 0..count {
+        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 8.0, at + 3.0, DIALOG_LABEL - 4.0)
+        for id in [r.n.dialog.fields[i].box_id, r.n.dialog.fields[i].text_id] { host.tree.set_visible(id, true) }
+        move_field(r.n.dialog.fields[i], mut host.tree, x + 8.0 + DIALOG_LABEL, at)
+        r.n.dialog.fields[i].show_focus(mut host.tree, host.input.focused)
+        at += DIALOG_ROW
+    }
+    let _ = write_note(mut host.tree, r.n.dialog.says, words.hint, x + 8.0, at + 1.0, wide - 16.0)
+    let by = y + tall - 22.0
+    let cancel_x = x + wide - 8.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
+    host.tree.move_to(r.n.dialog.cancel, cancel_x, by)
+    host.tree.move_to(r.n.dialog.apply, cancel_x - 4.0 - host.tree.w[r.n.dialog.apply.to_u64()], by)
+}
+
+fn Reader.close_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.dialog = .None
+    host.input.focus(NONE)
+}
+
+/// An event while a dialog is open.
+fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let count = r.dialog_count()
+    let focused = host.input.focused
+    let at: Option<u64> = .None
+    for i in 0..count { if r.n.dialog.fields[i].box_id == focused { at = .Some(i) } }
+    match e {
+        .PointerMove { x, y } => {
+            if host.input.pointer_move(host.tree, x, y) is .Drag(d) {
+                for i in 0..count { if d.node == r.n.dialog.fields[i].box_id { r.n.dialog.fields[i].on_drag(mut host.tree, d.x, d.y) } }
+            }
+            let over = host.input.hovered
+            let writes = false
+            for i in 0..count { if over == r.n.dialog.fields[i].box_id || over == r.n.dialog.fields[i].text_id { writes = true } }
+            host.cursor = if r.n.dialog.buttons().contains(over) { .Pointer } else if writes { .Text } else { .Default }
+        }
+        .PointerDown { x, y, button, mods, time } => {
+            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(_) && button is .Left {
+                for i in 0..count {
+                    if r.n.dialog.fields[i].on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) {
+                        host.input.capture(r.n.dialog.fields[i].box_id, 0.0)
+                    }
+                }
+            }
+        }
+        .PointerUp { x, y, button, .. } => {
+            if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left {
+                if n == r.n.dialog.apply { return r.apply_dialog(mut host) }
+                if n == r.n.dialog.cancel { return r.close_dialog(mut host) }
+                if r.dialog is .Some(.Running { .. }) && (n == r.n.dialog.top || n == r.n.dialog.bottom) {
+                    r.dialog = .Some(.Running { footer: n == r.n.dialog.bottom })
+                }
+            }
+        }
+        .Text(t) => { if at is .Some(i) { let _ = r.n.dialog.fields[i].on_text(mut host.tree, focused, t) } }
+        .ImeCommit(t) => { if at is .Some(i) { let _ = r.n.dialog.fields[i].on_text(mut host.tree, focused, t) } }
+        .KeyDown { key, mods, .. } => {
+            if key == ovel.input.KEY_ESCAPE { return r.close_dialog(mut host) }
+            if key == ovel.input.KEY_ENTER {
+                if focused == r.n.dialog.cancel { return r.close_dialog(mut host) }
+                return r.apply_dialog(mut host)
+            }
+            if key == ovel.input.KEY_TAB && count > 0 {
+                let step = if (mods & ovel.input.MOD_SHIFT) != 0 { count - 1 } else { 1 }
+                return r.focus_field(mut host, if at is .Some(i) { (i + step) % count } else { 0 })
+            }
+            if at is .Some(i) { let _ = r.answer(r.n.dialog.fields[i].on_key(mut host.tree, focused, key, mods)) }
+        }
+        _ => {}
+    }
+}
+
+/// "all", or numbers and ranges such as 1-3,5, of pages up to `count`.
+fn parse_pages(text: str, count: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if text.trim().lower() == "all" { return .Some([i for i in 0..count]) }
+    for part in text.split(",") {
+        let ends = part.split("-")
+        if ends.len() > 2 { return .None }
+        let first = whole(ends[0])?
+        let last = whole(ends[ends.len() - 1])?
+        if first == 0 || last < first || last > count { return .None }
+        for p in first..=last { if !out.contains(p - 1) { out.push(p - 1) } }
+    }
+    .Some(out)
+}
+
+fn whole(text: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(text.trim())
+    n
+}
+
+/// A number such as 30, 0.5 or -45.
+fn decimal(text: str) -> Option<f64> {
+    let t = text.trim().replace(",", ".")
+    let sign = 1.0f64
+    if t.starts_with("-") {
+        sign = -1.0
+        t = t[1..t.len()].clone()
+    }
+    let parts = t.split(".")
+    if parts.len() > 2 { return .None }
+    let value = whole(parts[0])?.to_f64()
+    if parts.len() == 2 {
+        let part = whole(parts[1])?.to_f64()
+        let scale = 1.0f64
+        for _ in 0..parts[1].len() { scale *= 10.0 }
+        value += part / scale
+    }
+    .Some(sign * value)
+}
+
+/// Make the change that the dialog asks for, or say what is wrong with it.
+fn Reader.apply_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let .Some(d) = r.dialog.clone() else { return }
+    let said: Vec<str> = [f.content().clone() for f in r.n.dialog.fields]
+    let count = r.sheets.sizes.len()
+    let wrong = ""
+    let change: Option<Change> = .None
+    match d {
+        .Watermark => {
+            let size = decimal(said[1])
+            let percent = decimal(said[2])
+            let angle = decimal(said[3])
+            if parse_pages(said[4], count) is .Some(pages) {
+                if size is .Some(size) && percent is .Some(percent) && angle is .Some(angle) {
+                    change = .Some(.Watermark { pages, text: said[0].clone(), size, percent, angle })
+                } else {
+                    wrong = "Size, opacity and angle are numbers."
+                }
+            } else {
+                wrong = "Name pages as all, or such as 1-3,5."
+            }
+        }
+        .Running { footer } => {
+            if parse_pages(said[4], count) is .Some(pages) {
+                if decimal(said[3]) is .Some(size) {
+                    change = .Some(.Running { pages, footer, left: said[0].clone(), center: said[1].clone(), right: said[2].clone(), size })
+                } else {
+                    wrong = "The size is a number."
+                }
+            } else {
+                wrong = "Name pages as all, or such as 1-3,5."
+            }
+        }
+        .Link { page, rect, stamp } => {
+            let to = said[0].trim().clone()
+            if stamp != r.stamp {
+                wrong = "The page changed. Draw the link again."
+            } else if whole(to) is .Some(n) {
+                if n == 0 || n > count { wrong = "There is no page $n." } else { change = .Some(.AddLink { page, rect, target: .Page(n - 1) }) }
+            } else if may_follow(to) {
+                change = .Some(.AddLink { page, rect, target: .Web(to) })
+            } else {
+                wrong = "Start with http://, https:// or mailto:, or give a page."
+            }
+        }
+        .Insert { path } => {
+            let at = whole(said[0]) ?? 0
+            let pages: Option<Vec<u64>> = if said[1].trim().lower() == "all" { .Some([]) } else { parse_pages(said[1], 100_000) }
+            if at == 0 || at > count + 1 {
+                wrong = "The place is from 1 to ${count + 1}."
+            } else if pages is .Some(pages) {
+                change = .Some(.InsertFile { at: at - 1, path: path.clone(), pages })
+            } else {
+                wrong = "Name pages as all, or such as 1-3,5."
+            }
+        }
+    }
+    if change is .Some(c) {
+        r.close_dialog(mut host)
+        r.change(c.clone())
+    } else {
+        r.say(.Bad, wrong, .None)
+    }
+}

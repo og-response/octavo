@@ -21,6 +21,12 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.card_event(mut host, e)
         return r.settle(mut host)
     }
+    // The dialog of the system is closed once the window hears a press again.
+    if e is .PointerDown { .. } || e is .KeyDown { .. } { r.inserting = false }
+    if r.dialog is .Some(_) && is_input(e) {
+        r.dialog_event(mut host, e)
+        return r.settle(mut host)
+    }
     if r.signing is .Some(_) && is_input(e) {
         r.signing_event(mut host, e)
         return r.settle(mut host)
@@ -47,6 +53,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             }
             r.hover(mut host, over)
             if r.is_page(host.tree, over) && r.field_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
+            if r.is_page(host.tree, over) && r.content_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
         }
         .PointerLeave => {
             let _ = host.input.pointer_leave()
@@ -58,6 +65,8 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             r.grasp = .None
             r.page_drag = .None
             r.hold = .None
+            r.sweep = .None
+            r.pressed_link = .None
             r.panning = .None
             r.pen.clear()
         }
@@ -76,6 +85,8 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
                 r.panning = .None
                 r.drop_thumb()
                 r.drop_hold()
+                r.drop_sweep()
+                r.follow(host, x, y)
             }
             if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left { r.click(mut host, n) }
             // The keys go on scrolling the page.
@@ -108,7 +119,10 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         }
         .File(path) => {
             // The answer of the dialog for a picture comes as any chosen file does.
-            if r.picture_for is .Some(_) && is_picture(path) {
+            if r.inserting && path.lower().ends_with(".pdf") {
+                r.inserting = false
+                r.open_dialog(mut host, .Insert { path: path.clone() })
+            } else if r.picture_for is .Some(_) && is_picture(path) {
                 r.wishes.push(.ReadPicture(path.clone()))
             } else {
                 r.picture_for = .None
@@ -258,7 +272,9 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
             host.input.capture(r.n.view, 0.0)
             return
         }
+        if r.press_content(mut host, x, y) { return }
         if r.press_fill(mut host, x, y) { return }
+        r.press_link(host, x, y)
         return r.grab(mut host, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0)
     }
     r.end_writing(mut host, true)
@@ -292,7 +308,7 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
 /// Whether `node` is the view or something on it, but not the scroll bar.
 /// The frame and the tints that lie on the pages count as the pages.
 fn Reader.is_page(r: Reader, t: ovel.core.Tree, node: u32) -> bool {
-    if node != NONE && (r.n.frame.contains(node) || r.n.form.tints.contains(node)) { return true }
+    if node != NONE && (r.n.frame.contains(node) || r.n.form.tints.contains(node) || r.n.parts.contains(node)) { return true }
     node == r.n.view || node != NONE && node != r.n.thumb && t.parents[node.to_u64()] == r.n.view
 }
 
@@ -307,6 +323,8 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
         r.scroll_to(host, p.from_x - (d.x - p.x).to_f64(), p.from_y - (d.y - p.y).to_f64())
     } else if r.hold is .Some(_) {
         r.drag_hold(host, d.x, d.y)
+    } else if r.sweep is .Some(_) {
+        r.drag_sweep(host, d.x, d.y)
     } else if r.page_drag is .Some(_) {
         r.drag_thumb(host, d.y)
     } else if d.node == r.n.view {
@@ -401,6 +419,7 @@ fn Reader.type_text(mut r: Reader, mut host: ovel.host.HeadlessHost, s: str) {
         let _ = r.n.query.on_text(mut host.tree, host.input.focused, s)
         return r.look(host)
     }
+    if r.type_over(mut host, s) { return }
     let digits = ""
     for c in s.chars() { if c >= '0' && c <= '9' { std.text.push_char(mut digits, c) } }
     if !digits.is_empty() { let _ = r.n.field.on_text(mut host.tree, host.input.focused, digits) }
@@ -445,6 +464,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }
     if key == KEY_F4 && mods == 0 { return r.toggle_side(mut host) }
     if key == ovel.input.KEY_DELETE && focused == r.n.grid.view() { return r.delete_pages() }
+    if focused == NONE && r.content_key(mut host, key, mods) { return }
     if r.picked != 0 && focused == NONE && r.item_key(key, mods) { return }
     if !ctrl && r.side_key(mut host, key) { return }
     if !ctrl && r.tools_key(mut host, key) { return }
@@ -482,7 +502,8 @@ fn Reader.writer_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
         return true
     }
     // In a field of several lines Enter starts a new one.
-    if key == ovel.input.KEY_ENTER && !r.writes_lines() || key == ovel.input.KEY_TAB {
+    let done = key == ovel.input.KEY_ENTER && (!r.writes_lines() || (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0)
+    if done || key == ovel.input.KEY_TAB {
         let fills = r.writing is .Some(w) && !w.field.is_empty()
         r.end_writing(mut host, true)
         if key == ovel.input.KEY_TAB && fills { r.next_field(mut host, (mods & ovel.input.MOD_SHIFT) != 0) }
@@ -555,6 +576,11 @@ fn Reader.answer(mut r: Reader, reply: ovel.controls.KeyReply) -> bool {
 fn Reader.leave(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if host.input.focused == r.n.field.box_id { return host.input.focus(NONE) }
     if r.find.open { return r.close_find(mut host) }
+    if r.chosen_part is .Some(_) {
+        r.chosen_part = .None
+        return
+    }
+    r.mode = .Read
     r.placing = .None
     r.hand = false
     r.picked = 0

@@ -37,6 +37,13 @@ enum Wish {
     /// Ask the user for a picture, which comes back as a `File` event.
     ChoosePicture
     ReadPicture(str)
+    /// List the text blocks, or the links, of a page.
+    Blocks(u64)
+    Links(u64)
+    /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
+    ChooseInsert
+    /// Open a web or mail address with the system.
+    Follow(str)
     /// Keep a signature for the next run; no bytes forget it.
     Keep { initials: bool, bytes: Vec<u8> }
     /// Close the window: nothing would be lost.
@@ -209,6 +216,24 @@ struct Reader {
     org_at: u64
     org_from: u64
     org_drag: Option<PageDrag>
+    /// What a press on a page is for: reading, its text, or its links.
+    mode: Mode
+    /// What was listed of pages, and what the worker is at.
+    blocks: Vec<PageBlocks>
+    links: Vec<PageLinks>
+    listing: Vec<Listed>
+    /// The block or link that is picked, and a press that is dragged.
+    chosen_part: Option<Part>
+    sweep: Option<Sweep>
+    /// The link that a press was on, and where the pointer was.
+    pressed_link: Option<Followed>
+    /// The dialog that is open, and a drawn link that waits for one.
+    dialog: Option<Dialog>
+    new_link: Option<NewLink>
+    /// The dialog of the system was asked for a file to insert.
+    inserting: bool
+    /// What was taken out leaves the file with the next save.
+    removed: bool
 }
 
 @derive(Copy)
@@ -308,6 +333,17 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         org_at: 0
         org_from: 0
         org_drag: .None
+        mode: .Read
+        blocks: []
+        links: []
+        listing: []
+        chosen_part: .None
+        sweep: .None
+        pressed_link: .None
+        dialog: .None
+        new_link: .None
+        inserting: false
+        removed: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -328,10 +364,12 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     // What is typed and not yet taken goes on to the new fields.
     let typed = r.n.writer.content().clone()
     let named = r.n.sign.name.content().clone()
+    let filled: Vec<str> = [f.content().clone() for f in r.n.dialog.fields]
     let n = build(mut host.tree, theme_of(dark))
     if r.tall { std.mem.swap(mut n.writer, mut n.form.area) }
     n.writer.set_content(mut host.tree, typed)
     n.sign.name.set_content(mut host.tree, named)
+    for i in 0..filled.len() { n.dialog.fields[i].set_content(mut host.tree, filled[i]) }
     let grid_at = r.n.grid.bar.aim
     let (tool, tool_at) = (r.n.tools.open, r.n.tools.scroll)
     let chosen = r.n.grid.chosen
@@ -400,6 +438,12 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.organizing = false
     r.org_scroll = 0.0
     r.org_drag = .None
+    r.mode = .Read
+    r.dialog = .None
+    r.new_link = .None
+    r.inserting = false
+    r.removed = false
+    r.forget_lists()
     r.fields.clear()
     r.flatten = false
     r.queue.clear()
@@ -515,6 +559,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.proceed(mut host)
         }
         .Picture(result) => r.hear_picture(mut host, result)
+        .Blocks { page, stamp, list } => r.hear_blocks(page, stamp, move list)
+        .Links { page, stamp, list } => r.hear_links(page, stamp, move list)
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

@@ -18,6 +18,38 @@ enum Change {
     /// Give the field a value: a text, the value of a choice or of a radio
     /// button, or "on" and "" for a check box.
     Fill { name: str, value: str }
+    /// Change block `block` of the text of page `page`, as listed in version
+    /// `stamp` of the document: at any other the number may mean another block.
+    Text { page: u64, block: u64, stamp: u64, op: TextOp }
+    /// Write `text` across `pages`; the opacity is in percent.
+    Watermark { pages: Vec<u64>, text: str, size: f64, percent: f64, angle: f64 }
+    /// A header, or a footer, with a text left, in the middle and right.
+    Running { pages: Vec<u64>, footer: bool, left: str, center: str, right: str, size: f64 }
+    /// Take the watermarks away, or else the headers and footers.
+    Unmark { watermark: bool }
+    AddLink { page: u64, rect: octavo.Rect, target: octavo.LinkTarget }
+    /// Take away link `n` of the page, as listed in version `stamp`.
+    RemoveLink { page: u64, n: u64, stamp: u64 }
+    /// Put pages of the PDF at `path` before place `at`; none names them all.
+    InsertFile { at: u64, path: str, pages: Vec<u64> }
+}
+
+@derive(Eq, Show)
+enum TextOp {
+    Replace(str)
+    /// By points, to the right and down.
+    Move { dx: f64, dy: f64 }
+    Delete
+}
+
+/// Whether the change takes content out, which a save that only adds to the
+/// file would leave there.
+fn takes_out(c: Change) -> bool {
+    match c {
+        .Delete(_) | .Unmark { .. } | .RemoveLink { .. } => true
+        .Text { op, .. } => !(op is .Move { .. })
+        _ => false
+    }
 }
 
 /// The bytes of a version: the first `keep` of the one before, then `tail`.
@@ -31,6 +63,8 @@ struct Step {
     version: u64
     items: Vec<Item>
     id: u64
+    /// Something was taken out of the document on the way here.
+    removed: bool = false
 }
 
 struct Session {
@@ -96,15 +130,16 @@ fn Session.push(mut s: Session, move data: Option<Vec<u8>>, move items: Vec<Item
         s.versions.truncate(version)
         s.versions.push(Version { keep, tail: bytes[keep..bytes.len()].to_vec() })
     }
+    let removed = s.steps[s.at].removed
     s.steps.truncate(s.at + 1)
-    s.steps.push(Step { version, items, id: s.next })
+    s.steps.push(Step { version, items, id: s.next, removed })
     s.next += 1
     s.at = s.steps.len() - 1
     // Very old steps are forgotten; their versions stay, as later ones build on them.
     if s.steps.len() > MAX_STEPS {
         let kept: Vec<Step> = []
         for i in 1..s.steps.len() {
-            kept.push(Step { version: s.steps[i].version, items: [k.clone() for k in s.steps[i].items], id: s.steps[i].id })
+            kept.push(Step { version: s.steps[i].version, items: [k.clone() for k in s.steps[i].items], id: s.steps[i].id, removed: s.steps[i].removed })
         }
         s.steps = kept
         s.at -= 1
@@ -172,9 +207,24 @@ fn Session.apply(mut s: Session, change: Change) -> (u64, u64) needs { octavo.Sy
             let kept = moved_items(move items, change)
             let out = e.save()?
             s.push(.Some(out), move kept)
+            if takes_out(change) { s.steps[s.at].removed = true }
             (show, 0)
         }
     }
+}
+
+fn Session.removed(s: Session) -> bool { s.steps[s.at].removed }
+
+/// Put pages of the PDF in `data` before place `at`.
+fn Session.insert(mut s: Session, at: u64, move data: Vec<u8>, pages: [u64]) fails { octavo.Unreadable, octavo.EditError } {
+    let e = octavo.Editor.open(s.bytes())?
+    let before = e.page_count()
+    e.insert_pages(at, data, pages)?
+    let added = e.page_count() - before
+    let items = s.items()
+    for k in 0..items.len() { if items[k].page >= at { items[k].page += added } }
+    let out = e.save()?
+    s.push(.Some(out), move items)
 }
 
 /// Take `items` as the next step, once they can be drawn.
@@ -239,8 +289,47 @@ fn change_document(mut e: octavo.Editor, change: Change) -> u64 needs { octavo.S
             to
         }
         .Fill { name, value } => fill_field(mut e, name, value)?
+        .Text { page, block, op, .. } => {
+            match op {
+                .Replace(text) => e.replace_block(page, block, text)?
+                .Move { dx, dy } => e.move_block(page, block, dx, dy)?
+                .Delete => e.delete_block(page, block)?
+            }
+            page
+        }
+        .Watermark { pages, text, size, percent, angle } => {
+            e.add_text_watermark(pages, text, mark_style(size, 128), percent / 100.0, angle)?
+            0
+        }
+        .Running { pages, footer, left, center, right, size } => {
+            let texts = octavo.Running { left: left.clone(), center: center.clone(), right: right.clone() }
+            if footer { e.add_footer(pages, texts, mark_style(size, 0), MARK_MARGIN)? } else { e.add_header(pages, texts, mark_style(size, 0), MARK_MARGIN)? }
+            0
+        }
+        .Unmark { watermark } => {
+            let all: Vec<u64> = [i for i in 0..e.page_count()]
+            let _ = if watermark { e.remove_watermarks(all)? } else { e.remove_headers_and_footers(all)? }
+            0
+        }
+        .AddLink { page, rect, target } => {
+            e.add_link(page, rect, target)?
+            page
+        }
+        .RemoveLink { page, n, .. } => {
+            e.remove_link(page, n)?
+            page
+        }
+        // Its bytes are read by the worker, which calls `insert`.
+        .InsertFile { .. } => 0
         .Place { .. } | .Update(_) | .Erase(_) => 0
     }
+}
+
+/// From the edge of a page to its header or footer, in points.
+const MARK_MARGIN: f64 = 36.0
+
+fn mark_style(size: f64, gray: u8) -> octavo.TextStyle {
+    octavo.TextStyle { face: octavo.Face { family: .Sans, bold: false, italic: false }, size, color: octavo.Color.rgb(gray, gray, gray) }
 }
 
 /// Write `value` into the field, and give the page of its first box.

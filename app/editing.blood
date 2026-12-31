@@ -23,8 +23,17 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
         putting(r, .Text, .Words, "Add text"),
         putting(r, .Image, .Picture, "Add image"),
         gap(),
+        head("Page content"),
+        lit(keyed(.EditText, .Words, "Edit text", "", true), r.mode == .Text),
+        lit(keyed(.EditLinks, .Web, "Links", "", true), r.mode == .Links),
+        keyed(.Watermark, .Pen, "Watermark…", "", true),
+        keyed(.Running, .Lines, "Header and footer…", "", true),
+        keyed(.Unmark(true), .Remove, "Remove watermark", "", true),
+        keyed(.Unmark(false), .Remove, "Remove header, footer", "", true),
+        gap(),
         head("Pages"),
         keyed(.Organize, .Pictures, "Organize pages", "", true),
+        keyed(.Combine, .Document, "Insert from a file…", "", true),
         keyed(.Shift(false), .Up, "Move page up", "", !many && page > 0),
         keyed(.Shift(true), .Down, "Move page down", "", !many && page + 1 < count),
         gap(),
@@ -35,6 +44,12 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
     r.item_rows(mut rows)
     if r.changing { for i in 0..rows.len() { rows[i].enabled = false } }
     rows
+}
+
+fn lit(move e: Entry, on: bool) -> Entry {
+    let out = move e
+    out.lit = on
+    out
 }
 
 fn keyed(deed: Deed, sign: Sign, label: str, tail: str, enabled: bool) -> Entry {
@@ -151,6 +166,7 @@ fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
     r.confirm = .Some(after.clone())
     r.card = .None
+    r.dialog = .None
     r.close_menus(mut host)
     r.n.tip.hide(mut host.tree)
     r.rest = 0.0
@@ -185,6 +201,8 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     let by = std.mem.replace(mut r.flying, .None)
     r.can_undo = c.can_undo
     r.can_redo = c.can_redo
+    r.removed = c.removed
+    r.forget_lists()
     r.set_dirty(c.dirty)
     r.stamp = c.stamp
     let page = r.at
@@ -276,7 +294,8 @@ fn Reader.hear_saved(mut r: Reader, path: str) {
     r.path = path.clone()
     r.name = name_of(path)
     r.set_dirty(false)
-    r.say(.Done, "Saved ${r.name}", folder_of(path))
+    let said = if r.removed { "Saved ${r.name}. What was taken out is gone from the file." } else { "Saved ${r.name}" }
+    r.say(.Done, said, folder_of(path))
 }
 
 fn Reader.set_dirty(mut r: Reader, dirty: bool) {

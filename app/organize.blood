@@ -109,6 +109,7 @@ fn Reader.organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.close_find(mut host)
     r.field_at = .None
     r.choosing = .None
+    r.set_mode(mut host, .Read)
     r.placing = .None
     r.hand = false
     r.picked = 0

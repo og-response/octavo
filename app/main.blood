@@ -106,6 +106,15 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 }
                 .Export(job) => { let _ = asks.send(Job { tab, ask: .Some(.Export(job.clone())) }) }
                 .Reveal(folder) => { let _ = ovel_window.open_folder(folder) }
+                .Blocks(page) => { let _ = asks.send(Job { tab, ask: .Some(.Blocks(page)) }) }
+                .Links(page) => { let _ = asks.send(Job { tab, ask: .Some(.Links(page)) }) }
+                .ChooseInsert => { let _ = window.ask_file("Insert pages from a file", ["pdf"]) }
+                .Follow(address) => {
+                    if !ovel_window.open_url(address) && tabs.index_of(tab) == .Some(tabs.at) {
+                        let at = tabs.at
+                        tabs.list[at].reader.say(.Bad, "The system could not open the link.", .None)
+                    }
+                }
                 .Clip(s) => { let _ = window.set_clipboard(s) }
                 .Paste => { if window.clipboard() is .Some(s) { tabs.on_event(mut window.host, .Text(s)) } }
                 .Title(s) => window.set_title(s)

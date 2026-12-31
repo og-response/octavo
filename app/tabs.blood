@@ -23,6 +23,7 @@ struct Tabs {
     /// The tab that the open dialog of the system is for.
     asked_save: u64
     asked_picture: u64
+    asked_insert: u64
     dark: bool
     today: str
     signature: Option<Signature>
@@ -40,7 +41,7 @@ struct Sent {
 fn Tabs.new(mut screen: ovel.host.HeadlessHost, dark: bool, move face: Vec<u8>) -> Tabs {
     let reader = Reader.new(mut screen, dark)
     let spare = spare_host()
-    Tabs { list: [Tab { id: 1, reader, host: spare, title: "Octavo" }], at: 0, next: 2, closing: false, waiting: 1, asked_save: 1, asked_picture: 1, dark, today: "", signature: .None, initials: .None, face }
+    Tabs { list: [Tab { id: 1, reader, host: spare, title: "Octavo" }], at: 0, next: 2, closing: false, waiting: 1, asked_save: 1, asked_picture: 1, asked_insert: 1, dark, today: "", signature: .None, initials: .None, face }
 }
 
 fn spare_host() -> ovel.host.HeadlessHost {
@@ -181,6 +182,12 @@ fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.E
     let asks = t.list[at].reader.confirm is .Some(_)
     if e is .File(path) {
         // The answer of a dialog goes to the tab that asked for it.
+        if path.lower().ends_with(".pdf") && t.index_of(t.asked_insert) is .Some(i) && t.list[i].reader.inserting {
+            t.select(mut screen, i)
+            let now = t.at
+            t.list[now].reader.on_event(mut screen, e)
+            return
+        }
         if is_picture(path) {
             if t.index_of(t.asked_picture) is .Some(i) && t.list[i].reader.picture_for is .Some(_) {
                 t.select(mut screen, i)
@@ -189,7 +196,7 @@ fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.E
                 return
             }
         }
-        if !asks && t.list[at].reader.signing is .None { t.open(mut screen, path) }
+        if !asks && t.list[at].reader.signing is .None && t.list[at].reader.dialog is .None { t.open(mut screen, path) }
         return
     }
     if e is .SavePath(path) {
@@ -297,6 +304,10 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
         .AskSave { title, name, kind } => {
             t.asked_save = id
             out.push(Sent { tab: id, wish: .AskSave { title: title.clone(), name: name.clone(), kind: kind.clone() } })
+        }
+        .ChooseInsert => {
+            t.asked_insert = id
+            out.push(Sent { tab: id, wish: .ChooseInsert })
         }
         .ChoosePicture => {
             t.asked_picture = id

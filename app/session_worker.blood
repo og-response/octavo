@@ -17,6 +17,8 @@ struct Changed {
     /// The item that was just put down or changed, 0 for none.
     chosen: u64
     fields: Vec<octavo.Field>
+    /// Saving rewrites the file, so that what was taken out is gone.
+    removed: bool = false
 }
 
 /// The session, made from the file at the first change.
@@ -41,7 +43,8 @@ fn Worker.show(mut w: Worker, move s: Session, show: Option<u64>, chosen: u64) -
         w.thumbs.clear()
         w.copying = .None
         w.search = Search.none()
-        .Changed(Changed { sizes, stamp: w.stamp, can_undo: s.can_undo(), can_redo: s.can_redo(), dirty: s.is_dirty(), show, items, chosen, fields })
+        w.wanted.clear()
+        .Changed(Changed { sizes, stamp: w.stamp, can_undo: s.can_undo(), can_redo: s.can_redo(), dirty: s.is_dirty(), show, items, chosen, fields, removed: s.removed() })
     } catch {
         octavo.Unreadable { reason } => .Refused(reason)
         octavo.EditError { reason } => .Refused(reason)
@@ -50,19 +53,30 @@ fn Worker.show(mut w: Worker, move s: Session, show: Option<u64>, chosen: u64) -
     told
 }
 
-fn Worker.change(mut w: Worker, change: Change) -> Told needs { octavo.SystemFonts } {
+fn Worker.change(mut w: Worker, change: Change) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
     let s = w.session()
-    let result: Result<(u64, u64), str> = try {
-        .Ok(s.apply(change)?)
-    } catch {
-        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
-        octavo.EditError { reason } => .Err(reason)
+    // A number from a list of another version may mean another thing now.
+    let stale = match change {
+        .Text { stamp, .. } | .RemoveLink { stamp, .. } => stamp != w.stamp
+        _ => false
+    }
+    let result: Result<(u64, u64), str> = if stale {
+        .Err("Not done: the page changed first.")
+    } else if change is .InsertFile { at, path, pages } {
+        insert_file(mut s, at, path, pages)
+    } else {
+        try {
+            .Ok(s.apply(change)?)
+        } catch {
+            octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+            octavo.EditError { reason } => .Err(sentence(reason))
+        }
     }
     match result {
         .Ok(done) => {
             let (page, chosen) = done
             // A value in a field or an item leaves the view where it is.
-            let stays = change is .Place { .. } || change is .Update(_) || change is .Erase(_) || change is .Fill { .. }
+            let stays = !(change is .Rotate { .. } | .Delete(_) | .InsertBlank(_) | .Move { .. } | .InsertFile { .. })
             w.show(move s, if stays { .None } else { .Some(page) }, chosen)
         }
         .Err(reason) => {
@@ -70,6 +84,31 @@ fn Worker.change(mut w: Worker, change: Change) -> Told needs { octavo.SystemFon
             .Refused(reason)
         }
     }
+}
+
+fn insert_file(mut s: Session, at: u64, path: str, pages: [u64]) -> Result<(u64, u64), str> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read(path)?
+        s.insert(at, move data, pages)?
+        .Ok((at, 0))
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("${name_of(path)} can't be read: $kind")
+        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+        octavo.EditError { reason } => .Err(sentence(reason))
+    }
+}
+
+/// A reason of the engine as a sentence.
+fn sentence(reason: str) -> str {
+    let out = ""
+    if reason.len() > 0 && std.bytes.of_str(reason)[0] < 128 {
+        out.push(reason[0..1].upper())
+        out.push(reason[1..reason.len()])
+    } else {
+        out.push(reason)
+    }
+    if !out.ends_with(".") { out.push(".") }
+    out
 }
 
 fn Worker.step(mut w: Worker, back: bool) -> Option<Told> needs { octavo.SystemFonts } {
@@ -94,9 +133,9 @@ fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.Sy
     } else {
         try {
             let (bytes, _) = s.display()?
-            if how.flatten {
+            if how.flatten || s.removed() {
                 let e = octavo.Editor.open(move bytes)?
-                e.flatten()?
+                if how.flatten { e.flatten()? }
                 std.sys.Fs.write_atomic(path, e.save_compact()?)?
             } else {
                 std.sys.Fs.write_atomic(path, bytes)?

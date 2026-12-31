@@ -52,6 +52,14 @@ enum Deed {
     NextField
     Find
     Organize
+    /// Change the text of the pages, or their links.
+    EditText
+    EditLinks
+    Watermark
+    Running
+    Unmark(bool)
+    /// Insert pages of another file.
+    Combine
 }
 
 /// A row as it is now.
@@ -236,6 +244,7 @@ fn Reader.show_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Optio
     if !r.has_pages() { return }
     let was = r.n.tools.open
     r.n.tools.open = tool
+    if tool != .Some(.Edit) { r.set_mode(mut host, .Read) }
     r.tools_off = tool is .None
     if tool != was { r.n.tools.scroll = 0.0 }
     if tool is .Some(_) && r.side && !r.room_for_both(host) { r.toggle_side(mut host) }
@@ -380,6 +389,12 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Gap | .Head => {}
         .Find => r.open_find(mut host)
         .Organize => r.organize(mut host)
+        .EditText => r.set_mode(mut host, if r.mode == .Text { .Read } else { .Text })
+        .EditLinks => r.set_mode(mut host, if r.mode == .Links { .Read } else { .Links })
+        .Watermark => r.open_dialog(mut host, .Watermark)
+        .Running => r.open_dialog(mut host, .Running { footer: false })
+        .Unmark(watermark) => r.change(.Unmark { watermark })
+        .Combine => r.choose_insert()
         .Show(tool) => r.show_tool(mut host, .Some(tool))
         .Export(x) => r.start_export(host, x)
         .Undo => r.undo()
