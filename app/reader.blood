@@ -213,6 +213,7 @@ struct Reader {
     side_off: bool
     /// How much of what is being written is done, in eighths.
     done_eighths: u64
+    appear: Appear
     /// The window has no title bar of the system, so the top row is one, and
     /// it may fill the screen.
     framed: bool
@@ -341,6 +342,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         card: .None
         side_off: false
         done_eighths: 0
+        appear: Appear.new()
         framed: false
         maximized: false
         hand: false

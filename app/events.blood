@@ -243,7 +243,8 @@ fn Reader.tick(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool
     let stays = r.tick_notice(mut host, dt)
     // Last, so that it tints what the rest wrote in this frame.
     let eases = r.n.touch.tick(mut host.tree, dt)
-    opens || pulls || waits || stays || eases
+    let comes = r.tick_appear(mut host, dt)
+    opens || pulls || waits || stays || eases || comes
 }
 
 /// Show the name of the button that the pointer rests on. True until then.

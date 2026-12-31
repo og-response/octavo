@@ -163,7 +163,7 @@ fn Reader.place_switch(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool
     let top = BAR + 6.0
     let _ = host.tree.set_rect(r.n.seg, x + 8.0, top, room, 15.0)
     let lit = if r.tab == PAGES_TAB { 0.0f32 } else { 1.0 }
-    let _ = host.tree.set_rect(r.n.seg_pill, x + 9.0 + lit * half, top + 1.0, half, 13.0)
+    let _ = host.tree.set_rect(r.n.seg_pill, x + 9.0 + r.pill_at(lit) * half, top + 1.0, half, 13.0)
     let _ = host.tree.set_rect(r.n.thumbnails.node, x + 9.0, top + 1.0, half, 13.0)
     let _ = host.tree.set_rect(r.n.bookmarks.node, x + 9.0 + half, top + 1.0, half, 13.0)
     let names = if lit == 0.0 { ("Pages", "Bookmarks") } else { ("Bookmarks", "Pages") }

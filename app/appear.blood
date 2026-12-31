@@ -1,0 +1,94 @@
+/// What comes in softly: the dialogs, the signature card, the questions and
+/// the notices fade in, and the lit half of the switch of the column slides.
+/// Nothing moves once it has arrived, and what is asked for by a key that is
+/// pressed again and again does not move at all.
+namespace octavo_app
+
+const CARD_S: f32 = 0.2
+const PILL_S: f32 = 0.16
+
+/// The groups that fade in.
+const COMES: u64 = 4
+
+@derive(Copy)
+struct Come {
+    on: bool = false
+    /// Seconds since it showed.
+    time: f32 = 0.0
+}
+
+struct Appear {
+    comes: Vec<Come>
+    /// The half of the switch that is lit, 0 or 1, and how long ago it changed.
+    lit: f32 = -1.0
+    from: f32 = 0.0
+    slid: f32 = 0.0
+}
+
+fn Appear.new() -> Appear { Appear { comes: [Come {} for _ in 0..COMES] } }
+
+fn Reader.come_nodes(r: Reader, group: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if group == 0 {
+        let d = r.n.dialog
+        for id in [d.dim, d.edge, d.back, d.head, d.track, d.top, d.bottom, d.says, d.apply, d.cancel] { out.push(id) }
+        for id in d.labels { out.push(id) }
+        for f in d.fields { for id in f.box_id..=f.caret { out.push(id) } }
+    } else if group == 1 {
+        for id in r.n.sign.all() { out.push(id) }
+    } else if group == 2 {
+        for a in [r.n.ask, r.n.erase] { for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel] { out.push(id) } }
+    } else {
+        let n = r.n.notice
+        for id in [n.edge, n.back, n.mark, n.text, n.show, n.shut.node, n.shut.icon] { out.push(id) }
+        for id in n.cells { out.push(id) }
+    }
+    out
+}
+
+fn Reader.fade(r: Reader, mut host: ovel.host.HeadlessHost, group: u64) {
+    let way = ovel.motion.ease_out(r.appear.comes[group].time / CARD_S)
+    for id in r.come_nodes(group) { host.tree.set_opacity(id, way) }
+}
+
+/// Note what has just shown, and give it the opacity it has come to.
+fn Reader.place_appear(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let shows = [r.dialog is .Some(_), r.signing is .Some(_), host.tree.shown(r.n.ask.back) || host.tree.shown(r.n.erase.back), r.notice is .Some(_)]
+    for i in 0..COMES {
+        let was = r.appear.comes[i].on
+        if was == shows[i] && !shows[i] { continue }
+        if was != shows[i] { r.appear.comes[i] = Come { on: shows[i] } }
+        if shows[i] { r.fade(mut host, i) }
+    }
+}
+
+/// Let `dt` seconds pass for what is coming. True while something still is.
+fn Reader.tick_appear(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool {
+    let more = false
+    for i in 0..COMES {
+        let c = r.appear.comes[i]
+        if !c.on || c.time >= CARD_S { continue }
+        r.appear.comes[i] = Come { on: true, time: c.time + dt }
+        r.fade(mut host, i)
+        more = true
+    }
+    if r.appear.slid < PILL_S && r.side_shows() {
+        r.appear.slid += dt
+        r.place_switch(mut host, !r.organizing)
+        more = true
+    }
+    more
+}
+
+/// Where the lit half of the switch is on its way to `goal`, from 0 to 1.
+fn Reader.pill_at(mut r: Reader, goal: f32) -> f32 {
+    let way = ovel.motion.ease_out(r.appear.slid / PILL_S)
+    if r.appear.lit != goal {
+        // The first time it is simply there.
+        let first = r.appear.lit < 0.0
+        r.appear.from = if first { goal } else { r.appear.from + (r.appear.lit - r.appear.from) * way }
+        r.appear.lit = goal
+        r.appear.slid = if first { PILL_S } else { 0.0 }
+    }
+    r.appear.from + (goal - r.appear.from) * ovel.motion.ease_out(r.appear.slid / PILL_S)
+}
