@@ -1,15 +1,15 @@
 /// `octavo_app [FILE]` opens a window that shows a PDF.
 namespace octavo_app
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(ui) = ui_font() else {
         std.sys.Stdio.eprintln("octavo: this computer has none of the fonts that Octavo writes with")
         return 1
     }
     let path = std.sys.Env.arg(0)
-    let opened = provide { ovel_window.Native, ovel_window.Waker, octavo_fonts.Installed, std.tasks.Tasks = std.tasks.PoolTasks } { run(move ui, path) }
-    if !opened { std.sys.Stdio.eprintln("octavo: the system gave no window") }
-    if opened { 0 } else { 1 }
+    provide { ovel_window.Native, ovel_window.Waker, octavo_fonts.Installed, std.tasks.Tasks = std.tasks.PoolTasks } { run(move ui, path) }
+    std.sys.Stdio.eprintln("octavo: the system gave no window")
+    1
 }
 
 fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
@@ -17,38 +17,37 @@ fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
     ovel.font.Font.from_ttf(move bytes, FONT_PX)
 }
 
-/// Show the window until the user closes it. False when there is none.
-fn run(move ui: ovel.font.Font, path: Option<str>) -> bool needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Fs, std.tasks.Tasks } {
+/// Show the window, and end the program when the user closes it. Returns when there is no window.
+fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
-    let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return false }
+    let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return }
     window.set_min_size(480, 320)
     window.host.tree.set_zoom(ZOOM)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
     let reader = Reader.new(mut window.host, window.dark)
     if path is .Some(p) { reader.open(mut window.host, p) }
     let asks = std.sync.Channel.unbounded<Ask>()
+    defer asks.release()
     let told = std.sync.Channel.unbounded<Told>()
+    defer told.release()
     scope {
         let worker = fork { work(asks, told) }
+        defer worker.join_ok()
         read(mut window, mut reader, asks, told)
-        asks.close()
-        worker.join_ok()
+        window.close()
+        // The worker may be at a page for long, and there is nothing to save.
+        std.sys.Process.exit(0)
     }
-    asks.release()
-    told.release()
-    window.close()
-    true
 }
 
 fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { ovel_window.Native } {
-    let taken: u64 = 0
     let last = std.perf.now_ns()
     while true {
         for wish in std.mem.take(mut reader.wishes) {
             match wish {
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
-                .Draw(list) => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
+                .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
                 .Title(s) => window.set_title(s)
             }
         }
@@ -57,12 +56,11 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
             if e is .CloseRequest { return }
             reader.on_event(mut window.host, e)
         }
-        while told.try_recv() is .Ok(t) {
-            if t is .Drawn { taken += 1 }
-            reader.hear(mut window.host, move t)
-        }
+        while told.try_recv() is .Ok(t) { reader.hear(mut window.host, move t) }
         let now = std.perf.now_ns()
-        window.host.ticking = reader.tick(mut window.host, (now - last).to_f32() / 1e9)
+        // The sleep before an event is no time that anything waited for.
+        let dt = if window.host.ticking { (now - last).to_f32() / 1e9 } else { 0.0 }
+        window.host.ticking = reader.tick(mut window.host, dt)
         last = now
     }
 }
