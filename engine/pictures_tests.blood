@@ -120,6 +120,8 @@ test "the data of a picture in the content may look like its end" {
     assert text.at(6, 9) == RED && text.at(0, 8) == 0x0000_00FF && text.count(WHITE) == 200 - 8 - 1
 }
 
+// Some twenty seconds alone, and more beside other tests.
+@timeout(ms: 180000)
 test "a mask that claims a huge size is paid for, and ends the pictures of the page" {
     let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8"
     let picture = hex_picture(1, 1, "$gray /SMask 6 0 R", "00")

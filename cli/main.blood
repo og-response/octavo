@@ -113,7 +113,7 @@ fn png_of(b: octavo.Bitmap) -> Vec<u8> fails { image.Error } {
 
 fn export(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo_export.Failed, Usage } {
     let .Some(format) = octavo_export.Format.from_path(args[2]) else { fail Usage {} }
-    let options = octavo_export.Options {}
+    let options = octavo_export.Options { source: args[1].clone() }
     let at = 3u64
     while at < args.len() {
         if at + 1 >= args.len() { fail Usage {} }

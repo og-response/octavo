@@ -39,6 +39,9 @@ pub struct PageContent {
     pub styles: Vec<StyleRun>
     /// In the order that the page draws them.
     pub pictures: Vec<PagePicture>
+    /// How many of the pixels asked for the pictures took, also the ones that
+    /// showed nothing.
+    pub picture_pixels: u64
 }
 
 /// Pictures of one page.
@@ -46,6 +49,8 @@ const MAX_PAGE_PICTURES: u64 = 256
 /// Times that the pictures of one page are looked at, so that a page which
 /// draws one a million times ends.
 const MAX_PICTURE_DRAWS: u64 = 1024
+/// Pixels of a source that count as one kept pixel.
+const SOURCE_PIXELS_PER_PAID: f64 = 16.0
 /// Pixels of one picture that is kept.
 const MAX_KEPT_PIXELS: f64 = 8_000_000.0
 /// Pixels for each point of a picture, 288 dots to the inch.
@@ -63,8 +68,9 @@ pub fn Document.read_content(mut d: Document, index: u64, picture_pixels: u64) -
     d.run_page(index)
     let styles = std.mem.take(mut d.painter.reader.styles)
     let pictures = std.mem.take(mut d.painter.reader.pictures)
+    let spent = picture_pixels - d.painter.reader.pixels_left
     d.painter.reader.pixels_left = 0
-    PageContent { text: d.painter.reader.finish(), styles, pictures }
+    PageContent { text: d.painter.reader.finish(), styles, pictures, picture_pixels: spent }
 }
 
 /// Keep the picture `id`, which the page shows now.
@@ -89,6 +95,10 @@ fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
     let most = MAX_KEPT_PIXELS.min(p.reader.pixels_left.to_f64())
     let scale = own.max(1.0).min(MAX_PICTURE_SCALE).min((most / (w * h)).sqrt()).min(MAX_SIDE / w.max(h))
     let (width, height) = ((w * scale).floor().max(1.0).to_u32(), (h * scale).floor().max(1.0).to_u32())
+    // Every draw pays, seen or not: else a page can draw white for ever. A
+    // large source costs time to read however small it shows.
+    let cost = std.num.max(width.to_u64() * height.to_u64(), whole(own_width * own_height / SOURCE_PIXELS_PER_PAID))
+    p.reader.pixels_left -= std.num.min(cost, p.reader.pixels_left)
     let canvas = std.mem.replace(mut p.canvas, Canvas.new(width, height))
     let (ctm, clip) = (p.state.ctm, p.state.clip)
     p.state.ctm = ctm.then(Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale })
@@ -102,8 +112,6 @@ fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
     // One that is all white, or that could not be drawn, shows nothing.
     for px in bitmap.pixels {
         if px != 0xFFFF_FFFF {
-            let pixels = width.to_u64() * height.to_u64()
-            p.reader.pixels_left -= std.num.min(pixels, p.reader.pixels_left)
             p.reader.pictures.push(PagePicture { area, bitmap })
             return
         }

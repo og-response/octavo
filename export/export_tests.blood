@@ -176,6 +176,52 @@ test "nothing is written for pages that are not there" {
     }
 }
 
+test "no box of a slide passes the limits, whatever the size of the letters" {
+    let out = std.bytes.Bytes.new()
+    push_transform(mut out, -1.0e41, 1.0e41, 1.0e41, 0.0, 0)
+    assert out.view_of().eq(std.bytes.of_str("<a:xfrm><a:off x=\"-51206400\" y=\"51206400\"/><a:ext cx=\"51206400\" cy=\"1\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>"))
+}
+
+test "the document itself is never written over" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("in.docx", "the source")?
+        std.sys.write_text("in.png", "the source")?
+        let d = sample()?
+        provide { octavo.SystemFonts.None } {
+            let refused = 0u64
+            let formats: [(Format, str); 2] = [(.Docx, "in.docx"), (.Png, "in.png")]
+            for (format, name) in formats {
+                let _ = export(mut d, format, name, .{ to: 1, source: name.clone() }) catch {
+                    Failed { .. } => {
+                        refused += 1
+                        Written { files: [], pages: 0, pictures_left_out: false }
+                    }
+                    _ => ?
+                }
+                assert std.sys.Fs.read_text(name)? == "the source"
+            }
+            assert refused == 2
+        }
+    }
+}
+
+test "several PNG pages write over nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("o-2.png", "mine")?
+        let refused = false
+        let _ = exported(.Png, "o.png", .{}) catch {
+            Failed { .. } => {
+                refused = true
+                Vec.new<u8>()
+            }
+            _ => ?
+        }
+        assert refused
+        assert std.sys.Fs.read_text("o-2.png")? == "mine"
+        assert !std.sys.Fs.exists("o-1.png")?
+    }
+}
+
 test "lines are joined into words and paragraphs" {
     let cases: [(str, str, str); 4] = [("hyphen-", "ated", "hyphenated"), ("one", "two", "one two"), ("Jean-", "Paul", "Jean- Paul"), ("日本", "語", "日本語")]
     for (before, after, both) in cases {

@@ -91,7 +91,7 @@ fn Pages.take(mut p: Pages, mut doc: octavo.Document) -> Option<Page> needs { oc
     p.letters += content.text.letters.len()
     if p.letters > MAX_ALL_LETTERS { fail Failed { reason: "the pages hold too much text, export fewer of them" } }
     let pictures = std.mem.take(mut content.pictures)
-    for picture in pictures { p.picture_pixels -= std.num.min(p.picture_pixels, picture.bitmap.pixels.len()) }
+    p.picture_pixels -= std.num.min(p.picture_pixels, content.picture_pixels)
     let lines = lines_of(content)
     let blocks = paragraphs(blocks_of(move lines))
     for b in mut blocks { b.heading = heading_level(b, p.body) }
