@@ -11,11 +11,11 @@ fn part_of(dict: str, content: str) -> str { "<< $dict /Length ${content.len()} 
 
 /// A page of 300 x 200 points with `content`, a font `F`, a form `X` that
 /// writes a word, and marked content that spells out another one.
-fn text_page(content: str) -> Vec<u8> {
+fn text_page(content: str, more: str) -> Vec<u8> {
     pdf_of([
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
-        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Thumb 6 0 R /Resources << /Font << /F 5 0 R >> /XObject << /X 6 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Thumb 6 0 R /Resources << /Font << /F 5 0 R >> /XObject << /X 6 0 R >> $more >> >>",
         part_of("", content),
         half_font(),
         part_of("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources << /Font << /F 5 0 R >> >>", "BT /F 10 Tf 200 20 Td (Stamp) Tj ET"),
@@ -49,7 +49,7 @@ fn texts(blocks: [TextBlock]) -> Vec<str> { [b.text.clone() for b in blocks] }
 
 test "the text of a page comes in blocks" {
     provide { SystemFonts.None } {
-        let e = Editor.open(text_page("$PAGE_TEXT /X Do"))?
+        let e = Editor.open(text_page("$PAGE_TEXT /X Do", ""))?
         let blocks = e.text_blocks(0)?
         assert texts(blocks) == ["Hello world\nsecond line", "Alone", "Aside", "Stamp"]
         assert blocks[0].size == 10.0 && blocks[0].color == Color.rgb(0, 0, 0) && blocks[0].angle == 0.0
@@ -61,7 +61,7 @@ test "the text of a page comes in blocks" {
 
 test "a block that goes leaves every other letter where it was" {
     provide { SystemFonts.None } {
-        let file = text_page("$PAGE_TEXT /X Do")
+        let file = text_page("$PAGE_TEXT /X Do", "")
         let e = Editor.open(file.clone())?
         e.delete_block(0, 1)?
         let out = e.save()?
@@ -80,9 +80,9 @@ test "a block that goes leaves every other letter where it was" {
 
 test "a moved block keeps its letters, and the next ones their places" {
     provide { SystemFonts.None } {
-        let file = text_page(PAGE_TEXT)
+        let file = text_page(PAGE_TEXT, "")
         for n in 0..3u64 {
-            let e = Editor.open(text_page(PAGE_TEXT))?
+            let e = Editor.open(text_page(PAGE_TEXT, ""))?
             let old = e.text_blocks(0)?
             e.move_block(0, n, 7.0, 11.0)?
             let blocks = e.text_blocks(0)?
@@ -107,7 +107,7 @@ test "a moved block keeps its letters, and the next ones their places" {
 
 test "new text takes the place of a block, in its font" {
     provide { SystemFonts.None } {
-        let file = text_page(PAGE_TEXT)
+        let file = text_page(PAGE_TEXT, "")
         let e = Editor.open(file.clone())?
         e.replace_block(0, 0, "Howdy there,\nwe all do\nrun on.")?
         let out = e.save()?
@@ -127,14 +127,17 @@ test "new text takes the place of a block, in its font" {
 
 test "what cannot be done safely is refused, and leaves the document alone" {
     provide { SystemFonts.None } {
-        let spelled = "/Span << /ActualText (fine) >> BDC BT /F 10 Tf 20 100 Td (fi) Tj ET EMC"
+        let spelled = "/Span /P0 BDC BT /F 10 Tf 20 100 Td (fi) Tj ET EMC"
         let hidden = "BT /F 10 Tf 3 Tr 20 60 Td (scanned) Tj ET"
         let clipped = "q 0 100 80 20 re W n BT /F 10 Tf 20 105 Td (cut) Tj ET Q"
-        let e = Editor.open(text_page("$spelled $hidden $clipped /X Do"))?
+        let e = Editor.open(text_page("$spelled $hidden $clipped /X Do", "/Properties << /P0 << /ActualText (fine) >> >>"))?
         let blocks = e.text_blocks(0)?
         assert texts(blocks) == ["fi", "scanned", "cut", "Stamp"]
         assert blocks[0].locked == SPELLED && blocks[1].locked == IN_HIDDEN
-        for n in [0u64, 1, 3] {
+        e.move_block(0, 0, 1.0, 1.0)?
+        e = Editor.open(text_page("$spelled $hidden $clipped /X Do", "/Properties << /P0 << /ActualText (fine) >> >>"))?
+        assert (try e.delete_block(0, 0)).is_err() && (try e.replace_block(0, 0, "x")).is_err()
+        for n in [1u64, 3] {
             assert (try e.delete_block(0, n)).is_err()
             assert (try e.move_block(0, n, 1.0, 1.0)).is_err()
             assert (try e.replace_block(0, n, "x")).is_err()
@@ -152,7 +155,7 @@ test "what cannot be done safely is refused, and leaves the document alone" {
 test "text stays where it was in turned and scaled spaces" {
     provide { SystemFonts.None } {
         let content = "q 2 0 0 2 10 10 cm BT /F 1 Tf 0 10 -10 0 60 10 Tm 0.1 Tc (Up) Tj (ward) Tj 0 1 TD (x) Tj ET Q BT /F 10 Tf 150 150 Td (after) Tj ET"
-        let file = text_page(content)
+        let file = text_page(content, "")
         let e = Editor.open(file.clone())?
         let blocks = e.text_blocks(0)?
         assert blocks[0].angle == -90.0 && blocks[0].size == 20.0
@@ -163,5 +166,28 @@ test "text stays where it was in turned and scaled spaces" {
         if (try e.replace_block(0, 0, "drawn")) is .Err(why) { assert why.reason == "" }
         let now = e.text_blocks(0)?
         assert now[0].text == "drawn" && now[0].angle == -90.0 && now[1].rect == blocks[1].rect
+    }
+}
+
+test "words that are spelled out in place lose that when they go" {
+    provide { SystemFonts.None } {
+        let content = "BT /F 10 Tf 20 100 Td (a) Tj /Span << /MCID 3 /ActualText (fi) >> BDC (bc) Tj EMC (d) Tj ET"
+        let e = Editor.open(text_page(content, ""))?
+        assert texts(e.text_blocks(0)?) == ["abcd"]
+        e.replace_block(0, 0, "new")?
+        let small = e.save_compact()?
+        assert std.bytes.find(small, 0, small.len(), "ActualText") == small.len()
+        assert texts(e.text_blocks(0)?) == ["new"]
+    }
+}
+
+test "pieces of a line in other styles stand for themselves and are not run into" {
+    provide { SystemFonts.None } {
+        let content = "BT /F 10 Tf 20 100 Td (plain words) Tj 1 0 0 rg ( red) Tj 0 g -0 -12 Td (under it) Tj ET"
+        let e = Editor.open(text_page(content, ""))?
+        assert texts(e.text_blocks(0)?) == ["plain words", "red", "under it"]
+        assert (try e.replace_block(0, 0, "plain words and many more")).is_err()
+        e.replace_block(0, 0, "short")?
+        assert texts(e.text_blocks(0)?).contains("red")
     }
 }

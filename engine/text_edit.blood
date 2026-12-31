@@ -17,7 +17,8 @@ pub struct TextBlock {
     pub color: Color
     /// The direction of the lines, clockwise in degrees: 0 reads as usual.
     pub angle: f64
-    /// Why it cannot be changed, empty when it can.
+    /// Why it cannot be replaced or deleted, empty when it can. Text that the
+    /// file spells out a second time can still be moved.
     pub locked: str
 }
 
@@ -40,7 +41,7 @@ enum Change {
 
 /// How far `shown` of one line may stand apart from the one before, and how
 /// much lines of one block, in heights of the font.
-const WORD_GAP: f64 = 1.0
+const WORD_GAP: f64 = 0.7
 const BACK_GAP: f64 = 0.6
 const LINE_GAP: f64 = 1.8
 
@@ -75,8 +76,23 @@ fn blocks_of(w: Walk) -> Vec<Block> {
         }
         if joins { lines[lines.len() - 1].chars.push(i) } else { lines.push(Line { chars: [i] }) }
     }
+    // A line that another piece of text goes on beside, such as one in another
+    // style, stands for itself: stacked, its lines would run into that one.
+    let beside: Vec<bool> = Vec.filled(lines.len(), false)
+    for a in 0..lines.len() {
+        for b in (a + 1)..std.num.min(lines.len(), a + 64) {
+            if touching(w, lines[a], lines[b]) {
+                beside[a] = true
+                beside[b] = true
+            }
+        }
+    }
     let blocks: Vec<Block> = []
+    let open: Vec<bool> = []
+    let number: u64 = 0
     for line in move lines {
+        let shared = beside[number]
+        number += 1
         let blank = true
         for i in line.chars { if !is_blank(w.shown[i].text) { blank = false } }
         if blank { continue }
@@ -86,7 +102,7 @@ fn blocks_of(w: Walk) -> Vec<Block> {
         for k in 0..blocks.len() {
             let n = blocks[k].lines.len()
             let lowest = blocks[k].lines[n - 1].chars[0]
-            if !alike(w, lowest, first) { continue }
+            if shared || !open[k] || !alike(w, lowest, first) { continue }
             let (_, below) = offset(w, lowest, first)
             let size = w.shown[lowest].size
             if !(below > 0.5 * size && below <= LINE_GAP * size) { continue }
@@ -99,10 +115,27 @@ fn blocks_of(w: Walk) -> Vec<Block> {
         }
         match into {
             .Some(k) => blocks[k].lines.push(line)
-            .None => blocks.push(Block { lines: [line] })
+            .None => {
+                blocks.push(Block { lines: [line] })
+                open.push(!shared)
+            }
         }
     }
     blocks
+}
+
+/// Whether two lines of the same direction stand on one baseline with no more
+/// than a word's room between them.
+fn touching(w: Walk, a: Line, b: Line) -> bool {
+    let first = a.chars[0]
+    let other = b.chars[0]
+    let size = w.shown[first].size
+    if w.shown[first].dx * w.shown[other].dx + w.shown[first].dy * w.shown[other].dy <= 0.995 { return false }
+    let (_, below) = offset(w, first, other)
+    if below.abs() > 0.3 * size { return false }
+    let (start, end) = extent(w, a, first)
+    let (from, to) = extent(w, b, first)
+    from <= end + WORD_GAP * size && start <= to + WORD_GAP * size
 }
 
 /// Where a line starts and ends along the direction of `from`.
@@ -157,8 +190,19 @@ fn described(w: Walk, b: Block) -> TextBlock {
         size: w.shown[first].size
         color: w.shown[first].color
         angle: if angle.abs() < 0.01 { 0.0 } else { angle }
-        locked: w.ops[w.shown[first].op].lock.clone()
+        locked: locked_why(w, b)
     }
+}
+
+fn locked_why(w: Walk, b: Block) -> str {
+    for line in b.lines {
+        for i in line.chars {
+            let at = w.shown[i].op
+            if !w.ops[at].lock.is_empty() { return w.ops[at].lock.clone() }
+            if w.ops[at].spelled { return SPELLED }
+        }
+    }
+    ""
 }
 
 /// The document as it is now, read from scratch.
@@ -347,11 +391,28 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
     if block >= blocks.len() { fail refused("page ${i + 1} has no block of text ${block + 1}") }
     let rect = block_rect(w, blocks[block])
     let taken: Set<u64> = Set.new()
+    let moves = change is .Move { .. }
     for line in blocks[block].lines {
         for k in line.chars {
-            let why = w.ops[w.shown[k].op].lock.clone()
+            let at = w.shown[k].op
+            let why = w.ops[at].lock.clone()
+            if why.is_empty() && w.ops[at].spelled && !moves { why = SPELLED }
             if !why.is_empty() { fail refused("this text cannot be changed: $why") }
             taken.insert(k)
+        }
+    }
+    // Words that are spelled out in place lose that with all their characters.
+    let spelled: Set<u64> = Set.new()
+    if !moves {
+        for k in 0..w.shown.len() {
+            if !taken.contains(k) { continue }
+            for s in w.ops[w.shown[k].op].spans { spelled.insert(s) }
+        }
+        for k in 0..w.shown.len() {
+            if taken.contains(k) || is_blank(w.shown[k].text) { continue }
+            for s in w.ops[w.shown[k].op].spans {
+                if spelled.contains(s) { fail refused("this text cannot be changed: $SPELLED") }
+            }
         }
     }
     let size = d.page_size(i)
@@ -383,6 +444,7 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
         for a in added { if a.op == k { body.push_bytes(a.body) } }
         edits.push((w.ops[k].from, w.ops[k].to, rewrite_op(w, data, k, taken, body)?))
     }
+    for s in spelled.items_view() { edits.push((w.spellings[s].from, w.spellings[s].to, w.spellings[s].without.clone())) }
     edits.sort_by(|a, b| a.0.cmp(b.0))
     e.write_parts(i, data, parts, edits)?
     if font is .Some(f) { e.add_resource(i, e.font_resource(f))? }
@@ -600,11 +662,25 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
             seen_at(em, 0.0, low), seen_at(em, pen, low), seen_at(em, 0.0, high), seen_at(em, pen, high),
         ])
         if !within_box(drawn, bounds) { fail refused("line ${n + 1} of the new text would run off the page") }
+        for k in 0..w.shown.len() {
+            let other = w.shown[k].area
+            if !is_blank(w.shown[k].text) && overlaps(drawn, other) && !overlaps(rect, other) {
+                fail refused("line ${n + 1} of the new text would run into other text")
+            }
+        }
         if within_box(rect, w.ops[op_at].clip) && !within_box(drawn, w.ops[op_at].clip) {
             fail refused("line ${n + 1} of the new text would be cut off where the page cuts it")
         }
     }
     (Added { op: op_at, body: body.into_vec() }, new_font)
+}
+
+/// Whether two boxes share more than their edges, which letters of lines that
+/// follow each other do.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    let tall = 0.25 * a.height().min(b.height())
+    let wide = 0.5
+    a.x0 < b.x1 - wide && b.x0 < a.x1 - wide && a.y0 < b.y1 - tall && b.y0 < a.y1 - tall
 }
 
 fn seen_at(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
