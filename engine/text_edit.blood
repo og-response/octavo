@@ -59,6 +59,8 @@ const NEAR_BLOCKS: u64 = 64
 /// How far a character may stand from itself, in heights of the font, to be
 /// the same one drawn again.
 const TWIN_GAP: f64 = 0.2
+/// How far a whole shadow falls at most, in heights of the font.
+const SHADOW_GAP: f64 = 0.5
 /// Characters that are looked at in one place, layers of new text, lines of
 /// one replacement and fonts of one block.
 const MAX_HERE: u64 = 8
@@ -69,13 +71,21 @@ const MAX_BLOCK_FONTS: u64 = 8
 /// Whether the character `b` is `a` drawn once more, not the next letter.
 fn is_twin(w: Walk, a: u64, b: u64) -> bool {
     let size = w.shown[a].size
-    if (w.shown[b].size - size).abs() > 0.005 * size || w.shown[a].text != w.shown[b].text { return false }
-    if w.shown[a].dx * w.shown[b].dx + w.shown[a].dy * w.shown[b].dy <= 0.995 { return false }
+    if w.shown[a].text != w.shown[b].text || !same_shape(w, a, b) { return false }
+    // One operator writes a text once, however tightly; and nothing is taken
+    // into what is locked from what is not.
+    if w.shown[a].op == w.shown[b].op || w.ops[w.shown[a].op].lock != w.ops[w.shown[b].op].lock { return false }
     let (along, below) = offset(w, a, b)
     if !(along.hypot(below) <= TWIN_GAP * size) { return false }
-    // The same letter twice in a word stands a letter's width further.
+    // The same letter twice in a word stands further, even when kerned.
     let width = w.shown[a].width.min(w.shown[b].width)
-    !(below.abs() < 0.01 * size && width > 0.0 && along.abs() >= 0.8 * width)
+    !(below.abs() < 0.01 * size && width > 0.0 && along.abs() >= 0.5 * width)
+}
+
+/// Whether two characters have one size and one direction.
+fn same_shape(w: Walk, a: u64, b: u64) -> bool {
+    let size = w.shown[a].size
+    (w.shown[b].size - size).abs() <= 0.005 * size && w.shown[a].dx * w.shown[b].dx + w.shown[a].dy * w.shown[b].dy > 0.995
 }
 
 const NONE: u64 = 0xFFFF_FFFF_FFFF
@@ -215,18 +225,32 @@ fn blocks_of(w: Walk) -> Vec<Block> {
 }
 
 /// A shadow that falls further than a character's twin: a whole block with the
-/// words of a later one, over most of it. It goes with that one.
+/// words, size and direction of a later one, over most of it and starting no
+/// further from it than a shadow falls. It goes with that one. Nothing locked
+/// takes part.
 fn joined_shadows(w: Walk, move blocks: Vec<Block>) -> Vec<Block> {
     let texts: Vec<str> = []
     let rects: Vec<Rect> = []
+    // The first character of each, and whether it may be changed.
+    let starts: Vec<u64> = []
+    let free: Vec<bool> = []
     for b in blocks {
         texts.push(words_in(w, b))
         rects.push(block_rect(w, b))
+        let start = b.lines[0].chars[0]
+        for i in b.lines[0].chars {
+            if !is_blank(w.shown[i].text) {
+                start = i
+                break
+            }
+        }
+        starts.push(start)
+        free.push(locked_why(w, b).is_empty())
     }
     let under: Vec<u64> = Vec.filled(blocks.len(), NONE)
     let last: Map<str, u64> = Map.new()
     for k in 0..blocks.len() {
-        if last.lookup(texts[k].clone()) is .Some(j) && mostly_over(rects[j], rects[k]) { under[j] = k }
+        if last.lookup(texts[k].clone()) is .Some(j) && free[j] && free[k] && shadow_of(w, starts[j], starts[k]) && mostly_over(rects[j], rects[k]) { under[j] = k }
         last.insert(texts[k].clone(), k)
     }
     let twins: Vec<Vec<Twin>> = [Vec.new<Twin>() for _ in 0..blocks.len()]
@@ -259,6 +283,12 @@ fn joined_shadows(w: Walk, move blocks: Vec<Block>) -> Vec<Block> {
         number += 1
     }
     out
+}
+
+fn shadow_of(w: Walk, under: u64, over: u64) -> bool {
+    if !same_shape(w, over, under) { return false }
+    let (along, below) = offset(w, over, under)
+    along.hypot(below) <= SHADOW_GAP * w.shown[over].size
 }
 
 fn mostly_over(a: Rect, b: Rect) -> bool {
