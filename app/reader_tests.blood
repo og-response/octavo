@@ -235,7 +235,7 @@ test "another theme keeps the pictures and the place" {
     r.on_event(mut h, .Theme { dark: false })
     assert r.wishes == [.SystemTheme] && r.y == y && h.draw_list.images.bytes_used() == held
     let _ = h.step_frame(0.0)
-    assert h.fb.pixel_at(4, 4) == theme_of(false).surface
+    assert h.fb.pixel_at(1, 2 * BAR_TOP.to_u32() + 4) == theme_of(false).surface
     r.wishes.clear()
     r.run(mut h, r.n.light.node)
     assert r.wishes == [.OwnTheme { dark: true }] && r.dark
@@ -367,7 +367,7 @@ test "a picture on its way counts from when the list was made" {
     let h = small_window()
     let r = reading(mut h, 9)
     let list = r.asks()
-    r.press_key(mut h, ovel.input.KEY_PAGE_DOWN, 0)
+    r.press_key(mut h, ovel.input.KEY_END, 0)
     r.hear(mut h, .Drawn { want: list[0], picture: blank(list[0]) })
     let first = [w.clone() for w in r.wishes if w is .Draw { .. }]
     assert first[0] is .Draw { taken: 0, .. } && r.taken == 1

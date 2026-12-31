@@ -25,7 +25,10 @@ blood build octavo_cli.main -o octavo.exe
 
 | Keys | What they do |
 | --- | --- |
-| Ctrl+O | Open a file. Dropping one on the window does the same. |
+| Ctrl+O | Open a file in a new tab. Dropping one on the window does the same. |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W, Ctrl+Q | The next tab, the one before, close the tab, close the window. |
+| F10 or Alt and a letter, then arrows and Enter | The menus: File, Edit, View, Sign, Help. |
+| F1 | The keys. |
 | Up, Down, Page Up, Page Down, Space, Home, End | Scroll. |
 | Left, Right | The page before, the next page. They scroll while the page is wider than the window. |
 | Ctrl+G, a number, Enter | Go to that page. |
@@ -49,7 +52,7 @@ The button beside the folder in the top bar opens the tools:
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
 - **Edit PDF** rotates, deletes, inserts, extracts and moves pages, also by dragging their small pictures, and adds text and pictures.
 
-Nothing is written before it is saved, and closing or opening another file asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file, so what was deleted is still inside it; extracting the pages to a new file leaves it behind.
+Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file, so what was deleted is still inside it; extracting the pages to a new file leaves it behind.
 
 ## From the command line
 

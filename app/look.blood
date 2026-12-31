@@ -6,7 +6,10 @@ namespace octavo_app
 const ZOOM: f32 = 2.0
 const FONT_PX: f32 = 13.0
 
-const BAR: f32 = 26.0
+/// The strip of tabs and the bar under it.
+const BAR: f32 = 41.0
+/// Where the bar begins.
+const BAR_TOP: f32 = 17.0
 const BUTTON: f32 = 17.0
 const ICON: f32 = 9.0
 const EDGE: f32 = 6.0

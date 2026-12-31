@@ -285,18 +285,80 @@ fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.s
 
 fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
 
+/// What a tab asks; `.None` when it is closed and its document can go.
+struct Job {
+    tab: u64
+    ask: Option<Ask>
+}
+
+struct Answer {
+    tab: u64
+    told: Told
+}
+
+/// The document of one tab.
+struct Desk {
+    tab: u64
+    w: Worker
+}
+
+struct Desks {
+    list: Vec<Desk>
+    /// The one that asked last goes first.
+    last: u64
+}
+
+fn Desks.new() -> Desks { Desks { list: [], last: 0 } }
+
+fn Desks.at(d: Desks, tab: u64) -> Option<u64> {
+    for i in 0..d.list.len() { if d.list[i].tab == tab { return .Some(i) } }
+    .None
+}
+
+fn Desks.take(mut d: Desks, move job: Job) -> Option<Answer> needs { octavo.SystemFonts, std.sys.Fs } {
+    let Job { tab, ask } = move job
+    let .Some(ask) = ask else {
+        let kept: Vec<Desk> = []
+        while (try d.list.pop()) is .Ok(desk) { if desk.tab != tab { kept.push(move desk) } }
+        d.list = kept
+        return .None
+    }
+    if d.at(tab) is .None { d.list.push(Desk { tab, w: Worker.new() }) }
+    let i = d.at(tab)?
+    d.last = tab
+    let told = d.list[i].w.take(move ask)?
+    .Some(Answer { tab, told })
+}
+
+fn Desks.is_idle(d: Desks) -> bool {
+    for i in 0..d.list.len() { if !d.list[i].w.is_idle() { return false } }
+    true
+}
+
+/// One step of the work that waits.
+fn Desks.go_on(mut d: Desks) -> Option<Answer> needs { octavo.SystemFonts, std.sys.Fs } {
+    let next = d.at(d.last) ?? 0
+    if next >= d.list.len() || d.list[next].w.is_idle() {
+        for i in 0..d.list.len() { if !d.list[i].w.is_idle() { next = i } }
+    }
+    if next >= d.list.len() { return .None }
+    let tab = d.list[next].tab
+    let told = d.list[next].w.go_on()?
+    .Some(Answer { tab, told })
+}
+
 /// Answer until `asks` is closed. A new question comes before the next picture.
-fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {
-    let w = Worker.new()
+fn work(asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {
+    let d = Desks.new()
     while true {
-        let answer: Option<Told> = .None
-        if w.is_idle() {
+        let answer: Option<Answer> = .None
+        if d.is_idle() {
             let ask = (try asks.recv()).ok()
-            if ask is .Some(a) { answer = w.take(move a) } else { return }
+            if ask is .Some(a) { answer = d.take(move a) } else { return }
         } else {
             let next = asks.try_recv()
             if next is .Err(.Closed) { return }
-            if next is .Ok(a) { answer = w.take(move a) } else { answer = w.go_on() }
+            if next is .Ok(a) { answer = d.take(move a) } else { answer = d.go_on() }
         }
         if answer is .Some(a) {
             if told.send(move a) is .Err(_) { return }

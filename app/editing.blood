@@ -137,7 +137,8 @@ fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
     r.confirm = .Some(after.clone())
-    r.n.menu.close(mut host.tree)
+    r.card = .None
+    r.close_menus(mut host)
     r.n.tip.hide(mut host.tree)
     r.rest = 0.0
     r.place_confirm(mut host)

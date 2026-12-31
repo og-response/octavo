@@ -1,0 +1,168 @@
+/// The strip of tabs at the top of the window: a chip for each open file,
+/// with its cross, and a button that opens another one.
+namespace octavo_app
+
+const TABS_H: f32 = 17.0
+/// Chips that show at once at most.
+const CHIPS: u64 = 16
+const CHIP_MOST: f32 = 104.0
+const CHIP_LEAST: f32 = 46.0
+const CROSS: f32 = 11.0
+
+@derive(Eq, Show)
+struct TabLabel {
+    name: str
+    dirty: bool
+}
+
+@derive(Copy)
+struct Chip {
+    node: u32
+    mark: u32
+    label: u32
+    cross: u32
+    cross_icon: u32
+}
+
+struct Strip {
+    back: u32
+    chips: Vec<Chip>
+    add: Key
+    /// The tab of the first chip.
+    first: u64
+    count: u64
+}
+
+fn strip_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Strip {
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, TABS_H, theme.bg, 0)
+    let chips: Vec<Chip> = []
+    let line = ovel.widgets.text_height(t, 1)
+    for _ in 0..CHIPS {
+        let node = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, CHIP_LEAST, TABS_H - 2.0, 0, theme.text)
+        t.set_radius(node, theme.radius + 1.0)
+        let mark = t.add_node(node, ovel.core.KIND_BOX, 0, 0.0, 0.0, CHIP_LEAST, 1.5, theme.accent, 0)
+        let label = t.add_node(node, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, line, 0, theme.text)
+        let cross = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, CROSS, CROSS, 0, theme.text)
+        t.set_radius(cross, theme.radius)
+        let cross_icon = ovel.display.smooth_icon(mut t, cross, 0, ovel.icons.CLOSE, 0.0, 0.0, 6.0, theme.text_muted)
+        for id in [node, mark, label, cross, cross_icon] { t.set_visible(id, false) }
+        chips.push(Chip { node, mark, label, cross, cross_icon })
+    }
+    let add = key(mut t, theme, ovel.icons.PLUS, "Open another file (Ctrl+O)")
+    Strip { back, chips, add, first: 0, count: 0 }
+}
+
+fn Reader.label(r: Reader) -> TabLabel {
+    let name = if r.state is .Empty { "New tab" } else { r.name.clone() }
+    TabLabel { name, dirty: r.dirty }
+}
+
+/// The labels of the tabs; a reader without others has only its own.
+fn Reader.tab_labels(r: Reader) -> Vec<TabLabel> {
+    if r.labels.is_empty() { return [r.label()] }
+    let out: Vec<TabLabel> = []
+    for i in 0..r.labels.len() {
+        out.push(if i == r.tab_at { r.label() } else { TabLabel { name: r.labels[i].name.clone(), dirty: r.labels[i].dirty } })
+    }
+    out
+}
+
+fn Reader.place_strip(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let (w, _) = host.size()
+    let theme = theme_of(r.dark)
+    let _ = host.tree.set_rect(r.n.strip.back, 0.0, 0.0, w, TABS_H)
+    let labels = r.tab_labels()
+    let alone = labels.len() == 1 && r.state is .Empty
+    let room = w - BUTTON - 8.0
+    let fit = std.num.max((room / CHIP_LEAST).floor().to_u64(), 1)
+    let shown = if alone { 0 } else { std.num.min(labels.len(), std.num.min(fit, CHIPS)) }
+    let at = std.num.min(r.tab_at, labels.len() - 1)
+    // The chips that show keep the tab that shows among them.
+    let first = r.n.strip.first
+    if at < first { first = at }
+    if shown > 0 && at >= first + shown { first = at + 1 - shown }
+    first = std.num.min(first, labels.len() - std.num.max(shown, 1))
+    r.n.strip.first = first
+    r.n.strip.count = shown
+    let wide = if shown == 0 { CHIP_MOST } else { (room / shown.to_f32()).min(CHIP_MOST).floor() }
+    let line = ovel.widgets.text_height(host.tree, 1)
+    for k in 0..CHIPS {
+        let c = r.n.strip.chips[k]
+        let on = k < shown
+        for id in [c.node, c.label, c.cross, c.cross_icon] { host.tree.set_visible(id, on) }
+        let lit = on && first + k == at
+        host.tree.set_visible(c.mark, lit)
+        if !on { continue }
+        let x = 3.0 + k.to_f32() * wide
+        let _ = host.tree.set_rect(c.node, x, 2.0, wide - 2.0, TABS_H - 2.0)
+        host.tree.set_bg(c.node, if lit { theme.surface } else { 0 })
+        let _ = host.tree.set_rect(c.mark, x + 3.0, 2.0, wide - 8.0, 1.5)
+        let tab = first + k
+        let name = if labels[tab].dirty { "• ${labels[tab].name}" } else { labels[tab].name.clone() }
+        let _ = write_note(mut host.tree, c.label, name, x + 6.0, 2.0 + (TABS_H - 2.0 - line) / 2.0, wide - CROSS - 12.0)
+        host.tree.set_fg(c.label, if lit { theme.text } else { theme.text_muted })
+        let cx = x + wide - CROSS - 5.0
+        let cy = 2.0 + (TABS_H - 2.0 - CROSS) / 2.0
+        host.tree.move_to(c.cross, cx, cy)
+        host.tree.move_to(c.cross_icon, cx + 2.5, cy + 2.5)
+    }
+    let x = 3.0 + shown.to_f32() * wide + 1.0
+    r.n.strip.add.move_to(mut host.tree, x.min(w - BUTTON - 2.0), (TABS_H - BUTTON) / 2.0 + 0.5)
+}
+
+/// What of the strip answers the pointer at `node`; `NONE` for nothing.
+fn Reader.strip_target(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
+    if node == NONE { return NONE }
+    let up = t.parents[node.to_u64()]
+    for k in 0..r.n.strip.count {
+        let c = r.n.strip.chips[k]
+        if node == c.cross || up == c.cross { return c.cross }
+        if node == c.node || up == c.node { return c.node }
+    }
+    if node == r.n.strip.add.node || up == r.n.strip.add.node { return r.n.strip.add.node }
+    NONE
+}
+
+/// A click on the strip. False when `node` is nothing of it.
+fn Reader.click_strip(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) -> bool {
+    let target = r.strip_target(host.tree, node)
+    if target == NONE { return false }
+    if target == r.n.strip.add.node {
+        r.wishes.push(.NewTab)
+        return true
+    }
+    r.end_writing(mut host, true)
+    for k in 0..r.n.strip.count {
+        let tab = r.n.strip.first + k
+        if target == r.n.strip.chips[k].cross { r.wishes.push(.CloseTab(tab)) }
+        if target == r.n.strip.chips[k].node && tab != r.tab_at { r.wishes.push(.PickTab(tab)) }
+    }
+    true
+}
+
+/// Show the tab `step` after this one, going round.
+fn Reader.cycle_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, forward: bool) {
+    let n = r.labels.len()
+    if n < 2 { return }
+    r.end_writing(mut host, true)
+    r.wishes.push(.PickTab((r.tab_at + if forward { 1 } else { n - 1 }) % n))
+}
+
+/// Ctrl+W: close the tab that shows.
+fn Reader.close_tab(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.wishes.push(.CloseTab(r.tab_at))
+}
+
+/// The window of this tab is about to be put away.
+fn Reader.leave_screen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.end_writing(mut host, true)
+    let _ = host.input.pointer_lost(host.tree)
+    r.n.touch.on_release()
+    r.grasp = .None
+    r.page_drag = .None
+    r.hold = .None
+    r.hot = NONE
+    r.rest = 0.0
+    r.n.tip.hide(mut host.tree)
+    r.close_menus(mut host)
+}

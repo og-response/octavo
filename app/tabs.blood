@@ -1,0 +1,306 @@
+/// Several documents at once. Each tab has a reader and a window of its own
+/// that nothing else draws in: the one that shows lends its window to the
+/// screen. So a tab keeps its page, zoom, tools, changes and undo, and what
+/// is answered for it reaches it whether it shows or not.
+namespace octavo_app
+
+struct Tab {
+    id: u64
+    reader: Reader
+    /// The window of the tab while another one shows; a spare while it shows.
+    host: ovel.host.HeadlessHost
+    title: str
+}
+
+struct Tabs {
+    list: Vec<Tab>
+    at: u64
+    next: u64
+    /// The window is to close once no tab has anything to lose.
+    closing: bool
+    /// The tab that the open dialog of the system is for.
+    asked_save: u64
+    asked_picture: u64
+    dark: bool
+    today: str
+    signature: Option<Signature>
+    initials: Option<Signature>
+    /// The font of the window, for the windows of new tabs.
+    face: Vec<u8>
+}
+
+/// What the program around the tabs is asked for, and by which tab.
+struct Sent {
+    tab: u64
+    wish: Wish
+}
+
+fn Tabs.new(mut screen: ovel.host.HeadlessHost, dark: bool, move face: Vec<u8>) -> Tabs {
+    let reader = Reader.new(mut screen, dark)
+    let spare = spare_host()
+    Tabs { list: [Tab { id: 1, reader, host: spare, title: "Octavo" }], at: 0, next: 2, closing: false, asked_save: 1, asked_picture: 1, dark, today: "", signature: .None, initials: .None, face }
+}
+
+fn spare_host() -> ovel.host.HeadlessHost {
+    ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width: 1, height: 1, clear_rgba: 0, transparent_glass: false })
+}
+
+/// What every tab has from the program: the day and the kept signatures.
+fn Tabs.furnish(mut t: Tabs) {
+    for i in 0..t.list.len() {
+        t.list[i].reader.today = t.today.clone()
+        t.list[i].reader.signature = t.signature.clone()
+        t.list[i].reader.initials = t.initials.clone()
+    }
+}
+
+fn Tabs.index_of(t: Tabs, id: u64) -> Option<u64> {
+    for i in 0..t.list.len() { if t.list[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Paths that reach one file, as far as their letters tell.
+fn same_name(a: str, b: str) -> bool {
+    std.text.lower(a.replace("\\", "/")).eq(std.text.lower(b.replace("\\", "/")))
+}
+
+/// The tab other than `but` that has the file at `path`.
+fn Tabs.holding(t: Tabs, path: str, but: u64) -> Option<u64> {
+    for i in 0..t.list.len() {
+        if t.list[i].id != but && !t.list[i].reader.path.is_empty() && !(t.list[i].reader.state is .Failed(_)) && same_name(t.list[i].reader.path, path) { return .Some(i) }
+    }
+    .None
+}
+
+/// A tab that has nothing in it, or a file that could not be read.
+fn Reader.is_blank(r: Reader) -> bool { r.state is .Empty || r.state is .Failed(_) }
+
+/// Show tab `i`, in the window as large as it is now.
+fn Tabs.select(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
+    if i >= t.list.len() || i == t.at { return }
+    let was = t.at
+    t.list[was].reader.leave_screen(mut screen)
+    let (wide, high, scale) = (screen.spec.width, screen.spec.height, screen.tree.scale)
+    std.mem.swap(mut screen, mut t.list[was].host)
+    t.at = i
+    std.mem.swap(mut screen, mut t.list[i].host)
+    t.arrive(mut screen, wide, high, scale)
+}
+
+/// Fit the window that was just put up to the screen, and draw all of it.
+fn Tabs.arrive(mut t: Tabs, mut screen: ovel.host.HeadlessHost, wide: u32, high: u32, scale: f32) {
+    let at = t.at
+    let grown = screen.spec.width != wide || screen.spec.height != high || screen.tree.scale != scale
+    screen.set_scale(scale)
+    screen.resize(wide, high)
+    screen.full = true
+    let dark = t.dark
+    t.list[at].reader.set_dark(mut screen, dark)
+    if grown { t.list[at].reader.refit(screen) }
+    t.label()
+    t.list[at].reader.settle(mut screen)
+    let title = t.list[at].title.clone()
+    t.list[at].reader.wishes.push(.Title(title))
+}
+
+/// Tell the tab that shows what the strip of tabs says.
+fn Tabs.label(mut t: Tabs) {
+    let labels: Vec<TabLabel> = []
+    for i in 0..t.list.len() { labels.push(t.list[i].reader.label()) }
+    let at = t.at
+    t.list[at].reader.tab_at = at
+    t.list[at].reader.labels = labels
+}
+
+/// A new tab after the others, which shows at once.
+fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
+    let host = spare_host()
+    host.tree.set_zoom(ZOOM)
+    host.tree.set_scale(screen.tree.scale)
+    host.spec.width = screen.spec.width
+    host.spec.height = screen.spec.height
+    host.fb = ovel.render.FrameBuffer.new(screen.spec.width, screen.spec.height, screen.spec.clear_rgba)
+    if ovel.font.Font.from_ttf(t.face.clone(), FONT_PX) is .Some(ui) { host.tree.set_fonts(move ui, ovel.font.Font.bitmap()) }
+    let reader = Reader.new(mut host, t.dark)
+    let id = t.next
+    t.next += 1
+    t.list.push(Tab { id, reader, host, title: "Octavo" })
+    let last = t.list.len() - 1
+    t.furnish()
+    t.select(mut screen, last)
+}
+
+/// Show the file at `path`: in its own tab when it has one, else in a new
+/// one, or in this one while it has nothing.
+fn Tabs.open(mut t: Tabs, mut screen: ovel.host.HeadlessHost, path: str) {
+    if t.holding(path, 0) is .Some(i) { return t.select(mut screen, i) }
+    if !t.list[t.at].reader.is_blank() { t.add(mut screen) }
+    let at = t.at
+    t.list[at].reader.open(mut screen, path)
+    t.label()
+    t.list[at].reader.settle(mut screen)
+}
+
+/// Take tab `i` away. The last one leaves an empty tab behind.
+fn Tabs.remove(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
+    if i >= t.list.len() { return }
+    if t.list.len() == 1 {
+        t.add(mut screen)
+    } else if i == t.at {
+        t.select(mut screen, if i + 1 < t.list.len() { i + 1 } else { i - 1 })
+    }
+    let at = t.at
+    let after: Vec<Tab> = []
+    while t.list.len() > i {
+        // The one that lands on place `i` is the one that goes.
+        if (try t.list.pop()) is .Ok(tab) && t.list.len() != i { after.push(move tab) }
+    }
+    while (try after.pop()) is .Ok(tab) { t.list.push(move tab) }
+    if at > i { t.at = at - 1 }
+    t.label()
+    let now = t.at
+    t.list[now].reader.settle(mut screen)
+}
+
+fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    if e is .CloseRequest {
+        t.closing = true
+        return t.close_next(mut screen)
+    }
+    if e is .Theme { dark } { t.dark = dark }
+    let at = t.at
+    let asks = t.list[at].reader.confirm is .Some(_)
+    if e is .File(path) {
+        // The answer of a dialog goes to the tab that asked for it.
+        if is_picture(path) {
+            if t.index_of(t.asked_picture) is .Some(i) && t.list[i].reader.picture_for is .Some(_) {
+                t.select(mut screen, i)
+                let now = t.at
+                t.list[now].reader.on_event(mut screen, e)
+                return
+            }
+        }
+        if !asks && t.list[at].reader.signing is .None { t.open(mut screen, path) }
+        return
+    }
+    if e is .SavePath(path) {
+        let .Some(i) = t.index_of(t.asked_save) else { return }
+        t.select(mut screen, i)
+        let now = t.at
+        // Another tab would write over what is saved here.
+        if t.holding(path, t.list[now].id) is .Some(_) {
+            let _ = std.mem.replace(mut t.list[now].reader.asking, .None)
+            t.list[now].reader.say(.Bad, "That file is open in another tab. Choose another name.", .None)
+            t.list[now].reader.settle(mut screen)
+            return
+        }
+        t.list[now].reader.on_event(mut screen, e)
+        return
+    }
+    t.list[at].reader.on_event(mut screen, e)
+}
+
+/// Close the next tab that would lose something, or the window.
+fn Tabs.close_next(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
+    let found: Option<u64> = .None
+    let at = t.at
+    if t.list[at].reader.holds_work() { found = .Some(at) }
+    for i in 0..t.list.len() { if found is .None && t.list[i].reader.holds_work() { found = .Some(i) } }
+    if found is .Some(i) {
+        t.select(mut screen, i)
+    }
+    let now = t.at
+    t.list[now].reader.ask_close(mut screen)
+    t.list[now].reader.settle(mut screen)
+}
+
+/// Changes that are not written, or writing that goes on, or words that are
+/// still being typed.
+fn Reader.holds_work(r: Reader) -> bool { r.unsaved() || r.saving || r.exporting || r.writing is .Some(_) }
+
+/// Take what the worker tells tab `id`. Its own window is drawn in while
+/// another tab shows.
+fn Tabs.hear(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move told: Told) {
+    let .Some(i) = t.index_of(id) else { return }
+    if i == t.at {
+        t.list[i].reader.hear(mut screen, move told)
+    } else {
+        t.list[i].reader.hear(mut t.list[i].host, move told)
+    }
+    t.label()
+    let at = t.at
+    t.list[at].reader.settle(mut screen)
+}
+
+/// What the tabs ask of the program. What is between tabs is done here, and a
+/// tab that may close is closed.
+fn Tabs.take(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Vec<Sent> {
+    let out: Vec<Sent> = []
+    for _ in 0..8 {
+        let found: Vec<Sent> = []
+        for i in 0..t.list.len() {
+            let id = t.list[i].id
+            for wish in std.mem.take(mut t.list[i].reader.wishes) { found.push(Sent { tab: id, wish: wish.clone() }) }
+        }
+        if found.is_empty() { break }
+        for s in found { t.route(mut screen, s.tab, s.wish.clone(), mut out) }
+    }
+    // A question that was called off keeps the window open.
+    let at = t.at
+    if t.closing && t.list[at].reader.confirm is .None && t.list[at].reader.after != .Some(.Quit) { t.closing = false }
+    out
+}
+
+fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wish: Wish, mut out: Vec<Sent>) {
+    let .Some(i) = t.index_of(id) else { return }
+    match wish {
+        .PickTab(k) => t.select(mut screen, k)
+        .CloseTab(k) => {
+            if k >= t.list.len() { return }
+            t.closing = false
+            t.select(mut screen, k)
+            let at = t.at
+            t.list[at].reader.ask_close(mut screen)
+            t.list[at].reader.settle(mut screen)
+        }
+        .Exit => {
+            t.closing = true
+            t.close_next(mut screen)
+        }
+        .NewTab => out.push(Sent { tab: id, wish: .Choose })
+        .Quit => {
+            let closing = t.closing
+            let blank = t.list.len() == 1 && t.list[i].reader.is_blank()
+            out.push(Sent { tab: id, wish: .Forget })
+            // With nothing else to lose the window goes, and takes the tab along.
+            let more = false
+            for k in 0..t.list.len() { if k != i && t.list[k].reader.holds_work() { more = true } }
+            if blank || closing && !more { return out.push(Sent { tab: id, wish: .Quit }) }
+            t.remove(mut screen, i)
+            if closing { t.close_next(mut screen) }
+        }
+        .Open(path) => out.push(Sent { tab: id, wish: .Open(path.clone()) })
+        .Title(s) => {
+            t.list[i].title = s.clone()
+            if i == t.at { out.push(Sent { tab: id, wish: .Title(s.clone()) }) }
+        }
+        .AskSave { title, name, kind } => {
+            t.asked_save = id
+            out.push(Sent { tab: id, wish: .AskSave { title: title.clone(), name: name.clone(), kind: kind.clone() } })
+        }
+        .ChoosePicture => {
+            t.asked_picture = id
+            out.push(Sent { tab: id, wish: .ChoosePicture })
+        }
+        .Keep { initials, bytes } => {
+            if initials { t.initials = t.list[i].reader.initials.clone() } else { t.signature = t.list[i].reader.signature.clone() }
+            t.furnish()
+            out.push(Sent { tab: id, wish: .Keep { initials, bytes: bytes.clone() } })
+        }
+        .OwnTheme { dark } => {
+            t.dark = dark
+            out.push(Sent { tab: id, wish: .OwnTheme { dark } })
+        }
+        _ => out.push(Sent { tab: id, wish: wish.clone() })
+    }
+}

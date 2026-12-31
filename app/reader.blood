@@ -47,6 +47,14 @@ enum Wish {
     OwnTheme { dark: bool }
     /// Let it follow the system again.
     SystemTheme
+    /// Show another tab, close one, or open a file in a new one.
+    PickTab(u64)
+    CloseTab(u64)
+    NewTab
+    /// The tab is closed: what was read for it can go.
+    Forget
+    /// Close the window, once nothing would be lost.
+    Exit
 }
 
 enum State {
@@ -177,6 +185,11 @@ struct Reader {
     /// The user asked to save before what `after` holds, or said not to.
     keeping: bool
     discard: bool
+    /// What the strip of tabs says, and which of them this reader is.
+    labels: Vec<TabLabel>
+    tab_at: u64
+    /// The card of Help that shows.
+    card: Option<u8>
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -253,6 +266,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         save_again: false
         keeping: false
         discard: false
+        labels: []
+        tab_at: 0
+        card: .None
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -353,7 +369,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.state = .Opening
     r.opening = 0.0
     r.waits += 1
-    r.n.menu.close(mut host.tree)
+    r.card = .None
+    r.close_menus(mut host)
     // An answer that comes now is not for the document that was open.
     r.asking = .None
     r.asking_before = .None

@@ -17,6 +17,10 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.confirm_event(mut host, e)
         return r.settle(mut host)
     }
+    if r.card is .Some(_) && is_input(e) {
+        r.card_event(mut host, e)
+        return r.settle(mut host)
+    }
     if r.signing is .Some(_) && is_input(e) {
         r.signing_event(mut host, e)
         return r.settle(mut host)
@@ -35,6 +39,11 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             let over = host.input.hovered
             r.over_text = r.is_page(host.tree, over) && r.placing is .None && r.is_text(host, x, y)
             r.n.menu.hover(mut host.tree, over)
+            if r.open_menu_at() is .Some(i) {
+                r.n.tops[i].menu.hover(mut host.tree, over)
+                // Over another word the menu of that one opens.
+                if r.word_at(host.tree, over) is .Some(k) && k != i { r.open_menu(mut host, k) }
+            }
             r.hover(mut host, over)
             if r.is_page(host.tree, over) && r.field_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
         }
@@ -86,7 +95,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         .Text(s) => r.type_text(mut host, s)
         .ImeCommit(s) => r.type_text(mut host, s)
         .Resize { .. } => {
-            r.n.menu.close(mut host.tree)
+            r.close_menus(mut host)
             r.refit(host)
         }
         .Theme { dark } => {
@@ -169,7 +178,11 @@ fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let id = r.button_of(host.tree, node)
     let writes = node == r.n.field.box_id || node == r.n.field.text_id || node == r.n.query.box_id || node == r.n.query.text_id
     let beside = r.side_target(host.tree, node)
-    host.cursor = if id != NONE || beside != NONE || r.n.menu.is_open() { .Pointer } else if writes || r.over_text { .Text } else { .Default }
+    let strip = r.strip_target(host.tree, node)
+    let word = r.word_at(host.tree, node)
+    if strip != NONE { beside = strip }
+    if word is .Some(i) { beside = r.n.tops[i].word }
+    host.cursor = if id != NONE || beside != NONE || r.n.menu.is_open() || r.open_menu_at() is .Some(_) { .Pointer } else if writes || r.over_text { .Text } else { .Default }
     r.n.touch.on_hover(host.tree, if id != NONE { id } else { beside })
     if id == r.hot { return }
     r.hot = id
@@ -216,6 +229,9 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
 fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: u32, x: f32, y: f32, mods: u8) {
     r.rest = 0.0
     r.n.tip.hide(mut host.tree)
+    // A press beside an open menu only closes it, and one on a tab or a word
+    // of the bar waits for its click.
+    if r.open_menu_at() is .Some(_) || r.n.menu.is_open() || r.word_at(host.tree, hit) is .Some(_) || r.strip_target(host.tree, hit) != NONE { return }
     if r.writing is .Some(_) && hit >= r.n.writer.box_id && hit <= r.n.writer.caret {
         if r.n.writer.on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) { host.input.capture(r.n.writer.box_id, 0.0) }
         return
@@ -285,11 +301,21 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
 }
 
 fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
+    if r.word_at(host.tree, node) is .Some(i) {
+        if r.open_menu_at() == .Some(i) { return r.close_menus(mut host) }
+        return r.open_menu(mut host, i)
+    }
+    if r.open_menu_at() is .Some(i) {
+        if r.n.tops[i].menu.on_click(mut host.tree, node) is .Some(row) { return r.pick_menu(mut host, i, row) }
+        r.close_menus(mut host)
+        return
+    }
     if r.n.menu.is_open() {
         if r.n.menu.on_click(mut host.tree, node) is .Some(i) { r.pick_zoom(host, i) }
         host.input.focus(NONE)
         return
     }
+    if r.click_strip(mut host, node) { return }
     let id = r.button_of(host.tree, node)
     if std.mem.replace(mut r.marking, false) && id == NONE { return }
     if id != NONE { r.run(mut host, id) } else { let _ = r.click_side(mut host, node) }
@@ -361,6 +387,19 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
         }
         r.n.menu.close(mut host.tree)
     }
+    if r.open_menu_at() is .Some(i) {
+        if !ctrl { return r.bar_menu_key(mut host, i, key) }
+        r.close_menus(mut host)
+    }
+    if key == ovel.input.KEY_F1 + 9 { return r.open_menu(mut host, 0) }
+    if (mods & ovel.input.MOD_ALT) != 0 && !ctrl {
+        let letters: [u32; 5] = ['f', 'e', 'v', 's', 'h']
+        for i in 0..5u64 {
+            if key == letters[i] || key + 32 == letters[i] { return r.open_menu(mut host, i) }
+        }
+    }
+    if key == ovel.input.KEY_F1 { return r.show_card(mut host, 0) }
+    if ctrl && key == ovel.input.KEY_TAB { return r.cycle_tab(mut host, (mods & ovel.input.MOD_SHIFT) == 0) }
     let focused = host.input.focused
     if r.writing is .Some(_) && focused == r.n.writer.box_id && r.writer_key(mut host, key, mods) { return }
     if focused == NONE && r.form_key(mut host, key, mods) { return }
@@ -416,8 +455,8 @@ fn Reader.writer_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
         return true
     }
     let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
-    // Saving works from here too.
-    if ctrl && (key == 's' || key == 'S') { return false }
+    // Saving works from here too, and so does what is about tabs.
+    if ctrl && (key == 's' || key == 'S' || key == 'w' || key == 'W' || key == 'q' || key == 'Q') { return false }
     // A space comes as text.
     if key == ovel.input.KEY_SPACE { return true }
     let reply = r.n.writer.on_key(mut host.tree, r.n.writer.box_id, key, mods)
@@ -497,6 +536,9 @@ fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, sh
         'z' => { if shift { r.redo() } else { r.undo() } }
         'y' => r.redo()
         'o' => r.wishes.push(.Choose)
+        'w' => r.close_tab(mut host)
+        't' => r.wishes.push(.Choose)
+        'q' => r.wishes.push(.Exit)
         'e' => r.toggle_tools(mut host)
         'f' => r.open_find(mut host)
         'c' => r.copy_selection()

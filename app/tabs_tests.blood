@@ -1,0 +1,93 @@
+namespace octavo_app
+
+struct Shell {
+    t: Tabs
+    screen: ovel.host.HeadlessHost
+}
+
+fn shell() -> Shell {
+    let screen = small_window()
+    let t = Tabs.new(mut screen, true, [])
+    Shell { t, screen }
+}
+
+/// The tab that shows gets `pages` pages.
+fn Shell.opened(mut s: Shell, path: str, pages: u64) {
+    s.t.on_event(mut s.screen, .File(path.clone()))
+    let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
+    if s.t.list[s.t.at].reader.waits == 0 { return }
+    let id = s.t.list[s.t.at].id
+    s.t.hear(mut s.screen, id, .Opened { path: path.clone(), title: .None, sizes, fields: [] })
+    let _ = s.t.take(mut s.screen)
+}
+
+fn Shell.key(mut s: Shell, key: u32, mods: u8) -> Vec<Sent> {
+    s.t.on_event(mut s.screen, .KeyDown { key, mods, repeat: false })
+    s.t.take(mut s.screen)
+}
+
+fn Shell.name(s: Shell) -> str { s.t.list[s.t.at].reader.name.clone() }
+
+fn Shell.changed(mut s: Shell, id: u64, pages: u64) {
+    let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
+    s.t.hear(mut s.screen, id, .Changed(Changed { sizes, stamp: 1, can_undo: true, can_redo: false, dirty: true, show: .None, items: [], chosen: 0, fields: [] }))
+}
+
+fn quits(sent: [Sent]) -> bool {
+    for s in sent { if s.wish == .Quit { return true } }
+    false
+}
+
+test "each file has a tab that keeps its place, and a file that is open is only shown" {
+    let s = shell()
+    s.opened("C:\\a.pdf", 9)
+    let _ = s.key(ovel.input.KEY_END, 0)
+    let _ = s.key('+', ovel.input.MOD_CTRL)
+    let (y, zoom) = (s.t.list[0].reader.y, s.t.list[0].reader.sheets.zoom)
+    s.opened("C:\\b.pdf", 3)
+    assert s.t.list.len() == 2 && s.name().eq("b.pdf") && s.t.list[1].reader.y == 0.0
+    s.opened("c:/A.pdf", 9)
+    assert s.t.list.len() == 2 && s.name().eq("a.pdf")
+    assert s.t.list[0].reader.y == y && s.t.list[0].reader.sheets.zoom == zoom
+    let _ = s.key(ovel.input.KEY_TAB, ovel.input.MOD_CTRL)
+    assert s.name().eq("b.pdf")
+}
+
+test "a change reaches its own tab while another one shows" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let a = s.t.list[0].id
+    s.opened("b.pdf", 3)
+    s.changed(a, 2)
+    assert s.name().eq("b.pdf") && !s.t.list[1].reader.dirty
+    assert s.t.list[0].reader.dirty && s.t.list[0].reader.sheets.sizes.len() == 2
+}
+
+test "closing a tab with changes asks, and closing the window asks for each of them" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let a = s.t.list[0].id
+    s.opened("b.pdf", 3)
+    s.changed(a, 2)
+    // A clean tab just closes.
+    let _ = s.key('w', ovel.input.MOD_CTRL)
+    assert s.t.list.len() == 1 && s.name().eq("a.pdf")
+    s.opened("b.pdf", 3)
+    s.t.on_event(mut s.screen, .CloseRequest)
+    assert !quits(s.t.take(mut s.screen))
+    assert s.name().eq("a.pdf") && s.t.list[s.t.at].reader.confirm == .Some(.Quit)
+    // Cancel: nothing closes, and the window stays.
+    let _ = s.key(ovel.input.KEY_ESCAPE, 0)
+    assert s.t.list.len() == 2 && !s.t.closing
+    s.t.on_event(mut s.screen, .CloseRequest)
+    let _ = s.t.take(mut s.screen)
+    s.t.list[s.t.at].reader.answer_confirm(mut s.screen, 1)
+    assert quits(s.t.take(mut s.screen))
+}
+
+test "the last tab leaves an empty one when it is closed" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let _ = s.key('w', ovel.input.MOD_CTRL)
+    assert s.t.list.len() == 1 && s.t.list[0].reader.state is .Empty
+}

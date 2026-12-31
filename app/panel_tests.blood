@@ -178,7 +178,10 @@ test "the page that one reads is marked and followed" {
 test "a click on a small page goes there, and the keys keep scrolling" {
     let h = small_window()
     let r = beside(mut h, 40)
-    r.click_on(mut h, r.n.grid.image_of(1))
+    let top = r.n.grid.image_of(1).to_u64()
+    let (x, y) = (h.tree.x[top] + 2.0, h.tree.y[top] + 2.0)
+    r.press_at(mut h, x, y)
+    r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
     assert r.page(h) == 1 && r.n.grid.chosen == 1 && h.input.focused == NONE
     let y = r.y
     r.press_key(mut h, ovel.input.KEY_DOWN, 0)
