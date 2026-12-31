@@ -1,0 +1,57 @@
+/// Finds the fonts that are installed with the system. All three sets have
+/// the widths that the standard fonts of PDF have.
+namespace octavo_fonts
+
+struct Place {
+    folder: str
+    /// By family, and in it plain, bold, italic and both.
+    files: [str; 13]
+}
+
+const PLACES: [Place; 3] = [
+    Place {
+        folder: "C:/Windows/Fonts/"
+        files: [
+            "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf",
+            "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf",
+            "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf", "symbol.ttf",
+        ]
+    },
+    Place {
+        folder: "/System/Library/Fonts/Supplemental/"
+        files: [
+            "Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf",
+            "Times New Roman.ttf", "Times New Roman Bold.ttf", "Times New Roman Italic.ttf", "Times New Roman Bold Italic.ttf",
+            "Courier New.ttf", "Courier New Bold.ttf", "Courier New Italic.ttf", "Courier New Bold Italic.ttf", "../Symbol.ttf",
+        ]
+    },
+    Place {
+        folder: "/usr/share/fonts/truetype/liberation/"
+        files: [
+            "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf",
+            "LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf",
+            "LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf", "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf",
+            "../openoffice/opens___.ttf",
+        ]
+    },
+]
+
+fn file_of(face: octavo.Face) -> u64 {
+    let family: u64 = match face.family {
+        .Sans => 0
+        .Serif => 4
+        .Mono => 8
+        .Symbol => return 12
+    }
+    family + (if face.bold { 1 } else { 0 }) + (if face.italic { 2 } else { 0 })
+}
+
+pub layer Installed: octavo.SystemFonts needs { std.sys.Fs } {
+    fn read(face: octavo.Face) -> Option<Vec<u8>> {
+        for place in PLACES {
+            let bytes = try std.sys.Fs.read("${place.folder}${place.files[file_of(face)]}")
+            if bytes is .Ok(b) { return .Some(b) }
+        }
+        .None
+    }
+}

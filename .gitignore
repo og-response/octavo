@@ -1,3 +1,6 @@
 /octavo
 /octavo.exe
+/octavo_bench
+/octavo_bench.exe
 .blood/
+__pycache__/

@@ -1,0 +1,199 @@
+/// Text of a page: its state, its operators, and glyphs on the canvas.
+namespace octavo
+
+/// Farther than this from the page nothing shows.
+const FAR_AWAY: f64 = 1.0e6
+
+/// What `q` saves of the text state.
+@derive(Copy)
+struct TextState {
+    /// The place in `Painter.fonts`, `NO_FONT` for none.
+    font: u64
+    size: f64
+    char_space: f64
+    word_space: f64
+    /// 1 for the font's own width.
+    stretch: f64
+    leading: f64
+    rise: f64
+    mode: u32
+}
+
+const NO_FONT: u64 = 0xFFFF_FFFF
+
+const PLAIN_TEXT: TextState = TextState {
+    font: NO_FONT
+    size: 0.0
+    char_space: 0.0
+    word_space: 0.0
+    stretch: 1.0
+    leading: 0.0
+    rise: 0.0
+    mode: 0
+}
+
+fn moved(x: f64, y: f64) -> Matrix { Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y } }
+
+fn Painter.next_line(mut p: Painter, x: f64, y: f64) {
+    p.line = moved(x, y).then(p.line)
+    p.text = p.line
+}
+
+/// The operators that change text without drawing. False for any other one.
+fn Painter.set_text(mut p: Painter, code: u32) -> bool {
+    match code {
+        OP_TEXT_BEGIN => {
+            p.line = IDENTITY
+            p.text = IDENTITY
+        }
+        OP_TEXT_END => p.clip_to_text()
+        OP_TEXT_MOVE => p.next_line(p.arg(0), p.arg(1))
+        OP_TEXT_MOVE_LEADING => {
+            p.state.text.leading = -p.arg(1)
+            p.next_line(p.arg(0), p.arg(1))
+        }
+        OP_TEXT_MATRIX => {
+            p.line = Matrix { a: p.arg(0), b: p.arg(1), c: p.arg(2), d: p.arg(3), e: p.arg(4), f: p.arg(5) }
+            p.text = p.line
+        }
+        OP_TEXT_LINE => p.next_line(0.0, -p.state.text.leading)
+        OP_CHAR_SPACE => p.state.text.char_space = p.arg(0)
+        OP_WORD_SPACE => p.state.text.word_space = p.arg(0)
+        OP_STRETCH => p.state.text.stretch = p.arg(0) / 100.0
+        OP_LEADING => p.state.text.leading = p.arg(0)
+        OP_RISE => p.state.text.rise = p.arg(0)
+        OP_TEXT_MODE => p.state.text.mode = p.arg(0).max(0.0).min(7.0).to_u32()
+        _ => return false
+    }
+    true
+}
+
+fn Painter.set_font(mut p: Painter, mut file: File, id: pdf.ObjId, size: f64) needs { SystemFonts } {
+    p.state.text.size = size
+    for i in 0..p.font_ids.len() {
+        if p.font_ids[i] == id {
+            p.state.text.font = i
+            return
+        }
+    }
+    let font = Font.load(mut file, id)
+    p.state.text.font = p.fonts.len()
+    p.font_ids.push(id)
+    p.fonts.push(move font)
+}
+
+/// Show the strings among the operands. A number in an array of them moves the pen back.
+fn Painter.show_operands(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
+    if p.state.text.font == NO_FONT { return }
+    // A glyph of a Type 3 font has operands of its own.
+    let operands = std.mem.take(mut p.operands)
+    let bytes: Vec<u8> = []
+    let in_array = false
+    for t in operands {
+        match t {
+            .ArrayOpen => in_array = true
+            .Number(n) if in_array => p.text = moved(-n / 1000.0 * p.state.text.size * p.state.text.stretch, 0.0).then(p.text)
+            .Text { .. } | .Hex { .. } => {
+                bytes.clear()
+                push_string(data, t, mut bytes)
+                p.show(mut file, resources, bytes)
+            }
+            _ => {}
+        }
+    }
+    p.operands = operands
+}
+
+fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, string: [u8]) needs { SystemFonts } {
+    let t = p.state.text
+    let to_px = p.text.then(p.state.ctm)
+    let em = Matrix { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }.then(to_px)
+    let kept = t.mode == 0 && em.determinant().abs().sqrt() <= MAX_CACHED_SIZE
+    let strike = if kept { p.glyphs.strike(Strike { font: t.font, a: em.a, b: em.b, c: em.c, d: em.d }) } else { 0 }
+    let pen: f64 = 0.0
+    let at: u64 = 0
+    while at < string.len() {
+        let c = p.fonts[t.font].next(string, mut at)
+        let place = em
+        place.e += pen * to_px.a
+        place.f += pen * to_px.b
+        if place.e.abs() < FAR_AWAY && place.f.abs() < FAR_AWAY {
+            if p.fonts[t.font].procs is .Some(procs) {
+                p.draw_procedure(mut file, resources, procs, c, place)
+            } else if !kept || !p.stamp_glyph(c, strike, place) {
+                p.draw_outline(c, place)
+            }
+        }
+        pen += (c.width * t.size + t.char_space + (if c.space { t.word_space } else { 0.0 })) * t.stretch
+    }
+    p.text = moved(pen, 0.0).then(p.text)
+}
+
+/// Draw a glyph from the kept ones. False when it is too large for them.
+fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> bool {
+    if c.glyph == NO_GLYPH { return true }
+    let x = (place.e * STEPS).round() / STEPS
+    let y = (place.f * STEPS).round() / STEPS
+    let step_x = (x - x.floor()) * STEPS
+    let step_y = (y - y.floor()) * STEPS
+    let key = strike << 36 | c.glyph.to_u64() << 4 | step_x.to_u64() << 2 | step_y.to_u64()
+    let g = if p.glyphs.known.lookup(key) is .Some(g) {
+        g
+    } else {
+        let at = place
+        at.e = step_x / STEPS
+        at.f = step_y / STEPS
+        p.path.clear()
+        p.fonts[p.state.text.font].outline(c, at, mut p.path)
+        let area = p.path.bounds()
+        let width = (area.x1 - area.x0).to_i64()
+        if width * (area.y1 - area.y0).to_i64() > MAX_GLYPH_PIXELS { return false }
+        let made = p.glyphs.add(key, area, mut p.raster, p.path)
+        p.path.clear()
+        made
+    }
+    p.canvas.color = p.state.fill
+    p.canvas.alpha = p.state.fill_alpha
+    p.canvas.mask = p.state.clip.mask
+    p.canvas.stamp(p.glyphs.cover.view_of()[g.at..], g.area, x.floor().to_i32(), y.floor().to_i32(), p.state.clip.area)
+    true
+}
+
+/// Fill, stroke or keep for the clip the shape of a glyph.
+fn Painter.draw_outline(mut p: Painter, c: Char, place: Matrix) {
+    let mode = p.state.text.mode
+    let font = p.state.text.font
+    if mode & 3 != 3 {
+        p.path.clear()
+        p.fonts[font].outline(c, place, mut p.path)
+        p.paint(if mode & 3 == 1 { .None } else { .Some(.NonZero) }, mode & 3 != 0)
+    }
+    if mode >= 4 { p.fonts[font].outline(c, place, mut p.text_clip) }
+}
+
+/// Text that was shown as a clip takes effect at the end of its text object.
+fn Painter.clip_to_text(mut p: Painter) {
+    if p.text_clip.is_empty() { return }
+    std.mem.swap(mut p.path, mut p.text_clip)
+    p.cut_clip(.NonZero)
+    p.path.clear()
+    p.text_clip.clear()
+}
+
+/// Draw a glyph of a Type 3 font, which is content like that of a page.
+fn Painter.draw_procedure(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, procs: pdf.ObjId, c: Char, place: Matrix) needs { SystemFonts } {
+    if p.state.text.mode == 3 { return }
+    let font = p.state.text.font
+    let .Some(name) = p.fonts[font].name_of(c.code.to_u8()) else { return }
+    let .Some(proc) = file.get(procs, name) else { return }
+    let to_em = p.fonts[font].to_em
+    let own = p.fonts[font].resources
+    let (text, line) = (p.text, p.line)
+    if p.enter(proc) {
+        p.state.ctm = to_em.then(place)
+        if file.stream(proc) is .Some(content) { p.run(mut file, if own is .Some(_) { own } else { resources }, content) }
+        p.leave()
+    }
+    p.text = text
+    p.line = line
+}

@@ -4,6 +4,7 @@ namespace octavo
 pub struct Document {
     priv file: File
     priv pages: Vec<pdf.PageInfo>
+    priv painter: Painter
 }
 
 /// A page as a reader sees it: its crop box in points, already turned.
@@ -27,7 +28,7 @@ pub fn Document.open(move data: Vec<u8>) -> Document fails { Unreadable } {
     try {
         let file = File.open(move data)?
         let pages = pdf.collect_pages(file.data, mut file.doc)?
-        Document { file, pages }
+        Document { file, pages, painter: Painter.new() }
     } catch {
         e => fail Unreadable { reason: pdf.format_pdf_error(e) }
     }
@@ -85,7 +86,7 @@ fn PageSize.fit(p: PageSize, scale: f64) -> f64 {
 
 /// Draw page `index` with `scale` pixels for each point, or with fewer when
 /// the picture would be too large.
-pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap {
+pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap needs { SystemFonts } {
     let r = d.page_box(index)
     let turn = d.rotation(index)
     let size = d.page_size(index)
@@ -96,12 +97,12 @@ pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap {
         270 => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: r.y1 * s, f: r.x1 * s }
         _ => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -r.x0 * s, f: r.y1 * s }
     }
-    let p = Painter.new(side(size.width * s), side(size.height * s), to_px)
+    d.painter.start(side(size.width * s), side(size.height * s), to_px)
     let content = d.content(index)
     let resources = d.pages[index].inh_resources
     if resources is .Some(id) { resources = d.file.resolve(id) }
-    p.run(mut d.file, resources, content)
-    p.canvas.bitmap
+    d.painter.run(mut d.file, resources, content)
+    d.painter.finish()
 }
 
 /// A length in whole pixels, at least one.

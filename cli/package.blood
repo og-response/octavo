@@ -5,6 +5,7 @@ Package {
     caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "octavo" }
+        Dep { name: "octavo_fonts", caps: [.Fs] }
         Dep { name: "image", source: .Blood }
     ]
 }

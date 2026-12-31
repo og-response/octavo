@@ -20,6 +20,7 @@ pub fn Mask.new(area: Box) -> Mask {
 
 /// Where row `y` of the mask starts, for a pixel at the left of the area.
 @inline(always)
+@overflow(wrap)
 fn Mask.row(m: Mask, y: i32) -> u64 {
     (y - m.area.y0).to_u64() * (m.area.x1 - m.area.x0).to_u64()
 }
@@ -117,5 +118,35 @@ impl Sink for Canvas {
         let through = m.cover.view_of()[from..(from + n)]
         let row = s.bitmap.pixels.items.slice_mut(at, at + n)
         for i in 0..row.len() { row[i] = over(row[i], color, scale255(through[i].to_u32(), alpha)) }
+    }
+}
+
+/// Draw the coverage `cover` of `area`, moved by `x` and `y`, inside `clip`.
+@overflow(wrap)
+pub fn Canvas.stamp(mut c: Canvas, cover: [u8], area: Box, x: i32, y: i32, clip: Box) {
+    let placed = Box { x0: area.x0 + x, y0: area.y0 + y, x1: area.x1 + x, y1: area.y1 + y }
+    let shown = placed.intersect(clip)
+    if shown.is_empty() { return }
+    let width = (placed.x1 - placed.x0).to_u64()
+    let n = (shown.x1 - shown.x0).to_u64()
+    let (color, alpha) = (c.color, c.alpha)
+    for row in shown.y0..shown.y1 {
+        let from = (row - placed.y0).to_u64() * width + (shown.x0 - placed.x0).to_u64()
+        let through = cover[from..(from + n)]
+        let at = row.to_u64() * c.bitmap.width.to_u64() + shown.x0.to_u64()
+        let pixels = c.bitmap.pixels.items.slice_mut(at, at + n)
+        if c.mask == NO_MASK {
+            for i in 0..pixels.len() {
+                if through[i] != 0 { pixels[i] = over(pixels[i], color, scale255(through[i].to_u32(), alpha)) }
+            }
+            continue
+        }
+        let m = c.masks[c.mask.to_u64()]
+        let start = m.row(row) + (shown.x0 - m.area.x0).to_u64()
+        let clipped = m.cover.view_of()[start..(start + n)]
+        for i in 0..pixels.len() {
+            if through[i] == 0 { continue }
+            pixels[i] = over(pixels[i], color, scale255(scale255(through[i].to_u32(), clipped[i].to_u32()), alpha))
+        }
     }
 }

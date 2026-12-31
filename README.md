@@ -2,7 +2,7 @@
 
 A fast, small PDF reader and editor in [Blood](https://github.com/anomalyco/blood), with its interface in [Ovel](https://github.com/og-response/Ovel).
 
-Octavo is at its start. Today it opens a PDF, tells what is in it, and draws the shapes of a page:
+Octavo is at its start. Today it opens a PDF, tells what is in it, and draws the text and the shapes of a page:
 
 ```powershell
 blood build octavo_cli.main -o octavo.exe
@@ -15,7 +15,10 @@ blood build octavo_cli.main -o octavo.exe
 | Folder | What it is |
 | --- | --- |
 | `engine/` | The `octavo` library: reads a PDF and draws its pages. It gets bytes and gives pixels, and touches no files, clock or window. |
+| `fonts/` | Finds the fonts of the computer, for PDFs that leave theirs out. |
 | `cli/` | The `octavo` program for the command line. |
+| `bench/` | Measures how long files take to open and draw, and the memory for it. |
+| `tools/` | Python scripts that write the glyph names and the fonts of the tests. |
 
 ## Build
 
@@ -27,7 +30,10 @@ blood lint
 blood test
 ```
 
+To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
+
 ## Not yet
 
-- Text, images, shadings, patterns, blend modes and soft masks are not drawn.
+- Images, shadings, patterns, blend modes and soft masks are not drawn.
+- Text that runs down the page, and Asian text whose font is not in the PDF.
 - Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.
