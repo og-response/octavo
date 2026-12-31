@@ -1,0 +1,157 @@
+/// The text of a page: its characters with their places, in the order that the page draws them.
+namespace octavo
+
+/// A character of a page.
+@derive(Copy, Eq, Show)
+pub struct Letter {
+    /// `UNKNOWN_LETTER` when the PDF does not say.
+    pub code: std.text.Char
+    /// In points from the upper left corner of the page, as a reader sees it.
+    pub area: Rect
+}
+
+pub const UNKNOWN_LETTER: std.text.Char = 0xFFFD
+
+/// What a page says. Words stand apart by one space and lines by a line end,
+/// also where the PDF only leaves room between them.
+pub struct PageText {
+    pub letters: Vec<Letter>
+}
+
+/// Takes the characters of a page while it is drawn on nothing.
+struct TextReader {
+    on: bool
+    width: f64
+    height: f64
+    letters: Vec<Letter>
+    last: Option<LetterEnd>
+    /// The characters of the code that comes in.
+    meant: Vec<u32>
+}
+
+/// Where the pen was after a character.
+@derive(Copy)
+struct LetterEnd {
+    at: Point
+    /// One long, in the direction of the text.
+    along: Point
+    size: f64
+}
+
+/// Characters of one page.
+const MAX_LETTERS: u64 = 4_000_000
+/// How far letters reach above and below their line, for an em of size 1.
+const ASCENT: f64 = 0.9
+const DESCENT: f64 = -0.22
+
+fn TextReader.new() -> TextReader { TextReader { on: false, width: 0.0, height: 0.0, letters: [], last: .None, meant: [] } }
+
+fn TextReader.start(mut r: TextReader, size: PageSize) {
+    r.on = true
+    r.width = size.width
+    r.height = size.height
+    r.last = .None
+}
+
+fn TextReader.finish(mut r: TextReader) -> PageText {
+    r.on = false
+    r.drop_space()
+    PageText { letters: std.mem.take(mut r.letters) }
+}
+
+/// Take in a character of the characters in `meant`. `em` maps an em of size 1 at its place.
+fn TextReader.add(mut r: TextReader, em: Matrix, width: f64) {
+    let start = em.apply(0.0, 0.0)
+    let end = em.apply(width, 0.0)
+    let long = (em.a * em.a + em.b * em.b).sqrt()
+    let size = (em.c * em.c + em.d * em.d).sqrt()
+    if long == 0.0 || size == 0.0 || r.letters.len() > MAX_LETTERS { return }
+    let along = Point { x: (em.a / long).to_f32(), y: (em.b / long).to_f32() }
+    let all = letter_area(em, 0.0, width)
+    if all.x1 < 0.0 || all.y1 < 0.0 || all.x0 > r.width || all.y0 > r.height { return }
+    if r.last is .Some(l) { r.part(l, start, along, size) }
+    r.last = .Some(LetterEnd { at: end, along, size })
+    let codes: Vec<u32> = []
+    for c in r.meant { push_apart(c, mut codes) }
+    // A ligature gives each of its letters the same room.
+    let step = width / codes.len().to_f64()
+    for i in 0..codes.len() {
+        let c = codes[i]
+        let from = step * i.to_f64()
+        let area = letter_area(em, from, from + step).within(r.width, r.height)
+        if c == ' ' || c == 0xA0 || c == '\t' { r.add_space(area) } else if c >= 0x20 { r.letters.push(Letter { code: std.text.Char.check(c) ?? UNKNOWN_LETTER, area }) }
+    }
+}
+
+/// The box around what an em has between `from` and `to`.
+fn letter_area(em: Matrix, from: f64, to: f64) -> Rect {
+    let a = em.apply(from, DESCENT)
+    let b = em.apply(to, DESCENT)
+    let c = em.apply(from, ASCENT)
+    let d = em.apply(to, ASCENT)
+    Rect {
+        x0: a.x.min(b.x).min(c.x).min(d.x).to_f64()
+        y0: a.y.min(b.y).min(c.y).min(d.y).to_f64()
+        x1: a.x.max(b.x).max(c.x).max(d.x).to_f64()
+        y1: a.y.max(b.y).max(c.y).max(d.y).to_f64()
+    }
+}
+
+/// The part of a box on a page of this size.
+fn Rect.within(r: Rect, width: f64, height: f64) -> Rect {
+    Rect { x0: r.x0.max(0.0).min(width), y0: r.y0.max(0.0).min(height), x1: r.x1.max(0.0).min(width), y1: r.y1.max(0.0).min(height) }
+}
+
+/// A space or a line end between two characters that stand apart.
+fn TextReader.part(mut r: TextReader, l: LetterEnd, start: Point, along: Point, size: f64) {
+    let between = Rect { x0: l.at.x.min(start.x).to_f64(), y0: l.at.y.min(start.y).to_f64(), x1: l.at.x.max(start.x).to_f64(), y1: l.at.y.max(start.y).to_f64() }
+    let (dx, dy) = (start.x - l.at.x, start.y - l.at.y)
+    let ahead = dx * l.along.x + dy * l.along.y
+    let aside = (dx * l.along.y - dy * l.along.x).abs()
+    let turned = along.x * l.along.x + along.y * l.along.y < 0.9
+    let most = size.max(l.size).to_f32()
+    if turned || aside > most * 0.5 || ahead < -most * 0.5 {
+        r.drop_space()
+        if !r.letters.is_empty() { r.letters.push(Letter { code: std.text.Char('\n'), area: between }) }
+    } else if ahead > most * 0.2 {
+        r.add_space(between)
+    }
+}
+
+/// Add a space, but none beside another one or at the start of a line.
+fn TextReader.add_space(mut r: TextReader, area: Rect) {
+    let n = r.letters.len()
+    if n == 0 || r.letters[n - 1].code == ' ' || r.letters[n - 1].code == '\n' { return }
+    r.letters.push(Letter { code: std.text.Char(' '), area })
+}
+
+fn TextReader.drop_space(mut r: TextReader) {
+    let n = r.letters.len()
+    if n > 0 && r.letters[n - 1].code == ' ' { r.letters.truncate(n - 1) }
+}
+
+/// The letters `from` up to `to` as a string.
+pub fn PageText.string(t: PageText, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..std.num.min(to, t.letters.len()) { std.text.push_char(mut out, t.letters[i].code) }
+    out
+}
+
+/// Letters that fonts have as one sign, so that a search finds them.
+fn push_apart(code: u32, mut out: Vec<u32>) {
+    let apart = match code {
+        0xFB00 => "ff"
+        0xFB01 => "fi"
+        0xFB02 => "fl"
+        0xFB03 => "ffi"
+        0xFB04 => "ffl"
+        0xFB05 | 0xFB06 => "st"
+        0xAD => "-"
+        _ => ""
+    }
+    if apart.is_empty() {
+        out.push(code)
+        return
+    }
+    for b in std.bytes.of_str(apart) { out.push(b.to_u32()) }
+}

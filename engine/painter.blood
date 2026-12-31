@@ -65,6 +65,7 @@ pub struct Painter {
     /// Steps that its mixed colors took.
     priv color_steps: u64
     priv glyphs: Glyphs
+    priv reader: TextReader
     /// The spaces of the device, and then the ones that the file defines.
     priv spaces: Vec<ColorSpace>
     priv space_ids: Vec<pdf.ObjId>
@@ -114,6 +115,7 @@ pub fn Painter.new() -> Painter {
         glyph_steps: 0
         color_steps: 0
         glyphs: Glyphs.new()
+        reader: TextReader.new()
         spaces: [.Gray, .Rgb, .Cmyk, .Pattern(.None)]
         space_ids: []
         pictures: PictureCache.new()

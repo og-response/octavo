@@ -1,0 +1,75 @@
+namespace octavo
+
+/// The text of a page of 200 x 100 points, whose font F has codes from 32 on, half as wide as high.
+fn said(page: str, content: str, font: str, more: [str]) -> PageText fails { Unreadable } {
+    let name = if font.contains("/BaseFont") { "" } else { "/BaseFont /Helvetica" }
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> $page >>",
+        stream_of("", content),
+        "<< /Type /Font /Subtype /Type1 $name /FirstChar 32 /Widths [${"500 ".repeat(224)}] $font >>",
+    ]
+    for m in more { bodies.push(m.clone()) }
+    let d = Document.open(pdf_of(bodies))?
+    provide { SystemFonts.None } { d.read_text(0) }
+}
+
+fn PageText.all(t: PageText) -> str { t.string(0, t.letters.len()) }
+
+test "words and lines stand apart where the page leaves room" {
+    let t = said("", "BT /F 10 Tf 10 80 Td (One ) Tj ( two) Tj [(th) 20 (ree) -600 (four)] TJ 0 -12 Td (five ) Tj 0 -12 Td (six) Tj ET", "", [])?
+    assert t.all() == "One twothree four\nfive\nsix"
+    let table = said("", "BT /F 10 Tf 10 80 Td (left) Tj 100 0 Td (right) Tj -100 -40 Td (low) Tj 40 4 Td (up) Tj ET", "", [])?
+    assert table.all() == "left right\nlow up"
+}
+
+test "each letter knows its place, also on a turned page" {
+    let t = said("", "BT /F 10 Tf 20 50 Td (AB) Tj ET", "", [])?
+    let b = t.letters[1].area
+    assert (b.x0 - 25.0).abs() < 0.01 && (b.x1 - 30.0).abs() < 0.01
+    assert b.y0 < 43.0 && b.y1 > 50.0 && b.y1 < 53.0
+    let turned = said("/Rotate 90", "BT /F 10 Tf 20 50 Td (AB) Tj ET", "", [])?
+    let c = turned.letters[1].area
+    assert (c.y0 - 25.0).abs() < 0.01 && (c.y1 - 30.0).abs() < 0.01 && c.x0 < 50.0 && c.x1 > 56.0
+    assert turned.all() == "AB"
+}
+
+test "a map tells what the codes of a font mean" {
+    let map = "/CIDInit /ProcSet findresource begin 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041 0308> <42> <D83DDE00> endbfchar 2 beginbfrange <43> <45> <0061> <46><47>[<0078> <00790079>] endbfrange end"
+    let t = said("", "BT /F 10 Tf 10 50 Td (ABCDEFGH) Tj ET", "/ToUnicode 6 0 R", [stream_of("", map)])?
+    assert t.all() == "A\u{308}\u{1F600}abcxyyH"
+}
+
+test "a ligature is its letters, side by side" {
+    let t = said("", "BT /F 10 Tf 10 50 Td (oAce) Tj ET", "/Encoding << /Differences [65 /fi] >>", [])?
+    assert t.all() == "ofice"
+    assert (t.letters[1].area.x1 - t.letters[2].area.x0).abs() < 0.01 && t.letters[2].area.x1 - t.letters[1].area.x0 < 5.01
+}
+
+test "hidden text counts, and text beside the page does not" {
+    let t = said("", "BT /F 10 Tf 3 Tr 10 50 Td (scan) Tj 500 0 Td (away) Tj ET", "", [])?
+    assert t.all() == "scan"
+}
+
+test "damaged maps give what they can" {
+    for map in ["1 beginbfchar <41>", "1 beginbfrange <41> <45> [", "1 beginbfrange <45> <41> <0061> endbfrange", "1 beginbfchar <41> <> endbfchar", "9 beginbfrange <00> <FFFFFFFF> <FFFF> endbfrange"] {
+        let t = said("", "BT /F 10 Tf 10 50 Td (AB) Tj ET", "/ToUnicode 6 0 R", [stream_of("", map)])?
+        assert t.letters.len() == 2
+    }
+}
+
+test "without names in the PDF the names of the font count" {
+    let symbols = said("", "BT /F 10 Tf 10 50 Td (abm\\245) Tj ET", "/BaseFont /Symbol", [])?
+    assert symbols.all() == "\u{3B1}\u{3B2}\u{B5}\u{221E}"
+    // "dup 65 /A" becomes "dup 65 /mu".
+    let own = CLASSIC.replace("647570203635202F41", "647570203635202F6D75")
+    let embedded = "/BaseFont /ABCDEF+CMR10 /FontDescriptor << /Flags 4 /FontFile 6 0 R >>"
+    assert said("", "BT /F 10 Tf 10 50 Td (AB) Tj ET", embedded, [font_file(own)])?.all() == "\u{B5}B"
+}
+
+test "a letter wider than its page has the box of the page" {
+    let t = said("", "BT /F 1000000000 Tf 0 0 Td (A) Tj ET", "", [])?
+    let a = t.letters[0].area
+    assert a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= 200.0 && a.y1 <= 100.0
+}

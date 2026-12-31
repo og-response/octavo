@@ -110,7 +110,7 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
     let t = p.state.text
     let to_px = p.text.then(p.state.ctm)
     let em = Matrix { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }.then(to_px)
-    let kept = t.mode == 0 && em.determinant().abs().sqrt() <= MAX_CACHED_SIZE
+    let kept = !p.reader.on && t.mode == 0 && em.determinant().abs().sqrt() <= MAX_CACHED_SIZE
     let strike = if kept { p.glyphs.strike(Strike { font: t.font, a: em.a, b: em.b, c: em.c, d: em.d }) } else { 0 }
     let pen: f64 = 0.0
     let at: u64 = 0
@@ -120,7 +120,10 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
         place.e += pen * to_px.a
         place.f += pen * to_px.b
         if place.e.abs() < FAR_AWAY && place.f.abs() < FAR_AWAY {
-            if p.fonts[t.font].procs is .Some(procs) {
+            if p.reader.on {
+                p.fonts[t.font].read(mut p.font_files, mut file, c.code, mut p.reader.meant)
+                p.reader.add(place, c.width)
+            } else if p.fonts[t.font].procs is .Some(procs) {
                 p.draw_procedure(mut file, resources, procs, c, place)
             } else if !kept || !p.stamp_glyph(c, strike, place) {
                 p.draw_outline(c, place)

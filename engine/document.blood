@@ -5,6 +5,8 @@ pub struct Document {
     priv file: File
     priv pages: Vec<pdf.PageInfo>
     priv painter: Painter
+    /// How many objects opening it took.
+    priv least: u64
 }
 
 /// A page as a reader sees it: its crop box in points, already turned.
@@ -20,6 +22,9 @@ pub struct Unreadable {
     pub reason: str
 }
 
+/// Objects that stay from the pages before. The library stops at 4 million.
+const MAX_KEPT_OBJECTS: u64 = 1_000_000
+
 /// US Letter, for a page without a usable box.
 const DEFAULT_BOX: Rect = Rect { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }
 
@@ -28,7 +33,7 @@ pub fn Document.open(move data: Vec<u8>) -> Document fails { Unreadable } {
     try {
         let file = File.open(move data)?
         let pages = pdf.collect_pages(file.data, mut file.doc)?
-        Document { file, pages, painter: Painter.new() }
+        Document { least: pdf.arena_mark(file.doc.arena).objs, file, pages, painter: Painter.new() }
     } catch {
         e => fail Unreadable { reason: reason_of(e) }
     }
@@ -117,21 +122,47 @@ pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap needs 
 /// Draw only `part` of what `render` would draw, so that a page can be far
 /// larger than a picture.
 pub fn Document.render_part(mut d: Document, index: u64, scale: f64, part: Crop) -> Bitmap needs { SystemFonts } {
+    d.make_room()
+    let to_px = d.to_picture(index, scale)
+    d.painter.start(part.width, part.height, Matrix { e: to_px.e - part.x.to_f64(), f: to_px.f - part.y.to_f64(), ..to_px })
+    d.run_page(index)
+    d.painter.finish()
+}
+
+/// What page `index` says.
+pub fn Document.read_text(mut d: Document, index: u64) -> PageText needs { SystemFonts } {
+    d.make_room()
+    d.painter.start(0, 0, d.to_picture(index, 1.0))
+    d.painter.reader.start(d.page_size(index))
+    d.run_page(index)
+    d.painter.reader.finish()
+}
+
+/// From the space of a page to the pixels of its picture.
+fn Document.to_picture(mut d: Document, index: u64, scale: f64) -> Matrix {
     let r = d.page_box(index)
-    let turn = d.rotation(index)
-    let to_px = match turn {
+    match d.rotation(index) {
         90 => Matrix { a: 0.0, b: scale, c: scale, d: 0.0, e: -r.y0 * scale, f: -r.x0 * scale }
         180 => Matrix { a: -scale, b: 0.0, c: 0.0, d: scale, e: r.x1 * scale, f: -r.y0 * scale }
         270 => Matrix { a: 0.0, b: -scale, c: -scale, d: 0.0, e: r.y1 * scale, f: r.x1 * scale }
         _ => Matrix { a: scale, b: 0.0, c: 0.0, d: -scale, e: -r.x0 * scale, f: r.y1 * scale }
     }
+}
+
+/// The PDF keeps every object that was read, up to a limit: past it all pages
+/// would be empty. Open it anew long before that.
+fn Document.make_room(mut d: Document) {
+    if pdf.arena_mark(d.file.doc.arena).objs - d.least < MAX_KEPT_OBJECTS { return }
+    let again: Option<Document> = try Document.open(std.mem.take(mut d.file.data))
+    if again is .Some(fresh) { d = fresh }
+}
+
+fn Document.run_page(mut d: Document, index: u64) needs { SystemFonts } {
     d.file.unpacked = 0
-    d.painter.start(part.width, part.height, Matrix { e: to_px.e - part.x.to_f64(), f: to_px.f - part.y.to_f64(), ..to_px })
     let content = d.content(index)
     let resources = d.pages[index].inh_resources
     if resources is .Some(id) { resources = d.file.resolve(id) }
     d.painter.run(mut d.file, resources, content)
-    d.painter.finish()
 }
 
 /// A length in whole pixels, at least one.

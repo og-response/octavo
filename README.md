@@ -11,11 +11,12 @@ blood build octavo_app.main -o octavo_app.exe
 .\octavo_app.exe report.pdf
 ```
 
-The same pages come as files from the command line:
+The same pages, and their text, come from the command line:
 
 ```powershell
 blood build octavo_cli.main -o octavo.exe
 .\octavo.exe info report.pdf
+.\octavo.exe text report.pdf
 .\octavo.exe render report.pdf 1 page.png
 ```
 
