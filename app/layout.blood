@@ -15,9 +15,14 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.at = r.page(host)
         r.place_pages(mut host)
     }
+    r.place_marks(mut host)
     r.place_thumb(mut host)
+    r.place_find(mut host)
+    // A field that went away gives the keys back.
+    if host.input.focused != NONE && !host.tree.shown(host.input.focused) { host.input.focus(NONE) }
     let focused = host.input.focused
     r.n.field.show_focus(mut host.tree, focused)
+    r.n.query.show_focus(mut host.tree, focused)
     r.n.ring.follow(mut host.tree, if r.by_key { focused } else { NONE })
 }
 
@@ -33,7 +38,7 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let right = w - EDGE - BUTTON
     r.n.light.move_to(mut host.tree, right, y)
     let on = r.has_pages()
-    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.count, r.n.smaller.node, r.n.zoom, r.n.larger.node] { host.tree.set_visible(id, on) }
+    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.count, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node] { host.tree.set_visible(id, on) }
     let title_x = EDGE + BUTTON + 3.0
     let name = if r.state is .Empty { "Octavo" } else { r.name.clone() }
     if !on {
@@ -41,7 +46,8 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         return
     }
     let zoom_w = host.tree.w[r.n.zoom.to_u64()]
-    let zoom_x = right - 6.0 - 2.0 * BUTTON - zoom_w
+    r.n.search.move_to(mut host.tree, right - BUTTON, y)
+    let zoom_x = right - 4.0 - 3.0 * BUTTON - zoom_w
     r.n.smaller.move_to(mut host.tree, zoom_x, y)
     host.tree.move_to(r.n.zoom, zoom_x + BUTTON, y)
     host.tree.set_text(r.n.zoom, "${(r.sheets.zoom * 100.0).round().to_u64()} %")
@@ -122,10 +128,19 @@ fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     for page in first..=last { r.place_page(mut host, page, w, h, mut wants) }
     if to > last { r.place_page(mut host, to, w, h, mut wants) }
     if from < first { r.place_page(mut host, from, w, h, mut wants) }
+    r.read_pages(first, last)
     if wants != r.asked {
         r.wishes.push(.Draw { list: wants.clone(), taken: r.taken })
         r.asked = wants
     }
+}
+
+/// Where the upper left corner of a page is in the view, in pixels.
+fn Reader.corner(r: Reader, host: ovel.host.HeadlessHost, page: u64) -> (f64, f64) {
+    let px = host.tree.zoom.to_f64()
+    let (w, _) = view_size(host)
+    let left = (r.sheets.width().max(w) - r.sheets.sizes[page].width * r.sheets.scale()) / 2.0 - r.x
+    ((left * px).round(), ((r.sheets.top(page) - r.y) * px).round())
 }
 
 /// Put page `page` where it stands in a view of `w` by `h`, and add the
@@ -138,8 +153,7 @@ fn Reader.place_page(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64,
     let scale = r.sheets.scale() * px
     let whole = r.sheets.sizes[page].whole(scale)
     let (width, height) = (whole.width.to_f64(), whole.height.to_f64())
-    let left = (((r.sheets.width().max(w) - r.sheets.sizes[page].width * r.sheets.scale()) / 2.0 - r.x) * px).round()
-    let top = ((r.sheets.top(page) - r.y) * px).round()
+    let (left, top) = r.corner(host, page)
     let bar = BAR.to_f64()
     let shown = top < h * px && top + height > 0.0
     host.tree.set_visible(s.paper, shown)

@@ -48,6 +48,11 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
                 .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
+                .Read(pages) => { let _ = asks.send(.Read(pages.clone())) }
+                .Find { what, from } => { let _ = asks.send(.Find { what: what.clone(), from }) }
+                .Copy(s) => { let _ = asks.send(.Copy(s)) }
+                .Clip(s) => { let _ = window.set_clipboard(s) }
+                .Paste => { if window.clipboard() is .Some(s) { reader.on_event(mut window.host, .Text(s)) } }
                 .Title(s) => window.set_title(s)
                 .OwnTheme { dark } => window.set_theme(if dark { .Dark } else { .Light })
                 .SystemTheme => window.set_theme(.System)

@@ -1,0 +1,261 @@
+namespace octavo_app
+
+/// The text of a page: letters 5 points wide and 10 high, on lines at 20, 40, 60 ...
+fn page_saying(lines: [str]) -> octavo.PageText {
+    let letters: Vec<octavo.Letter> = []
+    for i in 0..lines.len() {
+        let y = 20.0 * (i + 1).to_f64()
+        let x: f64 = 50.0
+        if i > 0 { letters.push(octavo.Letter { code: std.text.Char('\n'), area: octavo.Rect { x0: x, y0: y, x1: x, y1: y } }) }
+        for c in lines[i].chars() {
+            letters.push(octavo.Letter { code: c, area: octavo.Rect { x0: x, y0: y, x1: x + 5.0, y1: y + 10.0 } })
+            x += 5.0
+        }
+    }
+    octavo.PageText { letters }
+}
+
+/// Give it the text of every page that it asks for.
+fn Reader.serve_text(mut r: Reader, mut h: ovel.host.HeadlessHost) {
+    for w in std.mem.take(mut r.wishes) {
+        if w is .Read(pages) { for page in pages { r.hear(mut h, .Read { page, text: page_saying(["Warm bread", "and cold milk"]) }) } }
+    }
+}
+
+/// Where a point of a page is in the window.
+fn Reader.spot(r: Reader, h: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> (f32, f32) {
+    let (left, top) = r.corner(h, page)
+    let px = h.tree.zoom.to_f64()
+    ((left / px + x * r.sheets.scale()).to_f32(), BAR + (top / px + y * r.sheets.scale()).to_f32())
+}
+
+fn Reader.press_on(mut r: Reader, mut h: ovel.host.HeadlessHost, at: (f32, f32), mods: u8, time: u32) {
+    r.on_event(mut h, .PointerMove { x: at.0, y: at.1 })
+    r.on_event(mut h, .PointerDown { x: at.0, y: at.1, button: .Left, mods, time })
+}
+
+fn Reader.let_go(mut r: Reader, mut h: ovel.host.HeadlessHost, at: (f32, f32)) { r.on_event(mut h, .PointerUp { x: at.0, y: at.1, button: .Left, mods: 0 }) }
+
+fn stretch(page: u64, from: u64, to_page: u64, to: u64) -> Option<Stretch> { .Some(Stretch { from: Place { page, letter: from }, to: Place { page: to_page, letter: to } }) }
+
+/// How many marks of a color show.
+fn Reader.count_marks(r: Reader, h: ovel.host.HeadlessHost, color: u32) -> u64 {
+    let n: u64 = 0
+    for id in r.n.marks { if h.tree.shown(id) && h.tree.bg[id.to_u64()] == color { n += 1 } }
+    n
+}
+
+test "a drag selects letters, in both directions and over pages" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.serve_text(mut h)
+    let (a, b) = (r.spot(h, 0, 76.0, 25.0), r.spot(h, 0, 66.0, 45.0))
+    r.press_on(mut h, a, 0, 0)
+    assert h.cursor == .Text && r.selection == stretch(0, 5, 0, 5) && r.count_marks(h, SELECTED) == 0
+    r.on_event(mut h, .PointerMove { x: b.0, y: b.1 })
+    // "bread" on the first line and "and" on the second one.
+    assert r.selection == stretch(0, 5, 0, 14) && r.count_marks(h, SELECTED) == 2
+    let c = r.spot(h, 0, 51.0, 25.0)
+    r.on_event(mut h, .PointerMove { x: c.0, y: c.1 })
+    assert r.selection == stretch(0, 0, 0, 5) && r.count_marks(h, SELECTED) == 1
+    r.let_go(mut h, c)
+    r.wishes.clear()
+    r.press_key(mut h, 'c', ovel.input.MOD_CTRL)
+    assert r.wishes.len() == 1 && r.wishes[0] is .Copy(_)
+    r.hear(mut h, .Copied("Warm "))
+    assert r.wishes[1] == .Clip("Warm ")
+    // A click elsewhere takes the selection away, and Ctrl+C then does nothing.
+    r.press_on(mut h, a, 0, 5000)
+    r.let_go(mut h, a)
+    r.wishes.clear()
+    r.press_key(mut h, 'c', ovel.input.MOD_CTRL)
+    assert r.wishes.is_empty() && r.count_marks(h, SELECTED) == 0
+}
+
+test "two clicks take a word, three a line, and Shift goes on" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.serve_text(mut h)
+    let a = r.spot(h, 0, 86.0, 25.0)
+    for i in 0..2u32 { r.press_on(mut h, a, 0, i * 50); if i == 0 { r.let_go(mut h, a) } }
+    assert r.selection == stretch(0, 5, 0, 10)
+    // Still held: the drag goes on by words.
+    let b = r.spot(h, 0, 76.0, 45.0)
+    r.on_event(mut h, .PointerMove { x: b.0, y: b.1 })
+    assert r.selection == stretch(0, 5, 0, 19)
+    r.let_go(mut h, b)
+    for i in 0..3u32 {
+        r.press_on(mut h, a, 0, 9000 + i * 50)
+        r.let_go(mut h, a)
+    }
+    assert r.selection == stretch(0, 0, 0, 10)
+    r.press_on(mut h, b, ovel.input.MOD_SHIFT, 20000)
+    assert r.selection == stretch(0, 0, 0, 16)
+}
+
+test "a drag past the edge scrolls and selects on" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.serve_text(mut h)
+    let a = r.spot(h, 0, 76.0, 25.0)
+    r.press_on(mut h, a, 0, 0)
+    r.on_event(mut h, .PointerMove { x: a.0, y: 340.0 })
+    assert r.y == 0.0
+    for _ in 0..90 {
+        assert r.tick(mut h, 0.016)
+        r.serve_text(mut h)
+    }
+    assert r.y > 300.0 && r.selection is .Some(s) && s.from == Place { page: 0, letter: 5 } && s.to.page > 0
+    r.let_go(mut h, (a.0, 340.0))
+    let y = r.y
+    assert !r.tick(mut h, 0.016) && r.y == y
+}
+
+test "Ctrl+A selects all pages, and Escape none" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.serve_text(mut h)
+    r.press_key(mut h, 'a', ovel.input.MOD_CTRL)
+    assert r.selection == stretch(0, 0, 2, PAGE_END) && r.count_marks(h, SELECTED) >= 2
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.selection is .None && r.count_marks(h, SELECTED) == 0
+}
+
+test "the text of a page is asked for once, and only kept while it shows" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let asked = [w.clone() for w in r.wishes if w is .Read(_)]
+    assert asked == [.Read([0])]
+    r.serve_text(mut h)
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.texts.len() == 1 && ![w is .Read(_) for w in r.wishes].contains(true)
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    r.serve_text(mut h)
+    assert r.words(8) is .Some(_) && r.words(0) is .None
+}
+
+/// Where page `page` says something, `n` times.
+fn hits(page: u64, n: u64) -> Vec<Hit> { [Hit { page, run: octavo.Run { from: i * 5, to: i * 5 + 4 }, x: 50.0, y: 20.0 } for i in 0..n] }
+
+test "a search marks what it finds and goes round" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.serve_text(mut h)
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("4"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    r.wishes.clear()
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    assert r.find.open && h.tree.shown(r.n.panel) && r.find.says().is_empty()
+    r.on_event(mut h, .Text("bread"))
+    assert r.wishes[r.wishes.len() - 1] == .Find { what: "bread", from: 3 } && r.find.says().eq("Searching…")
+    // An answer to an older question does not count.
+    r.hear(mut h, .Found { what: "bre", hits: hits(3, 2), left: 5 })
+    assert r.find.hits.is_empty()
+    r.hear(mut h, .Found { what: "bread", hits: hits(5, 2), left: 6 })
+    assert r.find.says().eq("1 of 2") && r.page(h) == 5
+    r.hear(mut h, .Found { what: "bread", hits: hits(1, 1), left: 1 })
+    r.hear(mut h, .Found { what: "bread", hits: [], left: 0 })
+    r.serve_text(mut h)
+    assert r.find.says().eq("2 of 3") && r.page(h) == 5
+    assert r.count_marks(h, FOUND) == 1 && r.count_marks(h, FOUND_NOW) == 1
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    r.press_key(mut h, KEY_F3, 0)
+    assert r.find.says().eq("1 of 3") && r.page(h) == 1
+    r.press_key(mut h, ovel.input.KEY_ENTER, ovel.input.MOD_SHIFT)
+    assert r.find.says().eq("3 of 3")
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert !r.find.open && !h.tree.shown(r.n.panel) && r.count_marks(h, FOUND) == 0
+    assert r.wishes[r.wishes.len() - 1] == .Find { what: "", from: 0 }
+}
+
+test "a search without a hit says so, and another theme keeps the question" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.click_on(mut h, r.n.search.node)
+    r.on_event(mut h, .Text("butter"))
+    r.hear(mut h, .Found { what: "butter", hits: [], left: 0 })
+    assert r.find.says().eq("Not found")
+    r.on_event(mut h, .Theme { dark: false })
+    assert r.find.open && r.n.query.content().eq("butter") && h.input.focused == r.n.query.box_id
+    // The clipboard works in the field.
+    r.wishes.clear()
+    r.press_key(mut h, 'a', ovel.input.MOD_CTRL)
+    r.press_key(mut h, 'c', ovel.input.MOD_CTRL)
+    r.press_key(mut h, 'v', ovel.input.MOD_CTRL)
+    assert r.wishes == [.Clip("butter"), .Paste]
+    r.click_on(mut h, r.n.close.node)
+    assert !r.find.open
+}
+
+test "what the worker read in the file before does not count" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.on_event(mut h, .File("milk.pdf"))
+    r.hear(mut h, .Read { page: 0, text: page_saying(["Warm bread"]) })
+    r.hear(mut h, .Copied("bread"))
+    assert r.texts.is_empty() && ![w is .Clip(_) for w in r.wishes].contains(true)
+}
+
+test "a new file closes the search and gives the keys back" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("bread"))
+    r.on_event(mut h, .File("milk.pdf"))
+    r.hear(mut h, .Opened { path: "milk.pdf", title: .None, sizes: [octavo.PageSize { width: 300.0, height: 4000.0 }] })
+    assert !r.find.open && !h.tree.shown(r.n.query.box_id) && h.input.focused == NONE
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert r.y > 0.0
+}
+
+test "the same search asked twice counts once" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("bread"))
+    r.on_event(mut h, .Text("s"))
+    r.press_key(mut h, ovel.input.KEY_BACKSPACE, 0)
+    for _ in 0..2 { r.hear(mut h, .Found { what: "bread", hits: hits(0, 2), left: 8 }) }
+    assert r.find.what.eq("bread") && r.find.hits.len() == 2
+}
+
+test "Shift goes on from where a backward drag began" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.serve_text(mut h)
+    let (a, b, c) = (r.spot(h, 0, 91.0, 25.0), r.spot(h, 0, 76.0, 25.0), r.spot(h, 0, 61.0, 25.0))
+    r.press_on(mut h, a, 0, 0)
+    r.on_event(mut h, .PointerMove { x: b.0, y: b.1 })
+    r.let_go(mut h, b)
+    assert r.selection == stretch(0, 5, 0, 8)
+    r.press_on(mut h, c, ovel.input.MOD_SHIFT, 9000)
+    assert r.selection == stretch(0, 2, 0, 8)
+}
+
+test "a space in the search field is a letter and scrolls nothing" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+    r.on_event(mut h, .Text(" "))
+    assert r.y == 0.0 && r.n.query.content().eq(" ")
+}
+
+test "the match one is at has its mark, however many there are" {
+    let h = small_window()
+    let r = reading(mut h, 1)
+    let line = "e ".repeat(60)
+    let text = page_saying([line.clone() for _ in 0..16u32])
+    let found = [Hit { page: 0, run, x: text.letters[run.from].area.x0, y: text.letters[run.from].area.y0 } for run in text.find(octavo.Needle.new("e"))]
+    r.hear(mut h, .Read { page: 0, text })
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("e"))
+    r.hear(mut h, .Found { what: "e", hits: found, left: 0 })
+    let lost: u64 = 0
+    for _ in 0..700 {
+        r.press_key(mut h, KEY_F3, 0)
+        if r.count_marks(h, FOUND_NOW) != 1 { lost += 1 }
+    }
+    assert lost == 0
+}

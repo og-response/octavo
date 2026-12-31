@@ -26,6 +26,8 @@ blood build octavo_cli.main -o octavo.exe
 | Up, Down, Page Up, Page Down, Space, Home, End | Scroll. |
 | Left, Right | The page before, the next page. They scroll while the page is wider than the window. |
 | Ctrl+G, a number, Enter | Go to that page. |
+| Ctrl+F, then Enter or F3 | Find text, and go to the next match. Shift goes back. |
+| Drag, double click, triple click, Ctrl+A, Ctrl+C | Select letters, words, lines or everything, and copy. |
 | Ctrl with the wheel, + or - | Zoom. Ctrl+0 fits the page, Ctrl+2 its width, and Ctrl+1 is 100 %. |
 
 ## The parts
@@ -55,7 +57,7 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## Not yet
 
-- Text can't be selected or searched, and there is no outline and no list of small pages. Nothing can be edited.
+- There is no outline and no list of small pages. Nothing can be edited.
 - Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
 - Scans packed as fax, JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.

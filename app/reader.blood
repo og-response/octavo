@@ -14,6 +14,14 @@ enum Wish {
     Open(str)
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
+    Read(Vec<u64>)
+    Find { what: str, from: u64 }
+    /// Copy this from the document.
+    Copy(Stretch)
+    /// Put this on the clipboard.
+    Clip(str)
+    /// Type in what the clipboard has.
+    Paste
     Title(str)
     /// Give the title bar the theme that the user chose.
     OwnTheme { dark: bool }
@@ -57,6 +65,19 @@ struct Reader {
     asked: Vec<Want>
     /// How many it has got.
     taken: u64
+    /// The text of the pages that show, and the ones the worker is at.
+    texts: Vec<PageWords>
+    reading: Vec<u64>
+    selection: Option<Stretch>
+    /// The end of the selection that stays when Shift moves the other one.
+    anchor: Place
+    /// The pointer is on a letter.
+    over_text: bool
+    /// While the pointer selects.
+    grasp: Option<Grasp>
+    find: Find
+    /// How many marks show.
+    marked: u64
     wishes: Vec<Wish>
     /// The button under the pointer, and how long until its name shows; 0 for never.
     hot: u32
@@ -83,6 +104,14 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         waits: 0
         asked: []
         taken: 0
+        texts: []
+        reading: []
+        selection: .None
+        anchor: Place { page: 0, letter: 0 }
+        over_text: false
+        grasp: .None
+        find: Find.new()
+        marked: 0
         wishes: []
         hot: NONE
         rest: 0.0
@@ -114,7 +143,9 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
         n.slots[i].image = s.image
         n.slots[i].shows = s.shows
     }
+    n.query.set_content(mut host.tree, r.n.query.content())
     r.n = n
+    r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
     host.draw_list.clear()
     host.full = true
@@ -146,6 +177,11 @@ fn name_of(path: str) -> str {
 fn Reader.drop_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.sheets = Sheets.new([])
     r.asked.clear()
+    r.texts.clear()
+    r.reading.clear()
+    r.selection = .None
+    r.grasp = .None
+    r.find = Find.new()
     for i in 0..SLOTS { r.free_slot(mut host, i) }
 }
 
@@ -162,7 +198,8 @@ fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
 
 /// Take what the worker tells.
 fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told) {
-    if told is .Drawn { .. } { r.taken += 1 } else { r.waits -= 1 }
+    if told is .Drawn { .. } { r.taken += 1 }
+    if told is .Opened { .. } || told is .Failed { .. } { r.waits -= 1 }
     // Before the last file is open, all that comes is from the ones that were left.
     if r.waits > 0 { return }
     match told {
@@ -178,6 +215,12 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
+        .Read { page, text } => {
+            r.reading = [p for p in r.reading if p != page]
+            if r.words(page) is .None { r.texts.push(PageWords { page, text }) }
+        }
+        .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
+        .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
     }
     r.settle(mut host)
 }

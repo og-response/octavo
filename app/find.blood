@@ -1,0 +1,141 @@
+/// Searching the document: the panel for it, and the places that were found.
+namespace octavo_app
+
+/// A place that says what is searched for.
+@derive(Copy, Show)
+struct Hit {
+    page: u64
+    run: octavo.Run
+    /// Where it starts on the page, in points.
+    x: f64
+    y: f64
+}
+
+/// More than this nobody goes through.
+const MAX_HITS: u64 = 9999
+
+struct Find {
+    open: bool
+    what: str
+    /// In the order of the document.
+    hits: Vec<Hit>
+    /// The one that the user is at.
+    at: Option<u64>
+    /// Pages that are still to be searched.
+    left: u64
+}
+
+fn Find.new() -> Find { Find { open: false, what: "", hits: [], at: .None, left: 0 } }
+
+/// The first hit on `page` or after it.
+fn Find.first_on(f: Find, page: u64) -> u64 {
+    let low: u64 = 0
+    let high = f.hits.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if f.hits[middle].page < page { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Put the hits of one page where they belong.
+fn Find.add(mut f: Find, move hits: Vec<Hit>) {
+    if hits.is_empty() { return }
+    let i = f.first_on(hits[0].page)
+    // The same search may have been asked for twice.
+    if i < f.hits.len() && f.hits[i].page == hits[0].page { return }
+    if f.at is .Some(at) && at >= i { f.at = .Some(at + hits.len()) }
+    if i < f.hits.len() {
+        for k in i..f.hits.len() { hits.push(f.hits[k]) }
+        f.hits.truncate(i)
+    }
+    for h in hits { f.hits.push(h) }
+}
+
+fn Find.says(f: Find) -> str {
+    if f.what.is_empty() { return "" }
+    if f.at is .Some(i) { return "${i + 1} of ${f.hits.len()}${if f.hits.len() >= MAX_HITS { "+" } else { "" }}" }
+    if f.left > 0 { "Searching…" } else { "Not found" }
+}
+
+fn Reader.open_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.has_pages() { return }
+    r.find.open = true
+    let query = r.n.query.box_id
+    host.input.focus(query)
+    r.n.query.show_focus(mut host.tree, query)
+    // What was searched for before is selected, so that typing replaces it.
+    let _ = r.n.query.on_key(mut host.tree, query, SELECT_ALL, ovel.input.MOD_CTRL)
+    r.look(host)
+}
+
+fn Reader.close_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.find.open { return }
+    r.find = Find.new()
+    r.wishes.push(.Find { what: "", from: 0 })
+    host.input.focus(NONE)
+}
+
+/// Search for what the field says, unless that is going on already.
+fn Reader.look(mut r: Reader, host: ovel.host.HeadlessHost) {
+    let what = r.n.query.content()
+    if !r.find.open || what == r.find.what { return }
+    let pages = r.sheets.sizes.len()
+    r.find = Find { open: true, what: what.clone(), hits: [], at: .None, left: if what.is_empty() { 0 } else { pages } }
+    r.wishes.push(.Find { what, from: r.page(host) })
+}
+
+fn Reader.hear_found(mut r: Reader, host: ovel.host.HeadlessHost, what: str, move hits: Vec<Hit>, left: u64) {
+    if !r.find.open || what != r.find.what { return }
+    r.find.left = left
+    let page = if hits.is_empty() { NO_PAGE } else { hits[0].page }
+    r.find.add(move hits)
+    if r.find.at is .None && page != NO_PAGE { r.show_hit(host, r.find.first_on(page)) }
+}
+
+/// Go to the next hit or the one before, round the end of the document.
+fn Reader.step_hit(mut r: Reader, host: ovel.host.HeadlessHost, forward: bool) {
+    let n = r.find.hits.len()
+    let .Some(at) = r.find.at else { return }
+    if n == 0 { return }
+    r.show_hit(host, if forward { (at + 1) % n } else { (at + n - 1) % n })
+}
+
+/// Scroll only when the hit does not show yet.
+fn Reader.show_hit(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
+    r.find.at = .Some(i)
+    let hit = r.find.hits[i]
+    let (w, h) = view_size(host)
+    let y = r.sheets.top(hit.page) + hit.y * r.sheets.scale()
+    let x = (r.sheets.width().max(w) - r.sheets.sizes[hit.page].width * r.sheets.scale()) / 2.0 + hit.x * r.sheets.scale()
+    // The panel covers the upper part of the view.
+    let across = if x < r.x + LINE || x > r.x + w - LINE * 2.0 { x - w / 3.0 } else { r.x }
+    let down = if y < r.y + LINE * 2.0 || y > r.y + h - LINE * 2.0 { y - h / 3.0 } else { r.y }
+    r.scroll_to(host, across, down)
+}
+
+const QUERY_W: f32 = 66.0
+const SAYS_W: f32 = 46.0
+const PANEL_W: f32 = QUERY_W + SAYS_W + 3.0 * BUTTON + 10.0
+
+fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = r.find.open
+    for id in [r.n.panel_edge, r.n.panel, r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node] { host.tree.set_visible(id, on) }
+    if !on { return }
+    let theme = theme_of(r.dark)
+    let (w, _) = host.size()
+    let (x, y) = (w - PANEL_W - 8.0, BAR + 4.0)
+    let _ = host.tree.set_rect(r.n.panel_edge, x - 0.5, y - 0.5, PANEL_W + 1.0, BAR + 1.0)
+    let _ = host.tree.set_rect(r.n.panel, x, y, PANEL_W, BAR)
+    move_field(r.n.query, mut host.tree, x + 3.0, y + (BAR - host.tree.h[r.n.query.box_id.to_u64()]) / 2.0)
+    let says = r.find.says()
+    let _ = write_note(mut host.tree, r.n.says, says, x + QUERY_W + 6.0, y + (BAR - ovel.widgets.text_height(host.tree, 1)) / 2.0, SAYS_W)
+    let key_y = y + (BAR - BUTTON) / 2.0
+    let key_x = x + QUERY_W + SAYS_W + 7.0
+    r.n.hit_before.move_to(mut host.tree, key_x, key_y)
+    r.n.hit_after.move_to(mut host.tree, key_x + BUTTON, key_y)
+    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON, key_y)
+    let some = r.find.hits.len() > 1
+    r.n.hit_before.set_enabled(mut host.tree, theme, some)
+    r.n.hit_after.set_enabled(mut host.tree, theme, some)
+}

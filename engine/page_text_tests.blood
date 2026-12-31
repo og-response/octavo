@@ -59,6 +59,45 @@ test "damaged maps give what they can" {
     }
 }
 
+fn two_lines() -> PageText fails { Unreadable } { said("", "BT /F 10 Tf 10 80 Td (The Bread is) Tj 0 -12 Td (warm, bread) Tj ET", "", [])? }
+
+fn PageText.run(t: PageText, r: Run) -> str { t.string(r.from, r.to) }
+
+test "a search leaves case and line ends out" {
+    let t = two_lines()?
+    let found = t.find(Needle.new("bread"))
+    assert found.len() == 2 && t.run(found[0]) == "Bread" && t.run(found[1]) == "bread"
+    let over = t.find(Needle.new(" IS   warm"))
+    assert over.len() == 1 && t.run(over[0]) == "is\nwarm" && t.boxes(over[0]).len() == 2
+    assert t.find(Needle.new("")).is_empty() && t.find(Needle.new("  ")).is_empty() && t.find(Needle.new("butter")).is_empty()
+}
+
+test "a search knows the small letters of every script" {
+    let map = "3 beginbfchar <41> <0416> <42> <0130> <43> <00C4> endbfchar"
+    let t = said("", "BT /F 10 Tf 10 50 Td (ABC AB) Tj ET", "/ToUnicode 6 0 R", [stream_of("", map)])?
+    let found = t.find(Needle.new("\u{E4}"))
+    assert found == [Run { from: 2, to: 3 }]
+    assert t.find(Needle.new("\u{436}")) == [Run { from: 0, to: 1 }, Run { from: 4, to: 5 }]
+}
+
+test "a point means the nearest letter of the nearest line" {
+    let t = two_lines()?
+    // Letters are 5 points wide, from 10 on, with lines at 20 and 32.
+    assert t.edge_at(11.0, 18.0) == 0 && t.edge_at(14.0, 18.0) == 1
+    assert t.edge_at(190.0, 18.0) == 12 && t.edge_at(0.0, 95.0) == 13
+    assert t.edge_at(190.0, 95.0) == t.letters.len()
+    assert t.run(t.word_at(5)) == "Bread" && t.run(t.word_at(3)) == " " && t.run(t.line_at(15)) == "warm, bread"
+    assert t.word_at(99) == Run { from: 99, to: 99 }
+    let nothing = said("", "", "", [])?
+    assert nothing.edge_at(5.0, 5.0) == 0 && nothing.letter_at(5.0, 5.0) is .None && nothing.line_at(3) == Run { from: 0, to: 0 }
+}
+
+test "a line that runs down is parted by its height" {
+    let t = said("/Rotate 90", "BT /F 10 Tf 20 50 Td (AB) Tj ET", "", [])?
+    // On the turned page A goes from 20 to 25 down, and B follows it.
+    assert t.edge_at(50.0, 21.0) == 0 && t.edge_at(50.0, 24.0) == 1 && t.edge_at(50.0, 31.0) == 2
+}
+
 test "without names in the PDF the names of the font count" {
     let symbols = said("", "BT /F 10 Tf 10 50 Td (abm\\245) Tj ET", "/BaseFont /Symbol", [])?
     assert symbols.all() == "\u{3B1}\u{3B2}\u{B5}\u{221E}"
@@ -72,4 +111,13 @@ test "a letter wider than its page has the box of the page" {
     let t = said("", "BT /F 1000000000 Tf 0 0 Td (A) Tj ET", "", [])?
     let a = t.letters[0].area
     assert a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= 200.0 && a.y1 <= 100.0
+}
+
+test "the nearer side of a letter is found on lines that run any way" {
+    // A takes 95 to 100 from the left, B 90 to 95.
+    let turned = said("", "BT /F 10 Tf -1 0 0 -1 100 50 Tm (AB) Tj ET", "", [])?
+    assert turned.edge_at(99.5, 48.0) == 0 && turned.edge_at(90.5, 48.0) == 2
+    let rising = said("", "BT /F 10 Tf 0 1 -1 0 100 20 Tm [(AB) -600 (CD)] TJ ET", "", [])?
+    let b = rising.letters[1].area
+    assert rising.edge_at((b.x0 + b.x1) / 2.0, b.y1 - 0.5) == 1 && rising.edge_at((b.x0 + b.x1) / 2.0, b.y0 + 0.5) == 2
 }
