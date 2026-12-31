@@ -49,7 +49,6 @@ struct Nodes {
     larger: Key
     search: Key
     light: Key
-    panel_shade: u32
     panel_edge: u32
     panel: u32
     query: ovel.controls.TextInput
@@ -59,6 +58,7 @@ struct Nodes {
     hit_after: Key
     close: Key
     /// What stands in the middle while there are no pages.
+    motif: Motif
     say: u32
     why: u32
     choose: u32
@@ -214,15 +214,14 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let max_key = key(mut t, theme, I_MAX, "Maximize")
     let close_key = key(mut t, theme, I_CLOSE, "Close")
     for id in [min_key.node, max_key.node, close_key.node] { t.set_radius(id, 0.0) }
+    let motif = motif(mut t, theme)
     let say = note(mut t, theme.text)
+    t.set_face(say, ovel.core.FONT_TITLE)
     let why = note(mut t, theme.text_muted)
     let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 76.0, 18.0).node_id
     t.set_fg(choose, theme.accent_ink())
-    let panel_shade = ovel.widgets.shadow(mut t, NONE, 0, theme, 0.0, 0.0, 1.0, 1.0)
-    let panel_edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(panel_edge, theme.radius + 2.5)
-    let panel = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(panel, theme.radius + 2.0)
+    let panel = plate(mut t, theme.surface, 0.0)
+    let panel_edge = plate(mut t, theme.border, 0.0)
     let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
     let says = note(mut t, theme.text_muted)
     let hit_before = key(mut t, theme, I_UP, "Match before (Shift+F3)")
@@ -280,5 +279,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
+    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
 }

@@ -211,6 +211,8 @@ struct Reader {
     card: Option<u8>
     /// The user closed the column beside the pages, so no file opens it.
     side_off: bool
+    /// How much of what is being written is done, in eighths.
+    done_eighths: u64
     /// The window has no title bar of the system, so the top row is one, and
     /// it may fill the screen.
     framed: bool
@@ -338,6 +340,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         tab_at: 0
         card: .None
         side_off: false
+        done_eighths: 0
         framed: false
         maximized: false
         hand: false
@@ -376,9 +379,17 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     let old = std.mem.replace(mut host.tree, ovel.core.Tree.with_capacity(256))
     host.tree.set_scale(old.scale)
     host.tree.set_zoom(ZOOM)
+    // The fonts of the headings come after the two of the text.
+    let heads: Option<(ovel.font.Font, ovel.font.Font)> = .None
+    if old.fonts.len() >= 4 {
+        let title = old.fonts.pop() ?? ovel.font.Font.bitmap()
+        let strong = old.fonts.pop() ?? ovel.font.Font.bitmap()
+        heads = .Some((strong, title))
+    }
     let mono = old.fonts.pop() ?? ovel.font.Font.bitmap()
     let ui = old.fonts.pop() ?? ovel.font.Font.bitmap()
     host.tree.set_fonts(move ui, move mono)
+    if heads is .Some((strong, title)) { host.tree.set_heading_fonts(move strong, move title) }
     // What is typed and not yet taken goes on to the new fields.
     let typed = r.n.writer.content().clone()
     let named = r.n.sign.name.content().clone()
@@ -557,7 +568,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
-        .Exporting { done, total } => r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
+        .Exporting { done, total } => {
+                r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
+                r.done_eighths = done * 8 / std.num.max(total, 1)
+            }
         .Exported(result) => {
             r.exporting = false
             r.hear_export(result)

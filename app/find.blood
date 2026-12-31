@@ -115,39 +115,35 @@ fn Reader.show_hit(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     r.scroll_to(host, across, down)
 }
 
-const QUERY_W: f32 = 66.0
-const SAYS_W: f32 = 46.0
-const PANEL_W: f32 = QUERY_W + SAYS_W + 3.0 * BUTTON + 14.0
-const PANEL_H: f32 = BUTTON + 9.0
+const QUERY_W: f32 = 90.0
+const PANEL_W: f32 = 196.0
+const PANEL_H: f32 = 24.0
 
 fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.find.open
     for id in [r.n.panel_edge, r.n.panel, r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node] { host.tree.set_visible(id, on) }
-    if r.n.panel_shade != NONE { host.tree.set_visible(r.n.panel_shade, on) }
     if !on { return }
     let theme = theme_of(r.dark)
     let (start, end) = (r.view_start(host), r.view_end(host))
     let w = end - start
-    // Where the view of the pages is too narrow for one row, the card has two,
-    // and stays off the panel beside the pages.
-    let room = w - 8.0
-    let two = room < PANEL_W
-    let (wide, tall) = if two { (room, PANEL_H + BUTTON) } else { (PANEL_W, PANEL_H) }
-    let (x, y) = ((end - wide - 10.0).max(start + 4.0), BAR + 6.0)
-    ovel.widgets.place_shadow(mut host.tree, r.n.panel_shade, x, y, wide, tall)
-    let _ = host.tree.set_rect(r.n.panel_edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
-    let _ = host.tree.set_rect(r.n.panel, x, y, wide, tall)
-    move_field(r.n.query, mut host.tree, x + 5.0, y + (PANEL_H - host.tree.h[r.n.query.box_id.to_u64()]) / 2.0)
+    // Where one row has no room for all of it, the search has two.
+    let two = w < PANEL_W
+    let tall: f32 = if two { PANEL_H + BUTTON } else { PANEL_H }
+    let _ = host.tree.set_rect(r.n.panel, start, BAR, w, tall)
+    let _ = host.tree.set_rect(r.n.panel_edge, start, BAR + tall, w, 0.5)
+    let field_x = if two { start + 4.0 } else { (end - 192.0).max(start + 4.0) }
+    let field = r.n.query.box_id.to_u64()
+    move_field(r.n.query, mut host.tree, field_x, BAR + (PANEL_H - host.tree.h[field]) / 2.0)
     // The row of the count and the buttons.
-    let row = if two { y + BUTTON } else { y }
+    let row = if two { BAR + BUTTON } else { BAR }
     let says = r.find.says()
-    let says_x = if two { x + 5.0 } else { x + QUERY_W + 9.0 }
-    let _ = write_note(mut host.tree, r.n.says, says, says_x, row + (PANEL_H - ovel.widgets.text_height(host.tree, 1)) / 2.0, SAYS_W.min(wide - 3.0 * BUTTON - 10.0))
+    let key_x = if two { end - 3.0 * BUTTON - 4.0 } else { field_x + 140.0 }
+    let says_x = if two { start + 5.0 } else { field_x + QUERY_W + 8.0 }
+    let _ = write_at(mut host.tree, r.n.says, says, says_x, row + PANEL_H / 2.0, (key_x - says_x - 2.0).max(1.0))
     let key_y = row + (PANEL_H - BUTTON) / 2.0
-    let key_x = x + wide - 3.0 * BUTTON - 4.0
     r.n.hit_before.move_to(mut host.tree, key_x, key_y)
     r.n.hit_after.move_to(mut host.tree, key_x + BUTTON, key_y)
-    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON, key_y)
+    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON + 4.0, key_y)
     let some = r.find.hits.len() > 1
     r.n.hit_before.set_enabled(mut host.tree, theme, some)
     r.n.hit_after.set_enabled(mut host.tree, theme, some)

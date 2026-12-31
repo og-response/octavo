@@ -2,12 +2,19 @@
 /// rotate and delete.
 namespace octavo_app
 
-const PAGE_W: f32 = 70.0
-const PAGE_H: f32 = 96.0
+/// The room of one page in the grid, with the name of its group over it.
+const PAGE_W: f32 = 58.0
+const PAGE_H: f32 = 93.0
+/// The paper in it, under the name.
+const PAPER_W: f32 = 46.0
+const PAPER_H: f32 = 65.0
+const PAPER_TOP: f32 = 11.0
+/// Groups that are named at once at most.
+const ORG_GROUPS: u64 = 16
 /// Cells that show at once at most.
 const PAGE_CELLS: u64 = 300
 /// The row with the title and the buttons.
-const ORG_HEAD: f32 = 26.0
+const ORG_HEAD: f32 = 43.0
 
 /// What a button of the two rows does.
 const ORG_DEEDS: [Deed; 7] = [.Undo, .Redo, .Turn(false), .Turn(true), .Blank, .Extract, .Remove]
@@ -18,12 +25,17 @@ struct PageCell {
     paper: u32
     sheet: u32
     label: u32
+    /// The sign of a picked page.
+    badge: u32
+    tick: u32
 }
 
 struct OrgNodes {
     back: u32
     head: u32
     title: u32
+    hint: u32
+    groups: Vec<(u32, u32)>
     keys: Vec<Key>
     done: u32
     view: u32
@@ -64,8 +76,10 @@ fn deed_key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, d: Deed) -> Key {
 
 fn org_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> OrgNodes {
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 1.0, 1.0, theme.bg, 0)
-    let head = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 1.0, ORG_HEAD, theme.surface, 0)
+    let head = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 1.0, ORG_HEAD, theme.bg, 0)
     let title = note(mut t, theme.text)
+    t.set_face(title, ovel.core.FONT_TITLE)
+    let hint = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
     let keys: Vec<Key> = []
     for d in ORG_DEEDS { keys.push(deed_key(mut t, theme, d)) }
     let done = ovel.widgets.button(mut t, NONE, 0, theme, "Done", 36.0, BUTTON).node_id
@@ -77,22 +91,34 @@ fn org_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> OrgNodes {
     let line_h = ovel.widgets.text_height(t, 1)
     for _ in 0..PAGE_CELLS {
         let cell = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, PAGE_W, PAGE_H, 0, 0)
-        t.set_radius(cell, theme.radius + 1.0)
+        t.set_radius(cell, 4.5)
         let paper = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, 0)
         let sheet = t.add_node(view, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, 1.0, 1.0, 0, 0xFFFFFFFF)
         let label = t.add_node(view, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, line_h, 0, theme.text)
-        for id in [cell, paper, sheet, label] { t.set_visible(id, false) }
-        cells.push(PageCell { back: cell, paper, sheet, label })
+        let badge = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 9.0, 9.0, theme.surface_alt, 0)
+        t.set_radius(badge, 4.5)
+        t.set_edge(badge, theme.border)
+        let tick = icon(mut t, view, layer, I_CHECK, 6.0, theme.text)
+        for id in [cell, paper, sheet, label, badge, tick] { t.set_visible(id, false) }
+        cells.push(PageCell { back: cell, paper, sheet, label, badge, tick })
     }
-    let line = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 2.0, PAGE_H - 4.0, theme.accent, 0)
+    let groups: Vec<(u32, u32)> = []
+    for _ in 0..ORG_GROUPS {
+        let name = t.add_node(view, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, line_h, 0, theme.text_muted)
+        t.set_text_size(name, TINY)
+        let rule = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 0.5, theme.border, 0)
+        for id in [name, rule] { t.set_visible(id, false) }
+        groups.push((name, rule))
+    }
+    let line = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 2.0, PAPER_H, theme.accent, 0)
     let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
     t.set_radius(thumb, 1.5)
-    for id in [back, head, title, done, view, line, thumb] { t.set_visible(id, false) }
+    for id in [back, head, title, hint, done, view, line, thumb] { t.set_visible(id, false) }
     for k in keys {
         t.set_visible(k.node, false)
         t.set_visible(k.icon, false)
     }
-    OrgNodes { back, head, title, keys, done, view, cells, line, thumb }
+    OrgNodes { back, head, title, hint, groups, keys, done, view, cells, line, thumb }
 }
 
 fn Reader.organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
@@ -130,8 +156,13 @@ fn Reader.leave_organize(mut r: Reader, mut host: ovel.host.HeadlessHost, page: 
 /// Columns, the left edge of the first one and the height of the view.
 fn Reader.org_shape(r: Reader, host: ovel.host.HeadlessHost) -> (u64, f32, f32) {
     let (w, h) = host.size()
-    let cols = std.num.max(((w - 10.0) / PAGE_W).floor().to_u64(), 1)
-    (cols, ((w - cols.to_f32() * PAGE_W) / 2.0).floor(), (h - BAR - ORG_HEAD).max(1.0))
+    let start = r.view_start(host)
+    let room = w - start
+    let fit = std.num.max(((room - 14.0) / PAGE_W).floor().to_u64(), 1)
+    // Eight in a row, or four, so that a group of eight starts its own row.
+    let cols = if fit >= 8 { 8u64 } else if fit >= 4 { 4u64 } else { fit }
+    let left = if fit >= 8 { start + 14.0 } else { start + ((room - cols.to_f32() * PAGE_W) / 2.0).floor().max(0.0) }
+    (cols, left, (h - BAR - ORG_HEAD).max(1.0))
 }
 
 /// How far the rows can be scrolled.
@@ -151,7 +182,7 @@ fn Reader.org_reveal(mut r: Reader, host: ovel.host.HeadlessHost, page: u64) {
 fn Reader.org_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<u64> {
     let (cols, left, _) = r.org_shape(host)
     if y < BAR + ORG_HEAD || x < left || x >= left + cols.to_f32() * PAGE_W { return .None }
-    let row = ((y - BAR - ORG_HEAD - 4.0 + r.org_scroll) / PAGE_H).floor()
+    let row = ((y - BAR - ORG_HEAD + r.org_scroll) / PAGE_H).floor()
     if row < 0.0 { return .None }
     let page = row.to_u64() * cols + ((x - left) / PAGE_W).floor().to_u64()
     if page < r.sheets.sizes.len() { .Some(page) } else { .None }
@@ -160,7 +191,7 @@ fn Reader.org_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> O
 /// The place before which a dragged page would go.
 fn Reader.org_before(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> u64 {
     let (cols, left, _) = r.org_shape(host)
-    let row = ((y - BAR - ORG_HEAD - 4.0 + r.org_scroll) / PAGE_H).floor().max(0.0).to_u64()
+    let row = ((y - BAR - ORG_HEAD + r.org_scroll) / PAGE_H).floor().max(0.0).to_u64()
     let col = ((x - left) / PAGE_W + 0.5).floor().max(0.0).min(cols.to_f32()).to_u64()
     std.num.min(row * cols + col, r.sheets.sizes.len())
 }
@@ -168,11 +199,18 @@ fn Reader.org_before(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) ->
 fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.organizing && r.has_pages()
     let n = r.n.org.done
-    for id in [r.n.org.back, r.n.org.head, r.n.org.title, n, r.n.org.view] { host.tree.set_visible(id, on) }
+    for id in [r.n.org.back, r.n.org.head, r.n.org.title, r.n.org.hint, n, r.n.org.view] { host.tree.set_visible(id, on) }
+    // The panel beside the grid has the buttons for the pages; without it they
+    // stand in the head.
+    let keyed = on && r.tools_w(host) == 0.0
     for i in 0..r.n.org.keys.len() {
         let (node, icon) = (r.n.org.keys[i].node, r.n.org.keys[i].icon)
-        host.tree.set_visible(node, on)
-        host.tree.set_visible(icon, on)
+        host.tree.set_visible(node, keyed)
+        host.tree.set_visible(icon, keyed)
+    }
+    for (name, rule) in r.n.org.groups {
+        host.tree.set_visible(name, false)
+        host.tree.set_visible(rule, false)
     }
     if !on {
         for id in [r.n.org.line, r.n.org.thumb] { host.tree.set_visible(id, false) }
@@ -182,21 +220,25 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let (cols, left, high) = r.org_shape(host)
     let count = r.sheets.sizes.len()
-    let _ = host.tree.set_rect(r.n.org.back, 0.0, BAR, w, (h - BAR).max(1.0))
-    let _ = host.tree.set_rect(r.n.org.head, 0.0, BAR, w, ORG_HEAD)
-    let y = BAR + (ORG_HEAD - BUTTON) / 2.0
-    let done_x = w - host.tree.w[n.to_u64()] - 5.0
-    host.tree.move_to(n, done_x, y)
+    let start = r.view_start(host)
+    let _ = host.tree.set_rect(r.n.org.back, start, BAR, (w - start).max(1.0), (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.org.head, start, BAR, (w - start).max(1.0), ORG_HEAD)
+    let done_w: f32 = 44.0
+    let done_x = w - done_w - 12.0
+    let _ = host.tree.set_rect(n, done_x, BAR + 11.0, done_w, 18.0)
     let keys_x = done_x - ORG_DEEDS.len().to_f32() * BUTTON - 5.0
-    for i in 0..ORG_DEEDS.len() {
-        r.n.org.keys[i].move_to(mut host.tree, keys_x + i.to_f32() * BUTTON, y)
-        let enabled = r.deed_can(ORG_DEEDS[i])
-        r.n.org.keys[i].set_enabled(mut host.tree, theme, enabled)
+    if keyed {
+        for i in 0..ORG_DEEDS.len() {
+            r.n.org.keys[i].move_to(mut host.tree, keys_x + i.to_f32() * BUTTON, BAR + 12.0)
+            let enabled = r.deed_can(ORG_DEEDS[i])
+            r.n.org.keys[i].set_enabled(mut host.tree, theme, enabled)
+        }
     }
     let says = if r.marks.len() > 1 { "${r.marks.len()} of $count picked" } else { "Organize pages" }
-    let line = ovel.widgets.text_height(host.tree, 1)
-    let _ = write_note(mut host.tree, r.n.org.title, says, 7.0, BAR + (ORG_HEAD - line) / 2.0, (keys_x - 10.0).max(1.0))
-    let _ = host.tree.set_rect(r.n.org.view, 0.0, BAR + ORG_HEAD, w, high)
+    let room = ((if keyed { keys_x } else { done_x }) - start - 18.0).max(1.0)
+    let _ = write_at(mut host.tree, r.n.org.title, says, start + 14.0, BAR + 16.0, room)
+    let _ = write_at(mut host.tree, r.n.org.hint, "Ctrl or Shift picks more. A double click opens a page.", start + 14.0, BAR + 30.0, room)
+    let _ = host.tree.set_rect(r.n.org.view, start, BAR + ORG_HEAD, (w - start).max(1.0), high)
 
     let most = r.org_most(host)
     r.org_scroll = r.org_scroll.max(0.0).min(most)
@@ -211,23 +253,41 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.thumbs = kept
     let px = host.tree.zoom.to_f64()
     let wants: Vec<Want> = []
-    let tint = ovel.display.with_alpha(theme.tinting(), 110)
+    let tint = ovel.display.with_alpha(theme.accent, 0x24)
+    let named: u64 = 0
     for k in 0..PAGE_CELLS {
         let c = r.n.org.cells[k]
         let on = k < shown
         for id in [c.back, c.paper, c.sheet, c.label] { host.tree.set_visible(id, on) }
+        let marked = on && r.marks.contains(first + k)
+        for id in [c.badge, c.tick] { host.tree.set_visible(id, marked) }
         if !on { continue }
         let page = first + k
         let x = left + (page % cols).to_f32() * PAGE_W
-        let top = BAR + ORG_HEAD + 4.0 + (page / cols).to_f32() * PAGE_H - r.org_scroll
-        let _ = host.tree.set_rect(c.back, x + 2.0, top + 1.0, PAGE_W - 4.0, PAGE_H - 2.0)
-        host.tree.set_bg(c.back, if r.marks.contains(page) { tint } else { 0 })
+        let row_top = BAR + ORG_HEAD + (page / cols).to_f32() * PAGE_H - r.org_scroll
+        if page % 8 == 0 && named < ORG_GROUPS {
+            let (name, rule) = r.n.org.groups[named]
+            named += 1
+            host.tree.set_visible(name, true)
+            host.tree.set_visible(rule, true)
+            let said = "${page + 1}–${std.num.min(page + 8, count)}"
+            let wide = write_at(mut host.tree, name, said, x, row_top + 4.0, PAGE_W * 2.0)
+            let _ = host.tree.set_rect(rule, x + wide + 5.0, row_top + 4.0, (cols.to_f32() * PAGE_W - 12.0 - wide - 5.0).max(1.0), 0.5)
+        }
+        let top = row_top + PAPER_TOP
+        let _ = host.tree.set_rect(c.back, x - 3.5, top - 3.5, PAPER_W + 7.0, PAPER_H + 17.0)
+        host.tree.set_bg(c.back, if marked { tint } else { 0 })
         let size = r.sheets.sizes[page]
-        let fit = ((PAGE_W - 12.0).to_f64() / size.width).min((PAGE_H - 22.0).to_f64() / size.height)
+        let fit = (PAPER_W.to_f64() / size.width).min(PAPER_H.to_f64() / size.height)
         let (pw, ph) = ((size.width * fit).to_f32().max(1.0), (size.height * fit).to_f32().max(1.0))
-        let (paper_x, paper_y) = (x + (PAGE_W - pw) / 2.0, top + 4.0 + (PAGE_H - 22.0 - ph) / 2.0)
+        let (paper_x, paper_y) = (x + (PAPER_W - pw) / 2.0, top + (PAPER_H - ph) / 2.0)
         let _ = host.tree.set_rect(c.paper, paper_x, paper_y, pw, ph)
         let _ = host.tree.set_rect(c.sheet, paper_x, paper_y, pw, ph)
+        host.tree.set_edge(c.paper, if marked { theme.text_muted } else { 0 })
+        if marked {
+            let _ = host.tree.set_rect(c.badge, paper_x + pw - 12.0, paper_y + 3.0, 9.0, 9.0)
+            host.tree.move_to(c.tick, paper_x + pw - 10.5, paper_y + 4.5)
+        }
         let scale = fit * px
         let want = Want { page, scale, part: size.whole(scale), stamp: r.stamp }
         let image = ovel.image.NO_IMAGE
@@ -242,8 +302,9 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.set_visible(c.sheet, image != ovel.image.NO_IMAGE)
         if !fresh { wants.push(want) }
         let number = "${page + 1}"
-        let wide = ovel.widgets.text_width(host.tree, number)
-        let _ = write_note(mut host.tree, c.label, number, x + (PAGE_W - wide) / 2.0, top + PAGE_H - 4.0 - line, PAGE_W)
+        host.tree.set_face(c.label, if marked { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
+        host.tree.set_fg(c.label, if marked { theme.text } else { theme.text_muted })
+        let _ = write_mid(mut host.tree, c.label, number, x + PAPER_W / 2.0, top + PAPER_H + 8.0, PAGE_W)
     }
     if wants != r.thumbs_asked {
         r.wishes.push(.Thumbs(wants.clone()))
@@ -260,9 +321,9 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         // At the end of a row the line stands after its last page.
         let after = at == count || (at % cols == 0 && at > 0)
         let cell = if after { at - 1 } else { at }
-        let x = left + (cell % cols).to_f32() * PAGE_W + if after { PAGE_W - 2.0 } else { 0.0 }
-        let top = BAR + ORG_HEAD + 4.0 + (cell / cols).to_f32() * PAGE_H - r.org_scroll
-        let _ = host.tree.set_rect(r.n.org.line, x, top + 2.0, 2.0, PAGE_H - 4.0)
+        let x = left + (cell % cols).to_f32() * PAGE_W + if after { PAPER_W + 5.0 } else { -7.0 }
+        let top = BAR + ORG_HEAD + PAPER_TOP + (cell / cols).to_f32() * PAGE_H - r.org_scroll
+        let _ = host.tree.set_rect(r.n.org.line, x, top, 2.0, PAPER_H)
     }
 }
 
@@ -311,7 +372,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
     if r.open_menu_at() is .Some(_) || r.n.menu.is_open() { return false }
     match e {
         .PointerMove { x, y } => {
-            if r.org_drag is .None && y < BAR { return false }
+            if r.org_drag is .None && (y < BAR || x < r.view_start(host)) { return false }
             let dragged = match host.input.pointer_move(host.tree, x, y) {
                 .DragStart(_) | .Drag(_) => true
                 _ => false
@@ -327,7 +388,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .PointerDown { x, y, button, mods, time } => {
-            if y < BAR { return false }
+            if y < BAR || x < r.view_start(host) { return false }
             let hit = host.input.pointer_down(host.tree, x, y, button, mods, time)
             if button is .Left && r.org_page(host, x, y) is .Some(page) {
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_SHIFT)) != 0 {
@@ -346,7 +407,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .PointerUp { x, y, button, .. } => {
-            if r.org_drag is .None && y < BAR { return false }
+            if r.org_drag is .None && (y < BAR || x < r.view_start(host)) { return false }
             let click = host.input.pointer_up(host.tree, x, y, button)
             if std.mem.replace(mut r.org_drag, .None) is .Some(d) {
                 if d.before is .Some(before) {
@@ -367,8 +428,8 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             }
             true
         }
-        .Wheel { y, dy, .. } => {
-            if y < BAR { return false }
+        .Wheel { x, y, dy, .. } => {
+            if y < BAR || x < r.view_start(host) { return false }
             r.org_scroll += dy
             true
         }

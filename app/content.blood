@@ -409,13 +409,13 @@ fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
                     rect = octavo.Rect { x0: rect.x0 + dx, y0: rect.y0 + dy, x1: rect.x1 + dx, y1: rect.y1 + dy }
                 }
                 let locked = r.mode == .Text && r.block(Part { page, n }) is .Some((_, why, _)) && !why.is_empty()
-                let color = if here { theme.accent } else if locked { 0xE0862FC8 } else { ovel.display.with_alpha(theme.accent, 140) }
+                let color = if here { BLOCK_INK } else if locked { LOCKED_INK } else { ovel.display.with_alpha(BLOCK_INK, 0x66) }
                 shapes.push((page, rect, color, if here { 1.5 } else { 0.5 }))
             }
         }
         // The link that is being drawn.
         if r.mode == .Links && r.sweep is .Some(s) {
-            shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, theme.accent, 1.0))
+            shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, BLOCK_INK, 1.0))
         }
     }
     let used: u64 = 0

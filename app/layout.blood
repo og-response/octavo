@@ -239,17 +239,24 @@ fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.say, !say.is_empty())
     host.tree.set_visible(r.n.why, !why.is_empty())
     host.tree.set_visible(r.n.choose, !button.is_empty())
+    r.n.motif.hide(mut host.tree)
     if why.is_empty() { return }
     let (w, h) = host.size()
     let middle = BAR + (h - BAR) / 2.0
-    let line = ovel.widgets.text_height(host.tree, 1)
     let room = (w - 16.0).max(1.0)
-    let say_w = write_note(mut host.tree, r.n.say, say, 0.0, 0.0, room)
-    host.tree.move_to(r.n.say, (w - say_w) / 2.0, middle - line - 10.0)
-    let why_w = write_note(mut host.tree, r.n.why, why, 0.0, 0.0, room)
-    host.tree.move_to(r.n.why, (w - why_w) / 2.0, middle - 10.0)
+    if r.state is .Opening {
+        r.n.motif.place_paper(mut host.tree, ((w - 320.0) / 2.0).floor(), BAR + 12.0)
+        let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle, room)
+        return
+    }
+    // The sheet needs room over the words.
+    let sheet = h - BAR >= 250.0 && w >= 160.0
+    if sheet { r.n.motif.place(mut host.tree, ((w - 4.0 * LEAF_W) / 2.0).floor(), middle - 118.0, r.state is .Failed(_)) }
+    let _ = write_mid(mut host.tree, r.n.say, say, w / 2.0, middle + 8.0, room)
+    let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle + 24.0, room)
     host.tree.set_text(r.n.choose, button)
-    host.tree.move_to(r.n.choose, (w - host.tree.w[r.n.choose.to_u64()]) / 2.0, middle + 6.0)
+    let wide = text_box(host.tree, r.n.choose, button).0 + 24.0
+    let _ = host.tree.set_rect(r.n.choose, ((w - wide) / 2.0).floor(), middle + 38.0, wide, 19.0)
 }
 
 fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
