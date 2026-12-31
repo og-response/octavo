@@ -1,0 +1,91 @@
+namespace octavo
+
+/// Six rows of 12 pixels, padded with white to two bytes each.
+const SCAN: [u8; 12] = [0x00, 0x0F, 0x7C, 0x0F, 0x64, 0x2F, 0x64, 0x2F, 0x03, 0xEF, 0xFF, 0xFF]
+
+const G4: [u8; 14] = [0x26, 0xA1, 0xE5, 0x67, 0x04, 0x71, 0xC2, 0x5F, 0xF8, 0xBC, 0x58, 0x00, 0x80, 0x08]
+
+fn scanned(data: [u8], p: FaxParams) -> Vec<u8> {
+    let columns = FaxParams { columns: 12, ..p }
+    unfax(data, columns, 12, 6)
+}
+
+test "rows that lean on the one above" {
+    assert scanned(G4, FaxParams { k: -1, ..FAX_DEFAULTS }) == SCAN
+}
+
+test "rows after ends of line, leaning or not, with fill or without" {
+    let cases: [([u8], FaxParams); 4] = [
+        (b"\x00\x13\x50\xe0\x02\x6a\xb0\x80\x04\xd5\x3e\x3b\x1d\x00\x09\xaa\x7c\x76\x3a\x00\x13\x52\xc4\x00\x24\x00", FaxParams { end_of_line: true, ..FAX_DEFAULTS }),
+        (b"\x00\x19\xa8\x70\x01\x4a\xc8\x00\xcd\x53\xe3\xb1\xd0\x00\xbf\xc0\x06\x6a\x58\x80\x04\x2c", FaxParams { k: 1, end_of_line: true, ..FAX_DEFAULTS }),
+        (b"\x00\x01\x35\x0e\x00\x01\x35\x58\x40\x01\x35\x4f\x8e\xc7\x40\x01\x35\x4f\x8e\xc7\x40\x01\x35\x2c\x40\x01\x20", FaxParams { end_of_line: true, byte_align: true, ..FAX_DEFAULTS }),
+        (b"\x00\x01\x9a\x87\x00\x01\x4a\xc8\x00\x01\x9a\xa7\xc7\x63\xa0\x01\x7f\x80\x01\x9a\x96\x20\x01\x0b", FaxParams { k: 1, end_of_line: true, byte_align: true, ..FAX_DEFAULTS }),
+    ]
+    for (data, p) in cases {
+        assert scanned(data, p) == SCAN
+        // The same from a file that does not say it has ends of line.
+        assert scanned(data, FaxParams { end_of_line: false, ..p }) == SCAN
+    }
+}
+
+test "rows that each start at a byte, with no end of line" {
+    let data = b"\x35\x0e\x35\x58\x40\x35\x4f\x8e\xc7\x40\x35\x4f\x8e\xc7\x40\x35\x2c\x40\x20"
+    assert scanned(data, FaxParams { byte_align: true, ..FAX_DEFAULTS }) == SCAN
+}
+
+test "a wide white run after its fill is no end of line" {
+    // Two rows of 1792 white pixels. The first one ends inside a byte, so
+    // zeros fill up to the code of the second one.
+    let data = b"\x01\x06\xa0\x01\x06\xa0"
+    let p = FaxParams { byte_align: true, columns: 1792, ..FAX_DEFAULTS }
+    let out = unfax(data, p, 1792, 2)
+    assert out.len() == 448
+    for byte in out { assert byte == 0xFF }
+}
+
+test "black bits can come as 1" {
+    let out = scanned(G4, FaxParams { k: -1, black_is_1: true, ..FAX_DEFAULTS })
+    for i in 0..SCAN.len() { assert out[i] == SCAN[i] ^ 0xFF }
+}
+
+test "data that breaks off gives its first rows" {
+    let p = FaxParams { k: -1, ..FAX_DEFAULTS }
+    for n in 0..G4.len() {
+        let out = scanned(G4[..n], p)
+        assert out.len() <= SCAN.len() && out.len() % 2 == 0
+    }
+    assert scanned(G4[..6], p).view_of()[..4] == SCAN[..4]
+    assert scanned([], p).is_empty()
+}
+
+test "a broken row between ends of line repeats the one above" {
+    // Two white rows of 8 pixels around one with no code.
+    let data = b"\x00\x19\x80\x01\x00\x00\x40\x01\x98"
+    let p = FaxParams { end_of_line: true, columns: 8, ..FAX_DEFAULTS }
+    assert unfax(data, p, 8, 3) == [0xFF, 0xFF, 0xFF]
+}
+
+test "the codes of a run start none of each other" {
+    let white = run_table(WHITE_CODES, WHITE_LONG_CODES)
+    let black = run_table(BLACK_CODES, BLACK_LONG_CODES)
+    let lists: [([str], [u32]); 3] = [(WHITE_CODES, white), (WHITE_LONG_CODES, white), (WIDE_CODES, white)]
+    let dark: [([str], [u32]); 3] = [(BLACK_CODES, black), (BLACK_LONG_CODES, black), (WIDE_CODES, black)]
+    for group in [lists, dark] {
+        for (codes, table) in group {
+            for code in codes {
+                let value: u64 = 0
+                for c in std.bytes.of_str(code) { value = value * 2 + (if c == '1' { 1 } else { 0 }) }
+                let spare = RUN_BITS - code.len()
+                for rest in 0..(1u64 << spare) { assert (table[(value << spare) + rest] >> 16).to_u64() == code.len() }
+            }
+        }
+    }
+}
+
+test "a fax picture stands on the page, inline too" {
+    // Two rows of 4 pixels: white, then black.
+    let b = shown([stream_of("/Subtype /Image /Width 4 /Height 2 /Filter [/ASCIIHexDecode /CCITTFaxDecode] /ColorSpace /DeviceGray /BitsPerComponent 1 /DecodeParms [null << /K -1 /Columns 4 >>]", "9356002002>")])?
+    assert b.at(0, 8) == WHITE && b.at(0, 9) == 0x0000_00FF && b.count(0x0000_00FF) == 4
+    let inline = drawn("", "q 4 0 0 2 0 0 cm BI /W 4 /H 2 /CS /G /BPC 1 /F [/AHx /CCF] /DP [null << /K -1 /Columns 4 >>] ID 9356002002> EI Q", [])?
+    assert inline.count(0x0000_00FF) == 4 && inline.at(3, 9) == 0x0000_00FF
+}

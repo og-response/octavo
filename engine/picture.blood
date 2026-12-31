@@ -87,8 +87,18 @@ fn load_pixels(mut file: File, id: pdf.ObjId, head: PictureHead, key: [f64], wid
     match data.coding {
         .Plain => .Some(read_samples(head, data.bytes, key, w, h))
         .Jpeg => read_jpeg(head, data.bytes, w, h)
+        .Fax => {
+            let params = FaxParams.load(mut file, data.params)
+            .Some(read_fax(head, data.bytes, params, key, w, h))
+        }
         _ => .None
     }
+}
+
+/// Read a fax scan. A stream with more than one bit a pixel is none.
+fn read_fax(h: PictureHead, data: [u8], params: FaxParams, key: [f64], width: u64, height: u64) -> Pixmap {
+    let rows: Vec<u8> = if h.bits == 1 && h.space.components() == 1 { unfax(data, params, h.width, h.height) } else { [] }
+    read_samples(h, rows, key, width, height)
 }
 
 /// The picture with the opacity of a mask: the lightness of `mask`, or what it
