@@ -201,6 +201,25 @@ fn Editor.push_alpha(mut e: Editor, mut out: std.bytes.Bytes, fill: u8, stroke: 
     resources.push(Named { kind: "ExtGState", name, value: .Dict(state) })
 }
 
+/// The operators of a path. False when it has no step.
+fn push_path(mut out: std.bytes.Bytes, path: [Segment]) -> bool {
+    // A path starts with a move, whatever the list starts with.
+    let started = false
+    for s in path {
+        match s {
+            .MoveTo { x, y } => push_op(mut out, [x, y], "m")
+            .LineTo { x, y } => push_op(mut out, [x, y], if started { "l" } else { "m" })
+            .CurveTo { x1, y1, x2, y2, x, y } => {
+                if !started { push_op(mut out, [x1, y1], "m") }
+                push_op(mut out, [x1, y1, x2, y2, x, y], "c")
+            }
+            .Close => { if started { out.push_str("h\n") } }
+        }
+        if !(s is .Close) { started = true }
+    }
+    started
+}
+
 /// Paint a path on page `i`.
 pub fn Editor.add_path(mut e: Editor, i: u64, path: [Segment], style: Style) fails { EditError } {
     e.check_page(i)?
@@ -217,21 +236,7 @@ pub fn Editor.add_path(mut e: Editor, i: u64, path: [Segment], style: Style) fai
         push_op(mut out, [style.width.max(0.0).min(10_000.0)], "w")
         out.push_str("1 J 1 j\n")
     }
-    // A path starts with a move, whatever the list starts with.
-    let started = false
-    for s in path {
-        match s {
-            .MoveTo { x, y } => push_op(mut out, [x, y], "m")
-            .LineTo { x, y } => push_op(mut out, [x, y], if started { "l" } else { "m" })
-            .CurveTo { x1, y1, x2, y2, x, y } => {
-                if !started { push_op(mut out, [x1, y1], "m") }
-                push_op(mut out, [x1, y1, x2, y2, x, y], "c")
-            }
-            .Close => { if started { out.push_str("h\n") } }
-        }
-        if !(s is .Close) { started = true }
-    }
-    if !started { fail refused("the path is empty") }
+    if !push_path(mut out, path) { fail refused("the path is empty") }
     out.push_str(if style.stroke is .None { "f\n" } else if style.fill is .None { "S\n" } else { "B\n" })
     e.append_content(i, out.view_of(), move resources, false)
 }

@@ -1,5 +1,952 @@
-/// Forms that can be filled in.
+/// Forms that can be filled in: their fields, their values, and the pictures
+/// that show the values.
 namespace octavo
 
+@derive(Copy, Eq, Show)
+pub enum FieldKind {
+    Text
+    Checkbox
+    Radio
+    /// A button that only does something.
+    Button
+    /// A list that drops down, which may take other text too.
+    Combo
+    List
+    Signature
+    Unknown
+}
+
+/// Something to choose: what the field holds for it, and what the user sees.
+@derive(Eq, Show)
+pub struct Choice {
+    pub value: str
+    pub label: str
+}
+
+/// A box of a field on a page.
+@derive(Eq, Show)
+pub struct Widget {
+    pub page: u64
+    /// As the user sees the page: points from its top left corner.
+    pub rect: Rect
+    /// What a check box or radio button holds when this box is on.
+    pub on: str
+}
+
+@derive(Eq, Show)
+pub struct Field {
+    /// With the names of the fields above it, joined by dots.
+    pub name: str
+    pub kind: FieldKind
+    /// The text, the chosen value, or what an on box holds. Empty for none.
+    pub value: str
+    /// All chosen values of a list.
+    pub values: Vec<str>
+    pub choices: Vec<Choice>
+    pub read_only: bool
+    /// A text of several lines, or a list of which several can be chosen.
+    pub multiple: bool
+    /// The most characters of a text, 0 for no limit.
+    pub max_length: u64
+    pub widgets: Vec<Widget>
+}
+
+/// A field and the objects it stands in.
+struct Node {
+    field: Field
+    num: u32
+    gen: u16
+    /// The boxes of the field, in the order of its choices, on a page or not.
+    boxes: Vec<u32>
+    /// The name of the state of each box of a button, when it is on.
+    states: Vec<Vec<u8>>
+    /// How its text is written.
+    look: Vec<u8>
+    align: i64
+    flags: i64
+}
+
+const MAX_FIELD_DEPTH: u64 = 32
+const MAX_FIELDS: u64 = 100_000
+const MAX_CHOICES: u64 = 10_000
+
+const READ_ONLY: i64 = 0x1
+const MULTILINE: i64 = 0x1000
+const PASSWORD: i64 = 0x2000
+const RADIO: i64 = 0x8000
+const PUSH_BUTTON: i64 = 0x10000
+const COMBO: i64 = 0x20000
+const EDITABLE: i64 = 0x40000
+const MULTI_SELECT: i64 = 0x200000
+const COMB: i64 = 0x1000000
+
+/// What the fields below take from the ones above.
+const INHERITED: [str; 7] = ["FT", "Ff", "V", "DA", "Q", "MaxLen", "Opt"]
+
+/// A text string of a PDF with its line breaks: UTF-16 or UTF-8 with their
+/// marks, or else read as Latin-1.
+fn text_of(b: [u8]) -> str {
+    let codes: Vec<u32> = []
+    if b.starts_with(b"\xFE\xFF") {
+        let i: u64 = 2
+        while i + 1 < b.len() {
+            let unit = std.bytes.load_u16_be(b, i).to_u32()
+            i += 2
+            let low = if unit >= 0xD800 && unit < 0xDC00 && i + 1 < b.len() { std.bytes.load_u16_be(b, i).to_u32() } else { 0 }
+            if low >= 0xDC00 && low < 0xE000 {
+                i += 2
+                codes.push(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            } else {
+                codes.push(unit)
+            }
+        }
+    } else if b.starts_with(b"\xEF\xBB\xBF") {
+        let text = std.text.from_utf8_lossy(b[3..])
+        for c in text.chars() {
+            let code: u32 = c
+            codes.push(code)
+        }
+    } else {
+        for c in b { codes.push(c.to_u32()) }
+    }
+    // A line may end in a return, a line feed or both.
+    let out = ""
+    let after_return = false
+    for code in codes {
+        if code == 13 {
+            out.push_char('\n')
+        } else if code == 10 {
+            if !after_return { out.push_char('\n') }
+        } else if code >= 32 || code == 9 {
+            out.push_char(std.text.Char.check(code) ?? '\u{FFFD}')
+        }
+        after_return = code == 13
+    }
+    out
+}
+
+/// A text string of a PDF that holds `text`.
+fn text_value(text: str) -> Value {
+    let plain = true
+    for c in text.chars() {
+        let code: u32 = c
+        if code >= 127 { plain = false }
+    }
+    let out: Vec<u8> = []
+    if !plain { out.push_u16_be(0xFEFF) }
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 10 { code = 13 }
+        if plain {
+            out.push((code & 0x7F).to_u8())
+        } else if code >= 0x10000 {
+            out.push_u16_be((0xD800 + ((code - 0x10000) >> 10)).to_u16())
+            out.push_u16_be((0xDC00 + ((code - 0x10000) & 0x3FF)).to_u16())
+        } else {
+            out.push_u16_be(code.to_u16())
+        }
+    }
+    .Str(out)
+}
+
+/// The text of a string, a name or a stream.
+fn Editor.string_of(mut e: Editor, move v: Value) -> str {
+    match v {
+        .Str(s) => text_of(s)
+        .Name(s) => std.text.from_utf8_lossy(s)
+        .Ref { num, .. } => {
+            let target = e.load(num)
+            if target is .Stream(_, _) {
+                let found = try pdf.get_obj(e.file.data, mut e.file.doc, num)
+                if found is .Ok(id) && e.file.stream(id) is .Some(bytes) { return text_of(bytes.view_of()[..std.num.min(bytes.len(), MAX_TEXT * 2)]) }
+                return ""
+            }
+            let direct = e.resolve(move target)
+            if direct is .Str(s) { text_of(s) } else if direct is .Name(s) { std.text.from_utf8_lossy(s) } else { "" }
+        }
+        _ => ""
+    }
+}
+
+/// The page of each annotation that the pages name.
+fn Editor.annotation_pages(mut e: Editor) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    for i in 0..e.pages.len() {
+        let dict = entries_of(e.load(e.pages[i].num))
+        let list = items_of(e.lookup(dict, "Annots"))
+        for k in 0..std.num.min(list.len(), MAX_ANNOTATIONS) {
+            if list[k] is .Ref { num, .. } { out.insert(num, i) }
+        }
+    }
+    out
+}
+
+/// The catalog's form, empty when the document has none.
+fn Editor.form(mut e: Editor) -> Vec<Entry> {
+    let (_, _, catalog) = e.catalog()
+    entries_of(e.lookup(catalog, "AcroForm"))
+}
+
+/// The names of the states other than off of a button box.
+fn Editor.on_state(mut e: Editor, box: [Entry]) -> Option<Vec<u8>> {
+    let all = entries_of(e.lookup(box, "AP"))
+    let normal = e.lookup(all, "N")
+    let .Dict(states) = normal else { return .None }
+    for s in states {
+        if !s.key.view_of().eq("Off") { return .Some(s.key.clone()) }
+    }
+    .None
+}
+
+/// All fields that hold a value, in the order of the form.
+fn Editor.read_fields(mut e: Editor) -> Vec<Node> {
+    let form = e.form()
+    let top = items_of(e.lookup(form, "Fields"))
+    let out: Vec<Node> = []
+    if top.is_empty() { return out }
+    let base: Vec<Entry> = []
+    for key in ["DA", "Q"] { if has_key(form, key) { base.push(entry_of(key, value_in(form, key))) } }
+    let seen: Set<u32> = Set.new()
+    let places = e.annotation_pages()
+    for item in top { e.read_field(item.clone(), base, "", places, mut seen, mut out, 0) }
+    out
+}
+
+fn Editor.read_field(mut e: Editor, move item: Value, above: [Entry], prefix: str, places: Map<u32, u64>, mut seen: Set<u32>, mut out: Vec<Node>, depth: u64) {
+    let .Ref { num, gen } = item else { return }
+    if depth > MAX_FIELD_DEPTH || out.len() >= MAX_FIELDS || !seen.insert(num) { return }
+    let dict = entries_of(e.load(num))
+    let taken: Vec<Entry> = []
+    for key in INHERITED {
+        let value = if has_key(dict, key) { value_in(dict, key) } else { value_in(above, key) }
+        if !(value is .Null) { taken.push(entry_of(key, move value)) }
+    }
+    let name = prefix.clone()
+    if has_key(dict, "T") {
+        let own = e.string_of(value_in(dict, "T"))
+        if !name.is_empty() { name.push(".") }
+        name.push(own)
+    }
+    let kids = items_of(e.lookup(dict, "Kids"))
+    let fields: Vec<Value> = []
+    let boxes: Vec<u32> = []
+    for k in 0..std.num.min(kids.len(), MAX_CHOICES) {
+        let .Ref { num: kid, .. } = kids[k] else { continue }
+        if has_key(entries_of(e.load(kid)), "T") { fields.push(kids[k].clone()) } else { boxes.push(kid) }
+    }
+    if !fields.is_empty() {
+        for f in fields { e.read_field(f.clone(), taken, name, places, mut seen, mut out, depth + 1) }
+        return
+    }
+    if kids.is_empty() && has_key(dict, "Rect") { boxes.push(num) }
+    out.push(e.node(num, gen, move name, taken, move boxes, places))
+}
+
+fn Editor.node(mut e: Editor, num: u32, gen: u16, move name: str, taken: [Entry], move boxes: Vec<u32>, places: Map<u32, u64>) -> Node {
+    let flags = (e.number_of(value_in(taken, "Ff")) ?? 0.0).max(0.0).min(4.0e9).to_i64()
+    let type_name = e.lookup(taken, "FT")
+    let kind = if is_name_value(type_name, "Tx") {
+        FieldKind.Text
+    } else if is_name_value(type_name, "Btn") {
+        if flags & PUSH_BUTTON != 0 { FieldKind.Button } else if flags & RADIO != 0 { FieldKind.Radio } else { FieldKind.Checkbox }
+    } else if is_name_value(type_name, "Ch") {
+        if flags & COMBO != 0 { FieldKind.Combo } else { FieldKind.List }
+    } else if is_name_value(type_name, "Sig") {
+        FieldKind.Signature
+    } else {
+        FieldKind.Unknown
+    }
+    let options = items_of(e.lookup(taken, "Opt"))
+    let choices: Vec<Choice> = []
+    for k in 0..std.num.min(options.len(), MAX_CHOICES) {
+        let option = e.resolve(options[k].clone())
+        if option is .Array(pair) && pair.len() >= 2 {
+            let value = e.string_of(pair[0].clone())
+            let label = e.string_of(pair[1].clone())
+            choices.push(Choice { value, label })
+        } else {
+            let value = e.string_of(option)
+            choices.push(Choice { value: value.clone(), label: value })
+        }
+    }
+    let button = kind is .Checkbox | .Radio
+    let widgets: Vec<Widget> = []
+    let states: Vec<Vec<u8>> = []
+    for k in 0..boxes.len() {
+        let box = entries_of(e.load(boxes[k]))
+        let state: Vec<u8> = []
+        if button { state = e.on_state(box) ?? std.bytes.of_str("Yes") }
+        // A list of values names the boxes of a button in their order.
+        let on = if !button { "" } else if k < choices.len() { choices[k].value.clone() } else { std.text.from_utf8_lossy(state) }
+        states.push(state)
+        let .Some(page) = places.lookup(boxes[k]) else { continue }
+        let .Some(r) = e.rect_of(value_in(box, "Rect")) else { continue }
+        let (shown, turn) = e.geometry(page)
+        widgets.push(Widget { page, rect: mapped(view_matrix(shown, turn, 1.0), r), on })
+    }
+    if button {
+        if choices.is_empty() {
+            for k in 0..states.len() {
+                let value = std.text.from_utf8_lossy(states[k])
+                choices.push(Choice { value: value.clone(), label: value })
+            }
+        }
+    }
+    let value = ""
+    let values: Vec<str> = []
+    let held = value_in(taken, "V")
+    if button {
+        let chosen = e.resolve(held)
+        if chosen is .Name(s) && !s.view_of().eq("Off") {
+            value = std.text.from_utf8_lossy(s)
+            for k in 0..states.len() {
+                if states[k].view_of().eq(s) && k < choices.len() {
+                    value = choices[k].value.clone()
+                    break
+                }
+            }
+        }
+        if !value.is_empty() { values.push(value.clone()) }
+    } else {
+        let direct = e.resolve(held.clone())
+        if direct is .Array(items) {
+            for k in 0..std.num.min(items.len(), MAX_CHOICES) { values.push(e.string_of(items[k].clone())) }
+        } else if !(direct is .Null) {
+            values.push(e.string_of(held))
+        }
+        if !values.is_empty() { value = values[0].clone() }
+    }
+    let multiple = if kind is .Text { flags & MULTILINE != 0 } else { flags & MULTI_SELECT != 0 }
+    let max_length = (e.number_of(value_in(taken, "MaxLen")) ?? 0.0).max(0.0).min(1.0e9).to_u64()
+    let look = if e.resolve(value_in(taken, "DA")) is .Str(s) { s.clone() } else { [] }
+    let align = (e.number_of(value_in(taken, "Q")) ?? 0.0).max(0.0).min(2.0).to_i64()
+    let field = Field { name, kind, value, values, choices, read_only: flags & READ_ONLY != 0, multiple, max_length, widgets }
+    Node { field, num, gen, boxes, states, look, align, flags }
+}
+
+/// The box around `r` after `m`.
+fn mapped(m: Matrix, r: Rect) -> Rect {
+    let (ax, ay) = (m.a * r.x0 + m.c * r.y0 + m.e, m.b * r.x0 + m.d * r.y0 + m.f)
+    let (bx, by) = (m.a * r.x1 + m.c * r.y1 + m.e, m.b * r.x1 + m.d * r.y1 + m.f)
+    Rect { x0: ax.min(bx), y0: ay.min(by), x1: ax.max(bx), y1: ay.max(by) }
+}
+
+/// The fields of the form of the document, none when it has no form.
+pub fn Editor.fields(mut e: Editor) -> Vec<Field> {
+    let nodes = e.read_fields()
+    let out: Vec<Field> = []
+    for n in move nodes {
+        let Node { field, .. } = move n
+        out.push(field)
+    }
+    out
+}
+
+fn has_kind(kinds: [FieldKind], kind: FieldKind) -> bool {
+    for k in kinds { if k == kind { return true } }
+    false
+}
+
+/// The fields named `name` of one of `kinds` that may change.
+fn Editor.named_fields(mut e: Editor, name: str, kinds: [FieldKind], what: str) -> Vec<Node> fails { EditError } {
+    let out: Vec<Node> = []
+    for n in move e.read_fields() {
+        if n.field.name != name || !has_kind(kinds, n.field.kind) { continue }
+        if n.field.read_only { fail refused("the field '$name' cannot be changed") }
+        out.push(move n)
+    }
+    if out.is_empty() { fail refused("there is no $what named '$name'") }
+    out
+}
+
+/// Change the value that a field holds.
+fn Editor.hold(mut e: Editor, n: Node, move value: Value) {
+    let dict = entries_of(e.load(n.num))
+    if value is .Null { drop_key(mut dict, "V") } else { set_key(mut dict, "V", value) }
+    drop_key(mut dict, "RV")
+    drop_key(mut dict, "I")
+    e.put(n.num, n.gen, .Dict(dict))
+}
+
+/// Write `value` into the text field `name`.
+pub fn Editor.set_text(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
+    let kinds = [FieldKind.Text]
+    let nodes = e.named_fields(name, kinds, "text field")?
+    for n in nodes {
+        let count: u64 = 0
+        for _ in value.chars() { count += 1 }
+        if value.len() > MAX_TEXT { fail refused("the text is too long") }
+        if n.field.max_length > 0 && count > n.field.max_length { fail refused("the field takes at most ${n.field.max_length} characters") }
+        let secret = n.flags & PASSWORD != 0
+        e.hold(n, if secret { Value.Null } else { text_value(value) })
+        let shown = value.clone()
+        if secret {
+            shown = ""
+            for _ in 0..count { shown.push("*") }
+        }
+        e.draw_text_boxes(n, [shown])?
+    }
+    e.settle_form(name)?
+}
+
+/// Choose values of the list or drop-down field `name`, by what they hold or
+/// by their labels. A drop-down that takes text takes any one value.
+pub fn Editor.set_choice(mut e: Editor, name: str, values: [str]) needs { SystemFonts } fails { EditError } {
+    let kinds = [FieldKind.Combo, .List]
+    let nodes = e.named_fields(name, kinds, "list")?
+    for n in nodes {
+        if values.len() > 1 && !n.field.multiple { fail refused("the list takes one value") }
+        if values.len() > MAX_CHOICES { fail refused("too many values were chosen") }
+        let held: Vec<str> = []
+        let labels: Vec<str> = []
+        let places: Vec<u64> = []
+        let known = true
+        for v in values {
+            let found: u64 = n.field.choices.len()
+            for k in 0..n.field.choices.len() {
+                if n.field.choices[k].value == v || n.field.choices[k].label == v {
+                    found = k
+                    break
+                }
+            }
+            if found < n.field.choices.len() {
+                held.push(n.field.choices[found].value.clone())
+                labels.push(n.field.choices[found].label.clone())
+                places.push(found)
+            } else {
+                if n.flags & EDITABLE == 0 { fail refused("'$v' is not in the list") }
+                known = false
+                held.push(v.clone())
+                labels.push(v.clone())
+            }
+        }
+        let value = if held.is_empty() {
+            Value.Null
+        } else if held.len() == 1 {
+            text_value(held[0])
+        } else {
+            Value.Array([text_value(h) for h in held])
+        }
+        e.hold(n, move value)
+        if known && !places.is_empty() {
+            places.sort()
+            let dict = entries_of(e.load(n.num))
+            set_key(mut dict, "I", .Array([Value.Int(p.to_i64()) for p in places]))
+            e.put(n.num, n.gen, .Dict(dict))
+        }
+        if n.field.kind is .Combo {
+            e.draw_text_boxes(n, labels)?
+        } else {
+            e.draw_list_boxes(n, places)?
+        }
+    }
+    e.settle_form(name)?
+}
+
+/// Turn the check box `name` on or off.
+pub fn Editor.set_checked(mut e: Editor, name: str, on: bool) needs { SystemFonts } fails { EditError } {
+    let kinds = [FieldKind.Checkbox]
+    let nodes = e.named_fields(name, kinds, "check box")?
+    for n in nodes {
+        let state: Vec<u8> = []
+        if on && !n.states.is_empty() { state = n.states[0].clone() }
+        e.switch_boxes(n, state)
+    }
+    e.settle_form(name)?
+}
+
+/// Choose a button of the radio group `name`, by what it holds. An empty
+/// value chooses none.
+pub fn Editor.set_radio(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
+    let kinds = [FieldKind.Radio]
+    let nodes = e.named_fields(name, kinds, "radio group")?
+    for n in nodes {
+        let state: Vec<u8> = []
+        if !value.is_empty() {
+            for k in 0..n.states.len() {
+                let by_choice = k < n.field.choices.len() && n.field.choices[k].value == value
+                if by_choice || n.states[k].view_of().eq(value) {
+                    state = n.states[k].clone()
+                    break
+                }
+            }
+            if state.is_empty() { fail refused("the group has no button '$value'") }
+        }
+        e.switch_boxes(n, state)
+    }
+    e.settle_form(name)?
+}
+
+/// Turn on the boxes of a button whose state is `state`, and off the others.
+fn Editor.switch_boxes(mut e: Editor, n: Node, state: [u8]) {
+    let off = std.bytes.of_str("Off")
+    e.hold(n, .Name(if state.is_empty() { off.clone() } else { state.to_vec() }))
+    for k in 0..n.boxes.len() {
+        e.draw_button_box(n, k)
+        let dict = entries_of(e.load(n.boxes[k]))
+        let on = !state.is_empty() && n.states[k].view_of().eq(state)
+        set_key(mut dict, "AS", .Name(if on { state.to_vec() } else { off.clone() }))
+        // The box of a field with one box is the field itself.
+        e.put(n.boxes[k], e.gen_of(n, k), .Dict(dict))
+    }
+}
+
+/// The generation of box `k`. Only a box that is its field can have one.
+fn Editor.gen_of(e: Editor, n: Node, k: u64) -> u16 {
+    if n.boxes[k] == n.num { return n.gen }
+    if e.objects.get_view(n.boxes[k]) is .Some(c) { return c.gen }
+    0
+}
+
+/// Take away what would make a reader draw the form in another way, and draw
+/// the fields that only such a reader would have shown.
+fn Editor.settle_form(mut e: Editor, changed: str) needs { SystemFonts } fails { EditError } {
+    let (num, gen, catalog) = e.catalog()
+    let held = value_in(catalog, "AcroForm")
+    let form = entries_of(e.resolve(held.clone()))
+    if !has_key(form, "NeedAppearances") && !has_key(form, "XFA") { return }
+    let asked = e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)
+    drop_key(mut form, "NeedAppearances")
+    drop_key(mut form, "XFA")
+    if held is .Ref { num: own, gen: own_gen } {
+        e.put(own, own_gen, .Dict(form))
+    } else {
+        set_key(mut catalog, "AcroForm", .Dict(form))
+        e.put(num, gen, .Dict(catalog))
+    }
+    if asked { e.draw_missing(changed, true)? }
+}
+
+/// Draw the text fields and lists that have a value and no picture of it, or
+/// all with a value when `all`. `skip` names a field that was drawn already.
+fn Editor.draw_missing(mut e: Editor, skip: str, all: bool) needs { SystemFonts } fails { EditError } {
+    for n in move e.read_fields() {
+        if !(n.field.kind is .Text | .Combo | .List) {
+            if n.field.kind is .Checkbox | .Radio {
+                for k in 0..n.boxes.len() { e.draw_button_box(n, k) }
+            }
+            continue
+        }
+        if n.field.name == skip || n.field.values.is_empty() { continue }
+        let missing = all
+        for box in n.boxes {
+            if !has_key(entries_of(e.load(box)), "AP") { missing = true }
+        }
+        if !missing { continue }
+        if n.field.kind is .List {
+            let places: Vec<u64> = []
+            for k in 0..n.field.choices.len() {
+                if n.field.values.contains(n.field.choices[k].value) { places.push(k) }
+            }
+            e.draw_list_boxes(n, places)?
+        } else {
+            let shown: Vec<str> = []
+            for v in n.field.values {
+                let label = v.clone()
+                for c in n.field.choices { if c.value == v { label = c.label.clone() } }
+                shown.push(label)
+            }
+            e.draw_text_boxes(n, shown)?
+        }
+    }
+}
+
+/// What a box of a field looks like.
+struct BoxFrame {
+    /// Its size before it is turned.
+    width: f64
+    height: f64
+    /// Degrees it is turned counterclockwise.
+    turn: i64
+    /// The background and the border, as content.
+    around: Vec<u8>
+    border: f64
+}
+
+/// The operator that sets the color of an array of 1, 3 or 4 numbers.
+fn Editor.push_box_color(mut e: Editor, mut out: std.bytes.Bytes, move v: Value, stroke: bool) -> bool {
+    let items = items_of(e.resolve(move v))
+    let name = match items.len() {
+        1 => if stroke { "G" } else { "g" }
+        3 => if stroke { "RG" } else { "rg" }
+        4 => if stroke { "K" } else { "k" }
+        _ => return false
+    }
+    let numbers: Vec<f64> = []
+    for item in items { numbers.push((e.number_of(item.clone()) ?? 0.0).max(0.0).min(1.0)) }
+    push_op(mut out, numbers, name)
+    true
+}
+
+/// The shape of a box, `inset` from its edges.
+fn push_outline(mut out: std.bytes.Bytes, width: f64, height: f64, round: bool, inset: f64) {
+    if round {
+        let path = circle(width / 2.0, height / 2.0, (width.min(height) / 2.0 - inset).max(0.0))
+        let _ = push_path(mut out, path)
+    } else {
+        push_op(mut out, [inset, inset, (width - 2.0 * inset).max(0.0), (height - 2.0 * inset).max(0.0)], "re")
+    }
+}
+
+fn Editor.frame_of(mut e: Editor, box: [Entry], round: bool) -> Option<BoxFrame> {
+    let .Some(r) = e.rect_of(value_in(box, "Rect")) else { return .None }
+    if !(page_side(r.width()) && page_side(r.height())) { return .None }
+    let style = entries_of(e.lookup(box, "MK"))
+    let turn = turn_of((e.number_of(value_in(style, "R")) ?? 0.0).max(-3600.0).min(3600.0).to_i64())
+    let (width, height) = if turn % 180 == 0 { (r.width(), r.height()) } else { (r.height(), r.width()) }
+    let out = std.bytes.Bytes.new()
+    if e.push_box_color(mut out, value_in(style, "BG"), false) {
+        push_outline(mut out, width, height, round, 0.0)
+        out.push_str("f\n")
+    }
+    let border = 0.0f64
+    if e.push_box_color(mut out, value_in(style, "BC"), true) {
+        let lines = entries_of(e.lookup(box, "BS"))
+        border = (e.number_of(value_in(lines, "W")) ?? 1.0).max(0.0).min(width.min(height) / 2.0)
+        if border > 0.0 {
+            push_op(mut out, [border], "w")
+            push_outline(mut out, width, height, round, border / 2.0)
+            out.push_str("S\n")
+        }
+    }
+    .Some(BoxFrame { width, height, turn, around: out.into_vec(), border })
+}
+
+/// A stream that draws an appearance of `frame`.
+fn appearance_stream(frame: BoxFrame, content: [u8], move fonts: Vec<Entry>) -> Value {
+    let turned = match frame.turn {
+        90 => [0.0f64, 1.0, -1.0, 0.0, 0.0, 0.0]
+        180 => [-1.0f64, 0.0, 0.0, -1.0, 0.0, 0.0]
+        270 => [0.0f64, -1.0, 1.0, 0.0, 0.0, 0.0]
+        _ => [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0]
+    }
+    let resources: Vec<Entry> = []
+    if !fonts.is_empty() { resources.push(entry_of("Font", .Dict(fonts))) }
+    packed_stream([
+        entry_of("Type", name_value("XObject")),
+        entry_of("Subtype", name_value("Form")),
+        entry_of("BBox", numbers_value([0.0, 0.0, frame.width, frame.height])),
+        entry_of("Matrix", numbers_value(turned)),
+        entry_of("Resources", .Dict(resources)),
+    ], content)
+}
+
+/// Give box `k` of a button the pictures of its two states, when it has none.
+fn Editor.draw_button_box(mut e: Editor, n: Node, k: u64) {
+    let dict = entries_of(e.load(n.boxes[k]))
+    if e.on_state(dict) is .Some(_) { return }
+    let radio = n.field.kind is .Radio
+    let .Some(frame) = e.frame_of(dict, radio) else { return }
+    let on = std.bytes.Bytes.new()
+    on.push_bytes(frame.around)
+    // Marks are drawn with y downwards.
+    push_op(mut on, [1.0, 0.0, 0.0, -1.0, 0.0, frame.height], "cm")
+    let inside = Rect { x0: frame.border, y0: frame.border, x1: frame.width - frame.border, y1: frame.height - frame.border }
+    let (path, filled) = mark_path(if radio { Mark.Dot } else { Mark.Check }, inside)
+    if !filled {
+        push_op(mut on, [inside.width().min(inside.height()) * 0.12], "w")
+        on.push_str("0 G 1 J 1 j\n")
+    } else {
+        on.push_str("0 g\n")
+    }
+    let _ = push_path(mut on, path)
+    on.push_str(if filled { "f\n" } else { "S\n" })
+    let state = if k < n.states.len() { n.states[k].clone() } else { std.bytes.of_str("Yes") }
+    let lit = e.add(appearance_stream(frame, on.view_of(), []))
+    let dark = e.add(appearance_stream(frame, frame.around, []))
+    let states: Vec<Entry> = [Entry { key: state, value: ref_value(lit) }, entry_of("Off", ref_value(dark))]
+    set_key(mut dict, "AP", .Dict([entry_of("N", .Dict(states))]))
+    e.put(n.boxes[k], e.gen_of(n, k), .Dict(dict))
+}
+
+/// How a field writes its text.
+struct FieldStyle {
+    face: Face
+    /// 0 to fit the box.
+    size: f64
+    /// The operator of the color.
+    color: Vec<u8>
+}
+
+fn Editor.field_style(mut e: Editor, look: [u8]) -> FieldStyle {
+    let size = 0.0f64
+    let font: Vec<u8> = []
+    let color = std.bytes.of_str("0 g\n")
+    let numbers: Vec<f64> = []
+    let scan = Scanner { at: 0 }
+    while true {
+        match scan.next(look) {
+            .End => break
+            .Number(v) => { if numbers.len() < 8 { numbers.push(v) } }
+            .Name { start, end } => font = look[start..end].to_vec()
+            .Op(code) => {
+                let n = numbers.len()
+                if code == op("Tf") && n > 0 {
+                    size = numbers[n - 1].max(0.0).min(1000.0)
+                } else if (code == op("g") && n >= 1) || (code == op("rg") && n >= 3) || (code == op("k") && n >= 4) {
+                    let out = std.bytes.Bytes.new()
+                    let name = if code == op("g") { "g" } else if code == op("rg") { "rg" } else { "k" }
+                    push_op(mut out, numbers, name)
+                    color = out.into_vec()
+                }
+                numbers.clear()
+            }
+            _ => {}
+        }
+    }
+    // The resources of the form tell which font the name stands for.
+    let form = e.form()
+    let resources = entries_of(e.lookup(form, "DR"))
+    let fonts = entries_of(e.lookup(resources, "Font"))
+    let entry = entries_of(e.lookup(fonts, font))
+    let base = e.lookup(entry, "BaseFont")
+    let known = if base is .Name(b) { b.clone() } else { font }
+    let face = face_of(known, 0)
+    let family = if face.family is .Symbol || face.family is .Dingbats { Family.Sans } else { face.family }
+    FieldStyle { face: Face { family, ..face }, size, color }
+}
+
+/// The lines of `text` that are no wider than `room` for a size of 1, broken
+/// at spaces and, where a word is too wide, inside it.
+fn Editor.wrapped(e: Editor, font: u64, text: str, room: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    let whole_lines = lines_of(text)
+    for line in whole_lines {
+        let current = ""
+        let width = 0.0f64
+        let words = line.split(" ")
+        for k in 0..words.len() {
+            let word = words[k].clone()
+            let w = e.width_of(font, word)
+            let space = if current.is_empty() { 0.0 } else { e.width_of(font, " ") }
+            if k > 0 && width + space + w <= room {
+                current.push(" ")
+                current.push(word)
+                width += space + w
+                continue
+            }
+            if k > 0 {
+                out.push(current)
+                current = ""
+                width = 0.0
+            }
+            if w <= room {
+                current = word
+                width = w
+                continue
+            }
+            for c in word.chars() {
+                let one = ""
+                one.push_char(c)
+                let part = e.width_of(font, one)
+                if width + part > room && !current.is_empty() {
+                    out.push(current)
+                    current = ""
+                    width = 0.0
+                }
+                current.push_char(c)
+                width += part
+            }
+        }
+        out.push(current)
+    }
+    out
+}
+
+/// Where a line `width` wide starts in a box, as the field aligns it.
+fn aligned(align: i64, box_width: f64, width: f64, pad: f64) -> f64 {
+    if align == 1 {
+        (box_width - width) / 2.0
+    } else if align == 2 {
+        box_width - pad - width
+    } else {
+        pad
+    }
+}
+
+fn push_line_at(mut out: std.bytes.Bytes, x: f64, y: f64) { push_op(mut out, [1.0, 0.0, 0.0, 1.0, x, y], "Tm") }
+
+/// Draw `lines` into the boxes of a text field.
+fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str]) needs { SystemFonts } fails { EditError } {
+    let style = e.field_style(n.look)
+    let text = ""
+    for k in 0..lines.len() {
+        if k > 0 { text.push("\n") }
+        text.push(lines[k])
+    }
+    let multiline = n.field.kind is .Text && n.flags & MULTILINE != 0
+    let parts = lines_of(text)
+    if !multiline {
+        let joined = ""
+        for k in 0..parts.len() {
+            if k > 0 { joined.push(" ") }
+            joined.push(parts[k])
+        }
+        parts = [joined]
+    }
+    let font = e.font_for(parts, style.face)?
+    let comb = !multiline && n.flags & COMB != 0 && n.flags & PASSWORD == 0 && n.field.max_length > 0
+    for k in 0..n.boxes.len() {
+        let dict = entries_of(e.load(n.boxes[k]))
+        let .Some(frame) = e.frame_of(dict, false) else { continue }
+        let pad = frame.border + 2.0
+        let room = (frame.width - 2.0 * pad).max(1.0)
+        let size = style.size
+        let shown = parts.clone()
+        if size <= 0.0 {
+            if multiline {
+                size = 12.0
+                while size > 4.0 {
+                    let count = e.wrapped(font, text, room / size).len().to_f64()
+                    if count * size * LINE_HEIGHT <= frame.height - 2.0 * pad { break }
+                    size -= 1.0
+                }
+            } else {
+                size = ((frame.height - 2.0 * frame.border) / LINE_HEIGHT).max(4.0).min(12.0)
+                let widest = if comb { 0.0 } else { e.width_of(font, parts[0]) }
+                if widest * size > room { size = (room / widest).max(4.0) }
+            }
+        }
+        if multiline { shown = e.wrapped(font, text, room / size) }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(frame.around)
+        out.push_str("/Tx BMC\nq\n")
+        push_op(mut out, [frame.border, frame.border, (frame.width - 2.0 * frame.border).max(0.0), (frame.height - 2.0 * frame.border).max(0.0)], "re")
+        out.push_str("W n\nBT\n")
+        let resource = e.font_resource(font)
+        out.push_str("/${resource.name} ")
+        push_op(mut out, [size], "Tf")
+        out.push_bytes(style.color)
+        if comb {
+            let cell = frame.width / n.field.max_length.to_f64()
+            let at: u64 = 0
+            for c in shown[0].chars() {
+                if at >= n.field.max_length { break }
+                let one = ""
+                one.push_char(c)
+                push_line_at(mut out, cell * at.to_f64() + (cell - e.width_of(font, one) * size) / 2.0, (frame.height - size) / 2.0 + size * 0.22)
+                e.push_shown(mut out, font, one)?
+                at += 1
+            }
+        } else {
+            let most = if multiline { std.num.min(shown.len(), MAX_CHOICES) } else { 1 }
+            for l in 0..most {
+                let y = if multiline {
+                    frame.height - pad - size * (BASELINE + LINE_HEIGHT * l.to_f64())
+                } else {
+                    (frame.height - size) / 2.0 + size * 0.22
+                }
+                if y < -size { break }
+                push_line_at(mut out, aligned(n.align, frame.width, e.width_of(font, shown[l]) * size, pad), y)
+                e.push_shown(mut out, font, shown[l])?
+            }
+        }
+        out.push_str("ET\nQ\nEMC\n")
+        let fonts: Vec<Entry> = [entry_of(resource.name, resource.value.clone())]
+        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts))
+    }
+}
+
+fn has_place(places: [u64], at: u64) -> bool {
+    for p in places { if p == at { return true } }
+    false
+}
+
+/// Draw the lines of a list into its boxes, with the chosen ones marked.
+fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64]) needs { SystemFonts } fails { EditError } {
+    let style = e.field_style(n.look)
+    let labels: Vec<str> = []
+    for c in n.field.choices { labels.push(c.label.clone()) }
+    let font = e.font_for(labels, style.face)?
+    for k in 0..n.boxes.len() {
+        let dict = entries_of(e.load(n.boxes[k]))
+        let .Some(frame) = e.frame_of(dict, false) else { continue }
+        let size = if style.size > 0.0 { style.size } else { 12.0 }
+        let step = size * LINE_HEIGHT
+        let pad = frame.border + 2.0
+        let visible = std.num.max(((frame.height - 2.0 * frame.border) / step).max(1.0).min(10_000.0).to_u64(), 1)
+        // The first chosen line is brought into view.
+        let top: u64 = 0
+        if !chosen.is_empty() && chosen[0] >= visible { top = chosen[0] + 1 - visible }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(frame.around)
+        out.push_str("/Tx BMC\nq\n")
+        push_op(mut out, [frame.border, frame.border, (frame.width - 2.0 * frame.border).max(0.0), (frame.height - 2.0 * frame.border).max(0.0)], "re")
+        out.push_str("W n\n")
+        let end = std.num.min(labels.len(), top + visible + 1)
+        for l in top..end {
+            if !has_place(chosen, l) { continue }
+            out.push_str("0.6 0.75 0.95 rg\n")
+            push_op(mut out, [frame.border, frame.height - frame.border - step * (l - top + 1).to_f64(), frame.width - 2.0 * frame.border, step], "re")
+            out.push_str("f\n")
+        }
+        out.push_str("BT\n")
+        let resource = e.font_resource(font)
+        out.push_str("/${resource.name} ")
+        push_op(mut out, [size], "Tf")
+        out.push_bytes(style.color)
+        for l in top..end {
+            push_line_at(mut out, pad, frame.height - frame.border - step * (l - top).to_f64() - size * BASELINE)
+            e.push_shown(mut out, font, labels[l])?
+        }
+        out.push_str("ET\nQ\nEMC\n")
+        let fonts: Vec<Entry> = [entry_of(resource.name, resource.value.clone())]
+        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts))
+    }
+}
+
+fn Editor.set_appearance(mut e: Editor, n: Node, k: u64, move stream: Value) {
+    let added = e.add(move stream)
+    let dict = entries_of(e.load(n.boxes[k]))
+    set_key(mut dict, "AP", .Dict([entry_of("N", ref_value(added))]))
+    e.put(n.boxes[k], e.gen_of(n, k), .Dict(dict))
+}
+
+/// The fields that lead to one of the boxes in `stays`. Nodes that lose some
+/// of theirs go changed into `over`.
+fn Editor.pruned(mut e: Editor, items: [Value], stays: Set<u32>, mut over: Map<u32, Changed>, mut seen: Set<u32>, depth: u64) -> Vec<Value> {
+    let out: Vec<Value> = []
+    for item in items {
+        let .Ref { num, gen } = item else { continue }
+        if depth > MAX_FIELD_DEPTH || !seen.insert(num) { continue }
+        let dict = entries_of(e.load(num))
+        let kids = items_of(e.lookup(dict, "Kids"))
+        if kids.is_empty() {
+            if stays.contains(num) { out.push(.Ref { num, gen }) }
+            continue
+        }
+        let left = e.pruned(kids, stays, mut over, mut seen, depth + 1)
+        if left.is_empty() { continue }
+        if left.len() != kids.len() {
+            set_key(mut dict, "Kids", .Array(left))
+            over.insert(num, Changed { gen, value: .Dict(dict) })
+        }
+        out.push(.Ref { num, gen })
+    }
+    out
+}
+
+/// The annotations that page `i` names by reference.
+fn Editor.annotations_of(mut e: Editor, i: u64, mut out: Set<u32>) {
+    let dict = entries_of(e.load(e.pages[i].num))
+    for item in items_of(e.lookup(dict, "Annots")) {
+        if item is .Ref { num, .. } { out.insert(num) }
+    }
+}
+
 /// The form of a new document of some pages.
-fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value { .Null }
+fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value {
+    let form = e.form()
+    let top = items_of(e.lookup(form, "Fields"))
+    if top.is_empty() { return .Null }
+    let stays: Set<u32> = Set.new()
+    for i in indices { e.annotations_of(i, mut stays) }
+    let seen: Set<u32> = Set.new()
+    let left = e.pruned(top, stays, mut c.over, mut seen, 0)
+    if left.is_empty() { return .Null }
+    drop_key(mut form, "XFA")
+    // The order of calculation may name fields that are gone.
+    drop_key(mut form, "CO")
+    set_key(mut form, "Fields", .Array(left))
+    .Dict(form)
+}
