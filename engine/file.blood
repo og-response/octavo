@@ -97,7 +97,8 @@ pub fn File.rect(mut f: File, array: pdf.ObjId) -> Option<Rect> {
 }
 
 /// A text string: UTF-16 with its byte order mark, UTF-8 with its mark, or
-/// the PDF's own encoding, read as Latin-1.
+/// the PDF's own encoding, read as Latin-1. It comes as one line: a control
+/// character would do something to the terminal or the window that shows it.
 pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     let .Str(s) = f.value(id) else { return .None }
     let b = f.bytes(s)
@@ -122,9 +123,11 @@ pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     .Some(out)
 }
 
-/// Add a character, or the replacement character for a code that is none.
+/// Add a character: a space for a control character, and the replacement
+/// character for a code that is none.
 fn push_char(mut out: str, code: u32) {
-    out.push_char(std.text.Char.check(code) ?? '\u{FFFD}')
+    let control = code < 0x20 || (code >= 0x7F && code < 0xA0)
+    out.push_char(if control { ' ' } else { std.text.Char.check(code) ?? '\u{FFFD}' })
 }
 
 pub fn File.is_name(f: File, id: pdf.ObjId, name: [u8]) -> bool {
