@@ -1,0 +1,148 @@
+# Pull requests and pushes to main:
+#
+#   check          types and lints, once, on Linux            fails first
+#   test (x3)      the tests on Linux, macOS and Windows      side by side
+#   build (x3)     the programs, tried and packed             side by side
+#
+# A tag v* runs the same and then publishes the three packages as a release:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", LICENSE]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", LICENSE]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, submodules: true }
+      - uses: ./.github/actions/setup
+      - run: blood check
+      - run: blood lint engine fonts export app cli bench
+
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-26 }
+          - { name: windows-x86_64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, submodules: true }
+      - uses: ./.github/actions/setup
+      - run: blood test engine export app cli
+
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-26 }
+          - { name: windows-x86_64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, submodules: true }
+      - uses: ./.github/actions/setup
+
+      - name: Build
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          blood build octavo_app.main --release -o "out/octavo-app$exe"
+          blood build octavo_cli.main --release -o "out/octavo$exe"
+
+      - name: Try the command line
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          mkdir -p shots
+          $python tools/sample_pdf.py shots/sample.pdf
+          "./out/octavo$exe" info shots/sample.pdf
+          "./out/octavo$exe" render shots/sample.pdf 1 shots/page.png
+
+      # The window has to open and stay open; the picture shows what it drew.
+      - name: Try the window
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1400x1000x24 -noreset > /dev/null 2>&1 &
+            export DISPLAY=:99
+            sleep 2
+          fi
+          ./out/octavo-app shots/sample.pdf > shots/window.log 2>&1 &
+          app=$!
+          sleep 8
+          kill -0 "$app" 2>/dev/null || { cat shots/window.log; echo "::error::the window closed by itself"; exit 1; }
+          if [ "$RUNNER_OS" = Linux ]; then import -window root shots/window.png; else screencapture -x shots/window.png; fi
+          kill "$app"
+
+      # tar keeps the programs runnable after unpacking; Windows gets a zip.
+      - name: Pack
+        run: |
+          name="octavo-${{ matrix.name }}"
+          mkdir -p dist
+          cp LICENSE README.md out/
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd out && "$SYSTEMROOT/System32/tar.exe" -a -cf "../dist/$name.zip" octavo-app.exe octavo.exe LICENSE README.md)
+          else
+            tar -czf "dist/$name.tar.gz" -C out octavo-app octavo LICENSE README.md
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: octavo-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-${{ matrix.name }}
+          path: shots/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: octavo-*, merge-multiple: true, path: dist }
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum octavo-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * -R "$GITHUB_REPOSITORY" --verify-tag --generate-notes

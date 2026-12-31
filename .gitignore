@@ -6,3 +6,6 @@
 /octavo_bench.exe
 .blood/
 __pycache__/
+/out/
+/dist/
+/shots/
