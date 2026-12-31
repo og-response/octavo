@@ -2,6 +2,8 @@
 
 A fast, small PDF reader and editor in [Blood](https://github.com/anomalyco/blood), with its interface in [Ovel](https://github.com/og-response/Ovel).
 
+![A book in Octavo's window](docs/window.png)
+
 Octavo is at its start. Today it shows the pages of a PDF in a window, with their text, shapes and pictures:
 
 ```powershell
