@@ -1,0 +1,142 @@
+/// Writes pages of a document in another format. Every file is written beside
+/// its place under another name and takes it only when it is whole.
+namespace octavo_export
+
+@derive(Copy, Eq, Show)
+pub enum Format {
+    /// A picture of each page, one file for each.
+    Png
+    Text
+    Html
+    Rtf
+    Docx
+    Pptx
+}
+
+/// The format that the ending of a file name asks for.
+pub fn Format.from_path(path: str) -> Option<Format> {
+    let (_, ending) = split_ending(path)
+    match std.text.lower(ending) {
+        ".png" => .Some(.Png)
+        ".txt" => .Some(.Text)
+        ".html" | ".htm" => .Some(.Html)
+        ".rtf" => .Some(.Rtf)
+        ".docx" => .Some(.Docx)
+        ".pptx" => .Some(.Pptx)
+        _ => .None
+    }
+}
+
+@derive(Copy)
+pub struct Options {
+    /// The first page, counted from 0.
+    pub from: u64 = 0
+    /// The page after the last one. A number past the document means all.
+    pub to: u64 = std.u64.MAX
+    /// Dots to the inch of the pictures of `Format.Png`.
+    pub dpi: f64 = 150.0
+}
+
+/// Why nothing, or not all of it, was written.
+@derive(Eq, Show)
+pub struct Failed {
+    pub reason: str
+}
+
+pub struct Written {
+    pub files: Vec<str>
+    pub pages: u64
+    /// The pictures of the last pages are missing: there were too many.
+    pub pictures_left_out: bool
+}
+
+/// Pages of one export. A file can claim millions of them.
+const MAX_PAGES: u64 = 10_000
+/// Each slide and each picture is an entry of the ZIP file, which counts to 65535.
+const MAX_SLIDES: u64 = 5_000
+/// Bytes of one file.
+const MAX_FILE_BYTES: u64 = 1_073_741_824
+/// Pixels of all pictures of an export, and of the ones of one page.
+const MAX_PICTURE_PIXELS: u64 = 400_000_000
+const MAX_PICTURE_PIXELS_OF_PAGE: u64 = 16_000_000
+/// Letters of all pages of an export.
+const MAX_ALL_LETTERS: u64 = 20_000_000
+const MIN_DPI: f64 = 4.0
+const MAX_DPI: f64 = 2400.0
+
+/// Write pages of `doc` to `path`. Several pages as PNG get their number
+/// before the ending: `page.png` gives `page-1.png`, `page-2.png` and so on.
+pub fn export(mut doc: octavo.Document, format: Format, path: str, options: Options) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let to = std.num.min(options.to, doc.page_count())
+    let from = options.from
+    if from >= to { fail Failed { reason: "the document has no such pages: it has ${doc.page_count()}" } }
+    let most = if format == .Pptx { MAX_SLIDES } else { MAX_PAGES }
+    if to - from > most { fail Failed { reason: "${to - from} pages are too many at once, the most is $most" } }
+    if format == .Png { return export_pictures(mut doc, path, from, to, options.dpi)? }
+    let file = std.sys.AtomicFile.create(path, 0o644)?
+    // Only a whole file takes the place of `path`.
+    let pages = Pages.new(mut doc, from, to)
+    let left_out = write_as(file, format, mut doc, move pages) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+    }
+    std.sys.AtomicFile.commit(move file)?
+    Written { files: [path.clone()], pages: to - from, pictures_left_out: left_out }
+}
+
+/// Fill `file`, and say whether pictures were left out.
+fn write_as(file: std.sys.AtomicFile, format: Format, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    match format {
+        .Text => write_text(file, mut doc, move pages)?
+        .Html => write_html(file, mut doc, move pages)?
+        .Rtf => write_rtf(file, mut doc, move pages)?
+        .Docx => write_docx(file, mut doc, move pages)?
+        .Pptx => write_pptx(file, mut doc, move pages)?
+        .Png => false
+    }
+}
+
+fn export_pictures(mut doc: octavo.Document, path: str, from: u64, to: u64, dpi: f64) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    if !(dpi >= MIN_DPI && dpi <= MAX_DPI) { fail Failed { reason: "the resolution goes from $MIN_DPI to $MAX_DPI dots to the inch" } }
+    let (stem, ending) = split_ending(path)
+    let digits = "$to".len()
+    let files: Vec<str> = []
+    for i in from..to {
+        let name = if to - from == 1 {
+            path.clone()
+        } else {
+            let number = "${i + 1}"
+            let zeros = ""
+            for _ in number.len()..digits { zeros.push("0") }
+            "$stem-$zeros$number$ending"
+        }
+        let size = doc.page_size(i)
+        let bitmap = doc.render(i, dpi / 72.0)
+        // Large pages come out coarser than asked for, and the file says so.
+        let bytes = png(bitmap, bitmap.width.to_f64() / size.width * 72.0)
+        std.sys.Fs.write_atomic(name, bytes)?
+        files.push(name)
+    }
+    Written { files, pages: to - from, pictures_left_out: false }
+}
+
+/// A path before its ending, and the ending with its dot.
+fn split_ending(path: str) -> (str, str) {
+    let bytes = std.bytes.of_str(path)
+    let at = bytes.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] == '/' || bytes[at] == '\\' || bytes[at] == ':' { break }
+        if bytes[at] == '.' { return (path[..at].clone(), path[at..].clone()) }
+    }
+    (path.clone(), "")
+}
+
+/// Bytes go to the file of an export, and count against its limit.
+fn put(file: std.sys.AtomicFile, mut written: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    written += bytes.len()
+    if written > MAX_FILE_BYTES { fail Failed { reason: "the result is too large, export fewer pages" } }
+    std.sys.AtomicFile.write_all(file, bytes)?
+}

@@ -1,10 +1,13 @@
-/// `octavo info FILE` tells what a PDF holds, `octavo text` what it says, and `octavo render` draws a page.
+/// `octavo info FILE` tells what a PDF holds, `octavo text` what it says, `octavo render` draws a page
+/// and `octavo export` writes pages in another format.
 namespace octavo_cli
 
 const USAGE: str = """
     usage: octavo info FILE
            octavo text FILE [PAGE]
            octavo render FILE PAGE OUT.png [PIXELS_PER_POINT]
+           octavo export FILE OUT [--pages FIRST[-LAST]] [--dpi N]
+    OUT ends in .png, .txt, .html, .rtf, .docx or .pptx, which names the format.
     """
 
 @derive(Copy)
@@ -18,6 +21,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "info" if args.len() == 2 => info(args[1])?
             "text" if args.len() == 2 || args.len() == 3 => provide { octavo_fonts.Installed } { text(args)? }
             "render" if args.len() == 4 || args.len() == 5 => provide { octavo_fonts.Installed } { render(args)? }
+            "export" if args.len() >= 3 => provide { octavo_fonts.Installed } { export(args)? }
             _ => fail Usage {}
         }
         0
@@ -28,6 +32,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         std.sys.IoError { path, kind } => {
             std.sys.Stdio.eprintln("octavo: $path: $kind")
+            1
+        }
+        octavo_export.Failed { reason } => {
+            std.sys.Stdio.eprintln("octavo: $reason")
             1
         }
         octavo.Unreadable { reason } => {
@@ -83,3 +91,33 @@ fn png_of(b: octavo.Bitmap) -> Vec<u8> fails { image.Error } {
     for px in b.pixels { bytes.push_u32_be(px) }
     image.png_encode(image.Image { w: b.width, h: b.height, pixels: move bytes })?
 }
+
+fn export(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo_export.Failed, Usage } {
+    let .Some(format) = octavo_export.Format.from_path(args[2]) else { fail Usage {} }
+    let options = octavo_export.Options {}
+    let at = 3u64
+    while at < args.len() {
+        if at + 1 >= args.len() { fail Usage {} }
+        match args[at] {
+            "--pages" => {
+                let parts = args[at + 1].split("-")
+                if parts.len() > 2 { fail Usage {} }
+                let first = number(parts[0])?
+                let last = if parts.len() == 2 { number(parts[1])? } else { first }
+                if first < 1 || last < first { fail Usage {} }
+                options.from = first - 1
+                options.to = last
+            }
+            "--dpi" => options.dpi = std.num.parse_f64(args[at + 1]) catch { _ => fail Usage {} }
+            _ => fail Usage {}
+        }
+        at += 2
+    }
+    let d = octavo.Document.open(std.sys.Fs.read(args[1])?)?
+    let written = octavo_export.export(mut d, format, args[2], options)?
+    if written.pictures_left_out { std.sys.Stdio.eprintln("octavo: there were too many pictures, the last pages have none") }
+    let files = written.files.len()
+    std.sys.Stdio.write_out("${written.pages} pages, $files file(s), the first ${written.files[0]}\n")?
+}
+
+fn number(arg: str) -> u64 fails { Usage } { std.num.parse_u64(arg) catch { _ => fail Usage {} } }

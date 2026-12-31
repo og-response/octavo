@@ -1,0 +1,74 @@
+/// The parts of a presentation that are the same for all: its master, its one
+/// empty layout and its theme.
+namespace octavo_export
+
+fn add_presentation(mut zip: Zip, file: std.sys.AtomicFile, slides: u64, width: f64, height: f64) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(XML_HEAD)
+    out.push_str("<p:presentation $SLIDE_NS><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>")
+    for i in 0..slides { out.push_str("<p:sldId id=\"${256 + i}\" r:id=\"rId${i + 3}\"/>") }
+    out.push_str("</p:sldIdLst><p:sldSz cx=\"${width.round().to_i64()}\" cy=\"${height.round().to_i64()}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>")
+    zip.add(file, "ppt/presentation.xml", out.view_of())?
+    let links = std.bytes.Bytes.new()
+    relation(mut links, 1, "slideMaster", "slideMasters/slideMaster1.xml")
+    relation(mut links, 2, "theme", "theme/theme1.xml")
+    for i in 0..slides { relation(mut links, i + 3, "slide", "slides/slide${i + 1}.xml") }
+    add_relations(mut zip, file, "ppt/_rels/presentation.xml.rels", links)?
+
+    let master = std.bytes.Bytes.new()
+    master.push_str(XML_HEAD)
+    master.push_str("<p:sldMaster $SLIDE_NS><p:cSld><p:spTree>")
+    master.push_str(EMPTY_GROUP)
+    master.push_str("</p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>")
+    master.push_str("<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>")
+    zip.add(file, "ppt/slideMasters/slideMaster1.xml", master.view_of())?
+    let links = std.bytes.Bytes.new()
+    relation(mut links, 1, "slideLayout", "../slideLayouts/slideLayout1.xml")
+    relation(mut links, 2, "theme", "../theme/theme1.xml")
+    add_relations(mut zip, file, "ppt/slideMasters/_rels/slideMaster1.xml.rels", links)?
+
+    let layout = std.bytes.Bytes.new()
+    layout.push_str(XML_HEAD)
+    layout.push_str("<p:sldLayout $SLIDE_NS type=\"blank\"><p:cSld name=\"Blank\"><p:spTree>")
+    layout.push_str(EMPTY_GROUP)
+    layout.push_str("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>")
+    zip.add(file, "ppt/slideLayouts/slideLayout1.xml", layout.view_of())?
+    let links = std.bytes.Bytes.new()
+    relation(mut links, 1, "slideMaster", "../slideMasters/slideMaster1.xml")
+    add_relations(mut zip, file, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", links)?
+
+    zip.add(file, "ppt/theme/theme1.xml", theme().view_of())?
+    add_root_relations(mut zip, file, "ppt/presentation.xml")?
+    let parts: Vec<(str, str)> = [
+        ("ppt/presentation.xml", "presentationml.presentation.main"),
+        ("ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster"),
+        ("ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout"),
+        ("ppt/theme/theme1.xml", "theme"),
+    ]
+    for i in 0..slides { parts.push(("ppt/slides/slide${i + 1}.xml", "presentationml.slide")) }
+    add_content_types(mut zip, file, parts)?
+}
+
+/// A theme has to name twelve colors, two fonts and three of each kind of fill,
+/// line and effect.
+fn theme() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(XML_HEAD)
+    out.push_str("<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Plain\"><a:themeElements><a:clrScheme name=\"Plain\">")
+    let colors = [
+        ("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "1F1F1F"), ("lt2", "EEEEEE"),
+        ("accent1", "3F51B5"), ("accent2", "C0504D"), ("accent3", "9BBB59"), ("accent4", "8064A2"),
+        ("accent5", "4BACC6"), ("accent6", "F79646"), ("hlink", "0000FF"), ("folHlink", "800080"),
+    ]
+    for (name, value) in colors { out.push_str("<a:$name><a:srgbClr val=\"$value\"/></a:$name>") }
+    out.push_str("</a:clrScheme><a:fontScheme name=\"Plain\">")
+    for kind in ["majorFont", "minorFont"] { out.push_str("<a:$kind><a:latin typeface=\"Arial\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:$kind>") }
+    out.push_str("</a:fontScheme><a:fmtScheme name=\"Plain\">")
+    let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    let line = "<a:ln w=\"6350\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>"
+    let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    out.push_str("<a:fillStyleLst>$fill$fill$fill</a:fillStyleLst><a:lnStyleLst>$line$line$line</a:lnStyleLst>")
+    out.push_str("<a:effectStyleLst>$effect$effect$effect</a:effectStyleLst><a:bgFillStyleLst>$fill$fill$fill</a:bgFillStyleLst>")
+    out.push_str("</a:fmtScheme></a:themeElements></a:theme>")
+    out
+}

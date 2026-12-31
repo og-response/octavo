@@ -18,7 +18,10 @@ blood build octavo_cli.main -o octavo.exe
 .\octavo.exe info report.pdf
 .\octavo.exe text report.pdf
 .\octavo.exe render report.pdf 1 page.png
+.\octavo.exe export report.pdf report.docx --pages 2-5
 ```
+
+`export` writes PNG (one file per page, `--dpi`), plain text, HTML, RTF, DOCX or PPTX, by the ending of the name. The text formats keep the order of reading, paragraphs, headings, bold, italic and pictures; PPTX has one slide for each page, with boxes where the page has its text. Shapes and lines of a page are only in the PNG files, and tables come out as lines of text.
 
 | Keys | What they do |
 | --- | --- |
@@ -38,6 +41,7 @@ The rail at the right edge has the page number, the arrows, the zoom and the fit
 | Folder | What it is |
 | --- | --- |
 | `engine/` | The `octavo` library: reads a PDF and draws its pages. It gets bytes and gives pixels, and touches no files, clock or window. |
+| `export/` | Writes pages in other formats, each file whole or not at all. |
 | `fonts/` | Finds the fonts of the computer, for PDFs that leave theirs out. |
 | `app/` | The window. One thread answers the user, a second one draws the pages. |
 | `cli/` | The `octavo` program for the command line. |
@@ -52,8 +56,8 @@ You need Blood 0.0.28, Clang 16 or newer and, on Windows, the Visual Studio Buil
 ```powershell
 git submodule update --init
 blood check
-blood lint engine fonts app cli bench
-blood test engine app
+blood lint engine fonts export app cli bench
+blood test engine export app
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
