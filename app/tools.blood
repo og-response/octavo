@@ -355,11 +355,13 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.move_to(parts.bar, left + 4.5, y + 3.5)
         host.tree.set_face(parts.label, if heads || lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
         host.tree.set_text_size(parts.label, if heads { HEADING } else { 1.0 })
-        let ink = if heads { theme.text } else if !enabled { off } else { theme.text }
+        let deed = r.n.tools.entries[i].deed
+        let loses = deed is .Remove || deed is .Erase || deed is .Unmark(_)
+        let ink = if heads { theme.text } else if !enabled { off } else if loses { theme.danger } else { theme.text }
         host.tree.set_fg(parts.icon, ink)
         host.tree.set_fg(parts.label, ink)
         host.tree.set_fg(parts.tail, if enabled { theme.text_muted } else { off })
-        host.tree.set_bg(row, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_bg(row, if lit { chosen_tint(theme) } else { 0 })
         host.tree.set_focusable(row, enabled)
         let keys = r.n.tools.entries[i].tail.clone()
         let keys_w = write_end(mut host.tree, parts.tail, keys, left + wide - 9.5, cy)

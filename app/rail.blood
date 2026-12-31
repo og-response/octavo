@@ -6,6 +6,8 @@ struct ModeKey {
     node: u32
     icon: u32
     label: u32
+    /// The red mark at the edge of the window, by the one that is lit.
+    mark: u32
 }
 
 const MODE_NAMES: [str; 5] = ["Read", "Edit", "Sign", "Pages", "Export"]
@@ -21,7 +23,8 @@ fn rail_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<ModeKey> {
         t.set_radius(node, 6.0)
         let icon = icon(mut t, node, 0, MODE_ICONS[i], 11.0, theme.text_muted)
         let label = words_node(mut t, node, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
-        out.push(ModeKey { node, icon, label })
+        let mark = plate(mut t, theme.accent, 0.75)
+        out.push(ModeKey { node, icon, label, mark })
     }
     out
 }
@@ -50,7 +53,10 @@ fn Reader.place_modes(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let wide = r.rail_w(host)
     let on = wide > 0.0
     for id in [r.n.rail, r.n.rail_line] { host.tree.set_visible(id, on) }
-    for m in r.n.modes { for id in [m.node, m.icon, m.label] { host.tree.set_visible(id, on) } }
+    for m in r.n.modes {
+        for id in [m.node, m.icon, m.label] { host.tree.set_visible(id, on) }
+        host.tree.set_visible(m.mark, false)
+    }
     if !on { return }
     let (_, h) = host.size()
     let theme = theme_of(r.dark)
@@ -67,7 +73,9 @@ fn Reader.place_modes(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.set_bg(m.node, if lit { theme.surface_alt } else { 0 })
         host.tree.set_sheen(m.node, if lit { theme.sheen } else { 0 })
         host.tree.move_to(m.icon, 12.5, y + 4.0)
-        host.tree.set_fg(m.icon, if lit { theme.text } else { theme.text_muted })
+        host.tree.set_fg(m.icon, if lit { theme.accent } else { theme.text_muted })
+        host.tree.set_visible(m.mark, lit)
+        let _ = host.tree.set_rect(m.mark, 0.0, y + 7.0, 1.5, (step.min(28.0) - 14.0).max(4.0))
         host.tree.set_face(m.label, if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
         host.tree.set_fg(m.label, if lit { theme.text } else { theme.text_muted })
         let _ = write_mid(mut host.tree, m.label, MODE_NAMES[i], 18.0, y + 21.5, 30.0)

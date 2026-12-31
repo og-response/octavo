@@ -127,6 +127,8 @@ struct SignNodes {
     name: ovel.controls.TextInput
     choose: u32
     says: u32
+    /// The sign before what went wrong.
+    warn: u32
     use_it: u32
     wipe: u32
     cancel: u32
@@ -156,11 +158,12 @@ fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
     let name = ovel.controls.text_input(mut t, NONE, 0, theme, "Your name", 0.0, 0.0, PAD_W - 10.0)
     let choose = plain_button(mut t, theme, "Choose a file…", 74.0)
     let says = note(mut t, theme.text_muted)
+    let warn = icon(mut t, NONE, 0, I_WARN, ICON, theme.danger)
     let use_it = ovel.widgets.button(mut t, NONE, 0, theme, "Use", 36.0, 17.0).node_id
     t.set_fg(use_it, theme.accent_ink())
     let wipe = plain_button(mut t, theme, "Clear", 36.0)
     let cancel = plain_button(mut t, theme, "Cancel", 44.0)
-    let n = SignNodes { dim, edge, back, head, track, base, tabs, pad, ink, name, choose, says, use_it, wipe, cancel }
+    let n = SignNodes { dim, edge, back, head, track, base, tabs, pad, ink, name, choose, says, warn, use_it, wipe, cancel }
     for id in n.all() { t.set_visible(id, false) }
     n
 }
@@ -168,7 +171,7 @@ fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
 fn SignNodes.buttons(n: SignNodes) -> Vec<u32> { [n.tabs[0], n.tabs[1], n.tabs[2], n.choose, n.use_it, n.wipe, n.cancel] }
 
 fn SignNodes.all(n: SignNodes) -> Vec<u32> {
-    let out = [n.dim, n.edge, n.back, n.head, n.track, n.base, n.pad, n.ink, n.says]
+    let out = [n.dim, n.edge, n.back, n.head, n.track, n.base, n.pad, n.ink, n.says, n.warn]
     for id in n.buttons() { out.push(id) }
     for id in n.name.box_id..=n.name.caret { out.push(id) }
     out
@@ -215,7 +218,7 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let lit = (i == 0 && way == .Draw) || (i == 1 && way == .Type) || (i == 2 && way == .Image)
         host.tree.set_visible(tab, true)
         let _ = host.tree.set_rect(tab, x + 11.0 + i.to_f32() * 40.0, tabs_y + 1.0, 40.0, 15.0)
-        host.tree.set_bg(tab, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_bg(tab, if lit { chosen_tint(theme) } else { 0 })
         host.tree.set_fg(tab, if lit { theme.text } else { theme.text_muted })
     }
     let pad_y = y + 46.0
@@ -256,6 +259,16 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.move_to(r.n.sign.choose, x + 10.0, pad_y + 8.0)
         host.tree.set_fg(r.n.sign.says, theme.text_muted)
         let _ = write_note(mut host.tree, r.n.sign.says, says, x + 10.0, pad_y + 32.0, PAD_W)
+    }
+    // What went wrong is told in orange, after its sign.
+    let wrong = !fault.is_empty() && host.tree.shown(r.n.sign.says)
+    host.tree.set_visible(r.n.sign.warn, wrong)
+    if wrong {
+        let i = r.n.sign.says.to_u64()
+        host.tree.set_fg(r.n.sign.says, theme.danger)
+        let (sx, sy) = (host.tree.x[i], host.tree.y[i])
+        host.tree.move_to(r.n.sign.warn, sx, sy + (host.tree.h[i] - ICON) / 2.0)
+        host.tree.move_to(r.n.sign.says, sx + ICON + 3.0, sy)
     }
     let by = y + tall - 26.0
     let _ = host.tree.set_rect(r.n.sign.cancel, x + wide - 46.0, by, 36.0, 17.0)

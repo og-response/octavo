@@ -60,6 +60,8 @@ struct InspNodes {
     left: u32
     right: u32
     one: u32
+    /// The orange line round `one` when it deletes.
+    ring: u32
 }
 
 fn insp_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> InspNodes {
@@ -75,14 +77,16 @@ fn insp_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> InspNodes {
     t.set_edge(size_box, theme.border)
     let left = flat_button(mut t, theme, "Smaller", false)
     let right = flat_button(mut t, theme, "Larger", false)
+    let ring = plate(mut t, theme.danger, 4.5)
     let one = flat_button(mut t, theme, "Delete item", false)
-    let n = InspNodes { back, line, title, hint, lines, labels, size_box, left, right, one }
+    destroys(mut t, theme, one)
+    let n = InspNodes { back, line, title, hint, lines, labels, size_box, left, right, one, ring }
     n.hide(mut t)
     n
 }
 
 fn InspNodes.hide(n: InspNodes, mut t: ovel.core.Tree) {
-    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one] { t.set_visible(id, false) }
+    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, n.ring] { t.set_visible(id, false) }
     for id in n.lines { t.set_visible(id, false) }
     for id in n.labels { t.set_visible(id, false) }
 }
@@ -160,7 +164,7 @@ fn Reader.in_foot(r: Reader, t: ovel.core.Tree, node: u32) -> bool {
     if node == NONE { return false }
     let n = r.n.insp
     let up = t.parents[node.to_u64()]
-    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, r.n.style.ring] { if node == id || up == id { return true } }
+    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, n.ring, r.n.style.ring] { if node == id || up == id { return true } }
     n.lines.contains(node) || n.labels.contains(node)
 }
 
@@ -240,8 +244,10 @@ fn Reader.place_foot(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     if f.one is .Some(deed) {
         host.tree.set_visible(n.one, true)
-        host.tree.set_text(n.one, if deed == .DeletePart { if r.mode == .Links { "Delete link" } else { "Delete block" } } else { deed_word(deed) })
+        let word = if deed == .DeletePart { if r.mode == .Links { "Delete link" } else { "Delete block" } } else { deed_word(deed) }
+        host.tree.set_text(n.one, "× $word")
         let _ = host.tree.set_rect(n.one, left, y, room, 17.0)
+        ring_round(mut host.tree, n.ring, n.one)
     }
 }
 
@@ -315,6 +321,7 @@ fn Reader.place_block_row(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_text_size(n.lines[0], LITTLE)
     host.tree.set_fg(n.lines[0], theme.text_muted)
     let _ = write_at(mut host.tree, n.lines[0], "Enter types over it", from + 6.0, top + 12.0, (to - from - 72.0).max(1.0))
-    host.tree.set_text(n.one, "Delete block")
+    host.tree.set_text(n.one, "× Delete block")
     let _ = host.tree.set_rect(n.one, to - 66.0, top + 3.5, 60.0, 17.0)
+    ring_round(mut host.tree, n.ring, n.one)
 }

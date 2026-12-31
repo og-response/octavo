@@ -16,6 +16,8 @@ struct Motif {
     rules: Vec<u32>
     /// The dashed outline where a leaf is lost.
     lost: u32
+    /// The sign of a warning in that place.
+    warn: u32
     /// The paper that a file is opened onto, and its folds.
     paper: u32
     folds: u32
@@ -67,7 +69,8 @@ fn motif(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Motif {
     dashes(mut outline, 0.5, 0.0, 100.0, false)
     dashes(mut outline, 65.5, 0.0, 100.0, false)
     let lost = drawn(mut t, theme.danger, outline, 66.0, 100.0)
-    let m = Motif { leaves, numbers, rules, lost, paper, folds }
+    let warn = icon(mut t, NONE, 0, I_WARN, 16.0, theme.danger)
+    let m = Motif { leaves, numbers, rules, lost, warn, paper, folds }
     m.hide(mut t)
     m
 }
@@ -76,7 +79,7 @@ fn Motif.hide(m: Motif, mut t: ovel.core.Tree) {
     for id in m.leaves { t.set_visible(id, false) }
     for id in m.numbers { t.set_visible(id, false) }
     for id in m.rules { t.set_visible(id, false) }
-    for id in [m.lost, m.paper, m.folds] { t.set_visible(id, false) }
+    for id in [m.lost, m.warn, m.paper, m.folds] { t.set_visible(id, false) }
 }
 
 /// Show the sheet with its upper left corner at (`x`, `y`); with `broken`, one
@@ -99,6 +102,8 @@ fn Motif.place(m: Motif, mut t: ovel.core.Tree, x: f32, y: f32, broken: bool) {
         if !there {
             t.set_visible(m.lost, true)
             t.move_to(m.lost, cx - 4.0, cy + 4.0)
+            t.set_visible(m.warn, true)
+            t.move_to(m.warn, cx - 4.0 + 33.0 - 8.0, cy + 4.0 + 50.0 - 8.0)
         }
     }
 }

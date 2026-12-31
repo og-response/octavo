@@ -319,6 +319,6 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let id = r.n.form.rows[k]
         host.tree.set_visible(id, true)
         let _ = write_note(mut host.tree, id, label, x + 4.0, y + 2.0 + k.to_f32() * CHOICE_ROW + (CHOICE_ROW - line) / 2.0, wide - 8.0)
-        host.tree.set_fg(id, if i == c.at { theme.accent } else { theme.text })
+        host.tree.set_fg(id, if i == c.at { red_ink(theme) } else { theme.text })
     }
 }

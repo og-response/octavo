@@ -101,7 +101,7 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         tools.move_to(mut host.tree, 4.5, y)
     }
     let lit = r.n.tools.open is .Some(_)
-    host.tree.set_bg(tools.node, if lit && small { theme.surface_alt } else { 0 })
+    host.tree.set_bg(tools.node, if lit && small { chosen_tint(theme) } else { 0 })
     r.n.light.show(mut host.tree, !small)
     if !small {
         x -= BUTTON + 2.0
@@ -213,7 +213,7 @@ fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.move_key.show(mut host.tree, one)
     if one {
         r.n.move_key.move_to(mut host.tree, left + 3.0, y)
-        host.tree.set_bg(r.n.move_key.node, if r.hand { theme.surface_alt } else { 0 })
+        host.tree.set_bg(r.n.move_key.node, if r.hand { chosen_tint(theme) } else { 0 })
     }
     host.tree.set_visible(r.n.count, !tight)
     r.n.fit.show(mut host.tree, !tight)

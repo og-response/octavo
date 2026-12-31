@@ -417,12 +417,17 @@ fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
             shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, BLOCK_INK, 1.0))
         }
     }
+    host.tree.set_visible(r.n.part_fill, false)
     let used: u64 = 0
     for (page, f, color, thick) in shapes {
         if used == PARTS { break }
         let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
         let (bx, by) = r.on_window(host, page, f.x1, f.y1)
         let (x, y) = (ax - 1.0, ay - 1.0)
+        if thick == 1.5 {
+            host.tree.set_visible(r.n.part_fill, true)
+            let _ = host.tree.set_rect(r.n.part_fill, x, y.max(BAR), bx - ax + 2.0, (by + 1.0 - y.max(BAR)).max(0.0))
+        }
         let (w, t) = (bx - ax + 2.0, by - ay + 2.0)
         if x + w <= from || x >= to || y + t <= BAR || y >= h { continue }
         let sides: [(f32, f32, f32, f32); 4] = [(x, y, w, thick), (x, y + t - thick, w, thick), (x, y, thick, t), (x + w - thick, y, thick, t)]

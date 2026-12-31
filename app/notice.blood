@@ -83,7 +83,7 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         for i in 0..8u64 {
             let cell = n.cells[i]
             host.tree.set_visible(cell, true)
-            host.tree.set_bg(cell, if i < r.done_eighths { theme.text } else { dim })
+            host.tree.set_bg(cell, if i < r.done_eighths { theme.accent } else { dim })
             let _ = host.tree.set_rect(cell, start + 6.0 + (i % 4).to_f32() * 4.0, cy - 5.0 + (i / 4).to_f32() * 5.5, 3.0, 4.5)
         }
     } else {

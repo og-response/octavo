@@ -95,10 +95,9 @@ fn org_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> OrgNodes {
         let paper = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, 0)
         let sheet = t.add_node(view, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, 1.0, 1.0, 0, 0xFFFFFFFF)
         let label = t.add_node(view, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, line_h, 0, theme.text)
-        let badge = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 9.0, 9.0, theme.surface_alt, 0)
+        let badge = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 9.0, 9.0, theme.accent, 0)
         t.set_radius(badge, 4.5)
-        t.set_edge(badge, theme.border)
-        let tick = icon(mut t, view, layer, I_CHECK, 6.0, theme.text)
+        let tick = icon(mut t, view, layer, I_CHECK, 6.0, theme.accent_ink())
         for id in [cell, paper, sheet, label, badge, tick] { t.set_visible(id, false) }
         cells.push(PageCell { back: cell, paper, sheet, label, badge, tick })
     }
@@ -232,6 +231,7 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
             r.n.org.keys[i].move_to(mut host.tree, keys_x + i.to_f32() * BUTTON, BAR + 12.0)
             let enabled = r.deed_can(ORG_DEEDS[i])
             r.n.org.keys[i].set_enabled(mut host.tree, theme, enabled)
+            if enabled && ORG_DEEDS[i] is .Remove { host.tree.set_fg(r.n.org.keys[i].icon, theme.danger) }
         }
     }
     let says = if r.marks.len() > 1 { "${r.marks.len()} of $count picked" } else { "Organize pages" }

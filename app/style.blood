@@ -70,6 +70,7 @@ fn style_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> StyleNodes {
     let face_word = t.add_node(face, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text)
     let erase = key(mut t, theme, I_CLOSE, "Delete item (Del)")
     t.set_path(erase.icon, sign_path(.Remove))
+    t.set_fg(erase.icon, theme.danger)
     let n = StyleNodes { edge, back, ring, swatches, smaller, size, larger, face, face_word, erase, handles, lines }
     for id in n.all() { t.set_visible(id, false) }
     n

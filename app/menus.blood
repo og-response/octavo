@@ -82,10 +82,10 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.SelectAll, "Select all", "Ctrl+A"),
             cmd(.Find, "Find…", "Ctrl+F"),
             rule(),
-            cmd(.EraseItem, "Delete added item", "Del"),
+            cmd(.EraseItem, "× Delete added item", "Del"),
             cmd(.RotateLeft, "Rotate page left", ""),
             cmd(.RotateRight, "Rotate page right", ""),
-            cmd(.DeletePages, "Delete page", ""),
+            cmd(.DeletePages, "× Delete page", ""),
         ]
         2 => [
             cmd(.Tools, "Tools", "Ctrl+E"),
@@ -170,6 +170,7 @@ fn top_menus(mut t: ovel.core.Tree, theme: ovel.visual.Theme, words: [(u32, u32)
         let names: Vec<str> = [c.name.clone() for c in items]
         let keys: Vec<str> = [c.keys.clone() for c in items]
         let menu = ovel.pickers.menu(mut t, 0, theme, names, keys, BAR_MENU_W[i])
+        for k in 0..items.len() { if items[k].act == .EraseItem || items[k].act == .DeletePages { menu.set_danger(mut t, k, true) } }
         let (word, text) = words[i]
         out.push(Top { word, text, menu })
     }
@@ -349,7 +350,7 @@ fn Reader.place_words(mut r: Reader, mut host: ovel.host.HeadlessHost) -> f32 {
         let _ = host.tree.set_rect(word, x, cy - 7.5, wide + gap, 15.0)
         let _ = write_mid(mut host.tree, text, MENU_WORDS[i], x + (wide + gap) / 2.0, cy, wide + gap)
         let lit = open == .Some(i)
-        host.tree.set_bg(word, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_bg(word, if lit { chosen_tint(theme) } else { 0 })
         host.tree.set_sheen(word, if lit { theme.sheen } else { 0 })
         x += wide + gap + 1.0
     }
@@ -359,7 +360,7 @@ fn Reader.place_words(mut r: Reader, mut host: ovel.host.HeadlessHost) -> f32 {
     if !small { return x }
     let _ = host.tree.set_rect(burger, 4.0, cy - BUTTON / 2.0, BUTTON, BUTTON)
     host.tree.move_to(lines, 4.0 + (BUTTON - ICON) / 2.0, cy - ICON / 2.0)
-    host.tree.set_bg(burger, if open is .Some(_) { theme.surface_alt } else { 0 })
+    host.tree.set_bg(burger, if open is .Some(_) { chosen_tint(theme) } else { 0 })
     4.0 + BUTTON
 }
 
