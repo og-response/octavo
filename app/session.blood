@@ -85,6 +85,9 @@ fn Session.new(move data: Vec<u8>) -> Session {
     Session { versions: [Version { keep: 0, tail: data }], steps: [Step { version: 0, items: [], id: 0 }], at: 0, saved: 0, next: 1, assets: [] }
 }
 
+/// The bytes the session began with.
+fn Session.original(s: Session) -> Vec<u8> { s.versions[0].tail.clone() }
+
 /// The bytes of the version that shows.
 fn Session.bytes(s: Session) -> Vec<u8> {
     let out: Vec<u8> = []

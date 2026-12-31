@@ -266,14 +266,19 @@ fn Reader.write_block(mut r: Reader, mut host: ovel.host.HeadlessHost, part: Par
 }
 
 /// Give back the field of a replacement that was refused, with what was typed.
-fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>) {
+fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
     let .Some(.Text { page, block, stamp, op: .Replace(typed) }) = refused else { return }
-    if r.mode != .Text || r.writing is .Some(_) || stamp != r.stamp { return }
     let part = Part { page, n: block }
-    let .Some((old, _, rect)) = r.block(part) else { return }
+    let fits = r.mode == .Text && r.writing is .None && stamp == r.stamp
+    let found: Option<(str, str, octavo.Rect)> = if fits { r.block(part) } else { .None }
+    // Without a field to hold it, what was typed is said.
+    let .Some((old, _, rect)) = found else { return r.say(.Bad, "Not changed: $typed. $reason", .None) }
     r.chosen_part = .Some(part)
     let lines = old.contains("\n") || typed.contains("\n")
+    let held = host.input.focused
     r.start_writing(mut host, Writing { page, x: rect.x0, y: rect.y0, id: 0, field: "", block: .Some(block), stamp, lines }, typed)
+    // An open question keeps the keys.
+    if r.confirm is .Some(_) { host.input.focus(held) }
 }
 
 /// Letters typed while a block is picked take its place. False without one.

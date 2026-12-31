@@ -194,6 +194,9 @@ fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
     let focused = host.input.focused
     let at: Option<u64> = .None
     for i in 0..count { if r.n.dialog.fields[i].box_id == focused { at = .Some(i) } }
+    // The ring shows where the keys are, however the dialog was opened.
+    if e is .KeyDown { .. } { r.by_key = true }
+    if e is .PointerDown { .. } { r.by_key = false }
     match e {
         .PointerMove { x, y } => {
             if host.input.pointer_move(host.tree, x, y) is .Drag(d) {

@@ -191,6 +191,8 @@ fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which:
         r.after = .None
         return
     }
+    // A text that is still typed is dropped with the rest, not sent again.
+    if which == 1 { r.end_writing(mut host, false) }
     r.after = .Some(after)
     r.keeping = which == 0
     r.discard = which == 1

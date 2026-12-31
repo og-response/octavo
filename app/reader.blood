@@ -563,8 +563,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.changing = false
             r.after = .None
             r.save_again = false
-            r.say(.Bad, reason, .None)
-            r.type_again(mut host, typed)
+            r.say(.Bad, reason.clone(), .None)
+            r.type_again(mut host, typed, reason)
             r.drain()
         }
         .Saved(path) => {

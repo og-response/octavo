@@ -72,6 +72,8 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
     let a = if erases { r.n.erase } else { r.n.ask }
     let buttons = [a.save, a.drop, a.cancel]
     let chosen: Option<u64> = .None
+    if e is .KeyDown { .. } { r.by_key = true }
+    if e is .PointerDown { .. } { r.by_key = false }
     match e {
         .PointerMove { x, y } => {
             let _ = host.input.pointer_move(host.tree, x, y)

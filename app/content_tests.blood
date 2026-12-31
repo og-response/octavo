@@ -410,3 +410,73 @@ test "a file dropped after the insert dialog was called off is opened" {
         assert r.dialog is .Some(.Insert { .. })
     }
 }
+
+/// A block is typed over with letters that no font here has, and not yet sent.
+fn Reader.type_unwritable(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    r.enter_text_mode(mut h, mut w)
+    let (x, y) = r.block_spot(h, "Other line")
+    r.click_at(mut h, x, y)
+    r.on_event(mut h, .Text("漢字"))
+}
+
+test "a refused text does not keep the window from closing without it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.type_unwritable(mut h, mut w)
+        r.on_event(mut h, .CloseRequest)
+        let _ = pump(mut r, mut h, mut w)
+        // The refusal came while the question was open: it keeps the keys.
+        assert r.writing is .Some(_) && r.confirm is .Some(_) && h.input.focused == r.n.ask.save
+        r.answer_confirm(mut h, 1)
+        assert r.writing is .None && r.wishes.contains(.Quit)
+        assert !pump(mut r, mut h, mut w).is_empty()
+    }
+}
+
+test "a refused text is said when its field cannot come back" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.type_unwritable(mut h, mut w)
+        r.set_mode(mut h, .Links)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.writing is .None && r.notice is .Some(said) && said.text.contains("漢字")
+    }
+}
+
+test "a signed file asks even when the page of the signature is gone" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let w = Worker.new()
+        let box = "<< /FT /Sig /T (s) /V 9 0 R /Type /Annot /Subtype /Widget /Rect [10 10 90 40] >>"
+        let bytes = octavo.pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< >>",
+            "<< >>",
+            "<< >>",
+            box,
+            "<< /Type /Sig >>",
+        ])
+        std.sys.Fs.write("a.pdf", bytes)?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Change(.Delete([0]))) is .Some(.Changed(_))
+        assert w.take(SAVE.clone()) is .Some(.AskErase { .. })
+    }
+}
+
+test "the keys show their ring in a dialog that the mouse opened" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Running)
+        r.by_key = false
+        r.press_key(mut h, ovel.input.KEY_TAB, ovel.input.MOD_SHIFT)
+        assert r.by_key && h.input.focused == r.n.dialog.bottom
+    }
+}

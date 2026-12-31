@@ -151,7 +151,8 @@ fn write_shown(mut s: Session, path: str, how: SaveHow, choice: Option<bool>) ->
     let (bytes, _) = s.display()?
     let removed = s.removed()
     if removed && choice is .None {
-        let e = octavo.Editor.open(bytes.clone())?
+        // The page that shows the signature may be gone by now.
+        let e = octavo.Editor.open(s.original())?
         if e.is_signed() { return .AskErase { path: path.clone(), fresh: how.fresh } }
     }
     let keep = removed && choice == .Some(false)
