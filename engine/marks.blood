@@ -67,7 +67,7 @@ fn Editor.text_watermark_now(mut e: Editor, pages: [u64], text: str, style: Text
     for i in pages {
         let page = e.page_size(i)?
         let out = std.bytes.Bytes.new()
-        let resources: Vec<Named> = [e.font_resource(font)]
+        let resources: Vec<Named> = [e.page_font(i, font)]
         e.push_alpha(mut out, alpha, alpha, mut resources)
         turned_frame(mut out, page, angle)
         out.push_str("BT\n/${resources[0].name} ")
@@ -102,9 +102,9 @@ fn Editor.picture_watermark_now(mut e: Editor, pages: [u64], bytes: [u8], width:
     let (num, turn) = e.picture_object(bytes)?
     let height = if w == 0 { width } else { width * h.to_f64() / w.to_f64() }
     check_rect(Rect { x0: 0.0, y0: 0.0, x1: width, y1: height })?
-    let name = "OcI$num"
     for i in pages {
         let page = e.page_size(i)?
+        let name = e.free_name(i, "XObject", "OcI", num)
         let out = std.bytes.Bytes.new()
         let resources: Vec<Named> = [Named { kind: "XObject", name: name.clone(), value: ref_value(num) }]
         e.push_alpha(mut out, alpha, alpha, mut resources)
@@ -149,7 +149,7 @@ fn Editor.running_now(mut e: Editor, pages: [u64], texts: Running, style: TextSt
         let page = e.page_size(i)?
         let top = if kind == HEADER { margin } else { page.height - margin - style.size * LINE_HEIGHT }
         let out = std.bytes.Bytes.new()
-        let resources: Vec<Named> = [e.font_resource(font)]
+        let resources: Vec<Named> = [e.page_font(i, font)]
         e.push_alpha(mut out, style.color.a, 255, mut resources)
         out.push_str("BT\n/${resources[0].name} ")
         push_op(mut out, [style.size], "Tf")

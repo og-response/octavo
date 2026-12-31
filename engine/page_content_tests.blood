@@ -57,3 +57,90 @@ test "pictures that show nothing are paid for too" {
 
 /// The first and the last pixel.
 fn Bitmap.ends(b: Bitmap) -> (u32, u32) { (b.pixels[0], b.pixels[b.pixels.len() - 1]) }
+
+/// `n` draws of the picture `P`, `side` points wide and high, in rows with room
+/// between them, from the top again when the page is full.
+fn many_pictures(n: u64, side: u64) -> str {
+    let out = ""
+    let per_row = 200 / (side + 2)
+    for i in 0..n { out.push("q $side 0 0 $side ${i % per_row * (side + 2)} ${i / per_row % (100 / (side + 2)) * (side + 2)} cm /P Do Q ") }
+    out
+}
+
+test "a picture cut into thin strips is one picture" {
+    let content = ""
+    for i in 0..60 { content.push("q 40 0 0 1 10 ${80 - i} cm /P Do Q ") }
+    let d = one_page(content)?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 1
+        assert c.pictures[0].area == Rect { x0: 10.0, y0: 19.0, x1: 50.0, y1: 79.0 }
+        assert c.pictures[0].bitmap.ends() == (0xFF00_00FF, 0x0000_FFFF)
+        assert !c.pictures_left_out
+    }
+}
+
+test "many small pictures all come" {
+    // 500 of 3 points, on a page large enough for them.
+    let d = one_page(many_pictures(500, 3))?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 500
+        assert !c.pictures_left_out
+    }
+}
+
+test "large pictures share the pixels of a page, so that all come" {
+    // Each is 160 by 80 pixels, shown at a quarter of that in points.
+    let samples = ""
+    for _ in 0..12800 { samples.push("80") }
+    let gray = "<< /Type /XObject /Subtype /Image /Width 160 /Height 80 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${samples.len() + 1} >>\nstream\n$samples>\nendstream"
+    let content = ""
+    for i in 0..20 { content.push("q 40 0 0 20 ${i % 4 * 45} ${i / 4 * 20} cm /W Do Q ") }
+    let d = with_pictures(content, gray)?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 64_000)
+        assert c.pictures.len() == 20
+        assert c.picture_pixels <= 64_000
+        assert !c.pictures_left_out
+    }
+}
+
+test "pictures past a limit are reported" {
+    let d = one_page(many_pictures(5000, 2))?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 100_000_000)
+        assert c.pictures.len() == 4096
+        assert c.pictures_left_out
+        // And past the pixels asked for.
+        let few = one_page(many_pictures(3, 30))?
+        assert few.read_content(0, 1000).pictures_left_out
+        assert few.read_content(0, 0).pictures_left_out
+        assert !few.read_content(0, 100_000).pictures_left_out
+    }
+}
+
+test "a picture cut by the page is only what the page shows" {
+    // The left half, then nothing of it at all.
+    let d = one_page("q 10 30 20 20 re W n 40 0 0 20 10 30 cm /P Do Q q 100 30 20 20 re W n 40 0 0 20 10 30 cm /P Do Q")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 1
+        assert c.pictures[0].area == Rect { x0: 10.0, y0: 50.0, x1: 30.0, y1: 70.0 }
+        assert c.pictures[0].bitmap.width == 20 && c.pictures[0].bitmap.height == 20
+        assert c.pictures[0].bitmap.ends() == (0xFF00_00FF, 0xFF00_00FF)
+    }
+}
+
+test "a picture cut to a shape is white outside of it, until the state comes back" {
+    // A triangle under the diagonal, and after it the whole picture.
+    let d = one_page("q 10 30 m 50 30 l 10 50 l h W n 40 0 0 20 10 30 cm /P Do Q q 40 0 0 20 100 30 cm /P Do Q")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 2
+        let cut = c.pictures[0].bitmap
+        assert cut.pixels[cut.width.to_u64() - 1] == 0xFFFF_FFFF
+        assert cut.pixels[cut.pixels.len() - cut.width.to_u64()] == 0xFF00_00FF
+        assert c.pictures[1].bitmap.ends() == (0xFF00_00FF, 0x0000_FFFF)
+    }
+}

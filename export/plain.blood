@@ -48,8 +48,13 @@ fn write_html(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
                 3 => "h3"
                 _ => "p"
             }
-            out.push_str("<$tag dir=\"auto\">")
-            for s in paragraph_of(b) {
+            let spans = paragraph_of(b)
+            // The cells of a row are kept apart by tabs, which a browser would take together.
+            let row = false
+            for s in spans { if s.text.contains("\t") { row = true } }
+            let kept = if row { " style=\"white-space:pre-wrap\"" } else { "" }
+            out.push_str("<$tag dir=\"auto\"$kept>")
+            for s in spans {
                 let bold = s.style.bold && b.heading == 0
                 let color = ink(s.style.color)
                 if bold { out.push_str("<b>") }

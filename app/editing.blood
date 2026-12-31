@@ -121,7 +121,8 @@ fn Reader.save(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.ask_worker(.Save { path: r.path.clone(), fresh: false, flatten: r.flatten })
 }
 
-fn Reader.save_as(mut r: Reader) {
+fn Reader.save_as(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.end_writing(mut host, true)
     if !r.has_pages() || r.saving { return }
     r.ask_save(.SaveAs, "Save as", r.name.clone(), "pdf")
 }
@@ -140,7 +141,7 @@ fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // The question about the signature is answered first.
-    if r.erase_ask is .Some(_) { return }
+    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
     // A text that is still being typed counts, once it is on its page.
     r.end_writing(mut host, true)
     if r.after == .Some(.Quit) {
@@ -210,6 +211,7 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     let zoom = r.sheets.zoom
     let at_field = if r.field_at is .Some(at) && at.field < r.fields.len() { r.fields[at.field].name.clone() } else { "" }
     r.items = c.items.clone()
+    r.told_items = c.items.clone()
     r.fields = c.fields.clone()
     // What was picked meanwhile stays picked.
     // A drawing is not picked: the next stroke is to start anywhere.

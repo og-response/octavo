@@ -42,13 +42,16 @@ pub struct PageContent {
     /// How many of the pixels asked for the pictures took, also the ones that
     /// showed nothing.
     pub picture_pixels: u64
+    /// Pictures of the page are missing, or came out much coarser than the page
+    /// shows them: there were too many of them, or too large ones.
+    pub pictures_left_out: bool
 }
 
 /// Pictures of one page.
-const MAX_PAGE_PICTURES: u64 = 256
+const MAX_PAGE_PICTURES: u64 = 4096
 /// Times that the pictures of one page are looked at, so that a page which
 /// draws one a million times ends.
-const MAX_PICTURE_DRAWS: u64 = 1024
+const MAX_PICTURE_DRAWS: u64 = 20_000
 /// Pixels of a source that count as one kept pixel.
 const SOURCE_PIXELS_PER_PAID: f64 = 16.0
 /// Pixels of one picture that is kept.
@@ -57,26 +60,200 @@ const MAX_KEPT_PIXELS: f64 = 8_000_000.0
 const MAX_PICTURE_SCALE: f64 = 4.0
 /// Points. A picture with a side below this is a line or a dot.
 const MIN_PICTURE_SIDE: f64 = 2.0
+/// A strip is at least this many times longer than it is thick.
+const STRIP_RATIO: f64 = 8.0
+/// Points. Strips of one picture meet closer than this.
+const STRIP_GAP: f64 = 0.5
+
+/// The pictures of a page while it is read. The page runs once to see where
+/// they are, and once more to draw them, when it is known how many pixels each
+/// may take.
+struct PictureShots {
+    /// The second run, which draws them.
+    painting: bool
+    /// Times that a picture was shown in this run.
+    draws: u64
+    /// What the first run saw at each of them, `.None` for what shows nothing.
+    seen: Vec<Option<Shot>>
+    /// Which of `frames` each of them is drawn into.
+    frame_of: Vec<Option<u64>>
+    frames: Vec<Frame>
+    left_out: bool
+}
+
+/// A picture as the page shows it once.
+@derive(Copy)
+struct Shot {
+    area: Rect
+    /// Pixels for each point, as far as its own pixels go.
+    scale: f64
+    /// What reading its source costs, in kept pixels.
+    read: u64
+}
+
+/// A picture that is kept: one shot, or the strips of a picture that was cut.
+struct Frame {
+    area: Rect
+    scale: f64
+    read: u64
+    canvas: Option<Canvas>
+}
+
+fn PictureShots.new() -> PictureShots {
+    PictureShots { painting: false, draws: 0, seen: [], frame_of: [], frames: [], left_out: false }
+}
 
 /// What page `index` says, how that looks, and its pictures as far as they
 /// fit in `picture_pixels` pixels altogether.
 pub fn Document.read_content(mut d: Document, index: u64, picture_pixels: u64) -> PageContent needs { SystemFonts } {
     d.make_room()
-    d.painter.start(0, 0, d.to_picture(index, 1.0))
-    d.painter.reader.start(d.page_size(index))
-    d.painter.reader.pixels_left = picture_pixels
-    d.run_page(index)
+    d.painter.reader.shots = PictureShots.new()
+    d.read_page(index)
     let styles = std.mem.take(mut d.painter.reader.styles)
-    let pictures = std.mem.take(mut d.painter.reader.pictures)
-    let spent = picture_pixels - d.painter.reader.pixels_left
-    d.painter.reader.pixels_left = 0
-    PageContent { text: d.painter.reader.finish(), styles, pictures, picture_pixels: spent }
+    let text = d.painter.reader.finish()
+    let spent = d.painter.reader.shots.plan(picture_pixels)
+    if !d.painter.reader.shots.frames.is_empty() {
+        d.painter.reader.shots.painting = true
+        d.painter.reader.shots.draws = 0
+        d.read_page(index)
+        let _ = d.painter.reader.finish()
+    }
+    let shots = std.mem.replace(mut d.painter.reader.shots, PictureShots.new())
+    let pictures: Vec<PagePicture> = []
+    let left_out = shots.left_out
+    for frame in move shots.frames {
+        let area = frame.area
+        let .Some(canvas) = std.mem.replace(mut frame.canvas, .None) else { continue }
+        let bitmap = std.mem.replace(mut canvas.bitmap, Bitmap { width: 0, height: 0, pixels: [] })
+        // One that is all white, or that could not be drawn, shows nothing.
+        for px in bitmap.pixels {
+            if px != 0xFFFF_FFFF {
+                pictures.push(PagePicture { area, bitmap })
+                break
+            }
+        }
+    }
+    PageContent { text, styles, pictures, picture_pixels: spent, pictures_left_out: left_out }
 }
 
-/// Keep the picture `id`, which the page shows now.
+fn Document.read_page(mut d: Document, index: u64) needs { SystemFonts } {
+    d.painter.start(0, 0, d.to_picture(index, 1.0))
+    let size = d.page_size(index)
+    d.painter.reader.start(size)
+    // The canvas is empty; the clip still has the page, to follow what it cuts.
+    d.painter.state.clip.area = Box { x0: 0, y0: 0, x1: whole_side(size.width), y1: whole_side(size.height) }
+    d.run_page(index)
+}
+
+fn whole_side(points: f64) -> i32 { points.max(0.0).min(MAX_SIDE).ceil().to_i32() }
+
+/// Join the shots into frames and share out `pixels` among them. Says how many
+/// of the pixels they take.
+fn PictureShots.plan(mut s: PictureShots, pixels: u64) -> u64 {
+    // The frames of all shots, strips that meet in one.
+    let frames: Vec<Frame> = []
+    let frame_of: Vec<Option<u64>> = []
+    let before: Option<Rect> = .None
+    for seen in s.seen {
+        let .Some(shot) = seen else {
+            frame_of.push(.None)
+            continue
+        }
+        if before is .Some(b) && strips_meet(b, shot.area) {
+            let last = frames.len() - 1
+            let a = frames[last].area
+            frames[last].area = Rect { x0: a.x0.min(shot.area.x0), y0: a.y0.min(shot.area.y0), x1: a.x1.max(shot.area.x1), y1: a.y1.max(shot.area.y1) }
+            frames[last].scale = frames[last].scale.max(shot.scale)
+            frames[last].read += shot.read
+        } else {
+            frames.push(Frame { area: shot.area, scale: shot.scale, read: shot.read, canvas: .None })
+        }
+        frame_of.push(.Some(frames.len() - 1))
+        before = .Some(shot.area)
+    }
+    // Lines and dots are none, and past the most pictures of a page are none.
+    let kept: Vec<Option<u64>> = []
+    let wanted: Vec<Frame> = []
+    let all: f64 = 0.0
+    for frame in move frames {
+        let (w, h) = (frame.area.width(), frame.area.height())
+        if w < MIN_PICTURE_SIDE || h < MIN_PICTURE_SIDE {
+            kept.push(.None)
+        } else if wanted.len() >= MAX_PAGE_PICTURES {
+            kept.push(.None)
+            s.left_out = true
+        } else {
+            frame.scale = frame.scale.min((MAX_KEPT_PIXELS / (w * h)).sqrt()).min(MAX_SIDE / w.max(h))
+            all += w * h * frame.scale * frame.scale
+            kept.push(.Some(wanted.len()))
+            wanted.push(move frame)
+        }
+    }
+    // Each takes its share of what is left, and at least a pixel for each point
+    // while there is that much.
+    let left = pixels
+    let drawn: u64 = 0
+    for frame in mut wanted {
+        let area = frame.area.width() * frame.area.height()
+        let full = area * frame.scale * frame.scale
+        let least = area * frame.scale.min(1.0) * frame.scale.min(1.0)
+        let share = left.to_f64() * full / all.max(full)
+        all -= full
+        if left == 0 {
+            s.left_out = true
+            continue
+        }
+        let most = share.max(least).min(left.to_f64())
+        if most < full { frame.scale = (most / area).sqrt() }
+        if most < least { s.left_out = true }
+        let (width, height) = frame.size()
+        // Every draw pays, seen or not: else a page can draw white for ever. A
+        // large source costs time to read however small it shows.
+        let cost = std.num.max(width.to_u64() * height.to_u64(), frame.read)
+        left -= std.num.min(cost, left)
+        drawn += 1
+    }
+    // The ones without pixels are the last, and have no frame.
+    wanted.truncate(drawn)
+    for i in 0..frame_of.len() {
+        if frame_of[i] is .Some(f) {
+            frame_of[i] = if kept[f] is .Some(at) && at < drawn { .Some(at) } else { .None }
+        }
+    }
+    s.frame_of = move frame_of
+    s.frames = move wanted
+    pixels - left
+}
+
+fn Frame.size(f: Frame) -> (u32, u32) {
+    ((f.area.width() * f.scale).floor().max(1.0).to_u32(), (f.area.height() * f.scale).floor().max(1.0).to_u32())
+}
+
+fn close_by(a: f64, b: f64) -> bool { (a - b).abs() <= STRIP_GAP }
+
+/// Whether two areas are strips of one picture: as wide as each other and one
+/// under the other, or as high and side by side.
+fn strips_meet(a: Rect, b: Rect) -> bool {
+    let rows = close_by(a.x0, b.x0) && close_by(a.x1, b.x1) && a.height() * STRIP_RATIO <= a.width() && b.height() * STRIP_RATIO <= b.width()
+    if rows && b.y0 <= a.y1 + STRIP_GAP && b.y1 >= a.y0 - STRIP_GAP { return true }
+    let columns = close_by(a.y0, b.y0) && close_by(a.y1, b.y1) && a.width() * STRIP_RATIO <= a.height() && b.width() * STRIP_RATIO <= b.height()
+    columns && b.x0 <= a.x1 + STRIP_GAP && b.x1 >= a.x0 - STRIP_GAP
+}
+
+/// The page shows the picture `id` now: take note of it, or draw it.
 fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) {
-    if p.reader.pixels_left == 0 || p.reader.pictures.len() >= MAX_PAGE_PICTURES || p.reader.draws >= MAX_PICTURE_DRAWS { return }
-    p.reader.draws += 1
+    if p.reader.shots.painting {
+        p.paint_shot(mut file, id, resources)
+    } else if p.reader.shots.draws >= MAX_PICTURE_DRAWS {
+        p.reader.shots.left_out = true
+    } else {
+        p.reader.shots.draws += 1
+        let shot = p.shot_of(mut file, id)
+        p.reader.shots.seen.push(shot)
+    }
+}
+
+fn Painter.shot_of(p: Painter, mut file: File, id: pdf.ObjId) -> Option<Shot> {
     let m = p.state.ctm
     let xs = [m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c]
     let ys = [m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d]
@@ -87,33 +264,66 @@ fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
         y1: ys[0].max(ys[1]).max(ys[2]).max(ys[3]).min(p.reader.height)
     }
     let (w, h) = (area.width(), area.height())
-    if !(w >= MIN_PICTURE_SIDE && h >= MIN_PICTURE_SIDE) { return }
+    let shown = area.intersect(p.state.shown)
+    if !(shown.x1 > shown.x0 && shown.y1 > shown.y0) { return .None }
     // No finer than its own pixels.
     let own_width = file.get_number(id, "Width") ?? 0.0
     let own_height = file.get_number(id, "Height") ?? 0.0
     let own = (own_width * own_height / (w * h)).sqrt()
-    let most = MAX_KEPT_PIXELS.min(p.reader.pixels_left.to_f64())
-    let scale = own.max(1.0).min(MAX_PICTURE_SCALE).min((most / (w * h)).sqrt()).min(MAX_SIDE / w.max(h))
-    let (width, height) = ((w * scale).floor().max(1.0).to_u32(), (h * scale).floor().max(1.0).to_u32())
-    // Every draw pays, seen or not: else a page can draw white for ever. A
-    // large source costs time to read however small it shows.
-    let cost = std.num.max(width.to_u64() * height.to_u64(), whole(own_width * own_height / SOURCE_PIXELS_PER_PAID))
-    p.reader.pixels_left -= std.num.min(cost, p.reader.pixels_left)
-    let canvas = std.mem.replace(mut p.canvas, Canvas.new(width, height))
+    let scale = own.max(1.0).min(MAX_PICTURE_SCALE)
+    .Some(Shot { area: shown, scale, read: whole(own_width * own_height / SOURCE_PIXELS_PER_PAID) })
+}
+
+/// Draw the picture `id` into the frame that was planned for this time.
+fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) {
+    let n = p.reader.shots.draws
+    p.reader.shots.draws += 1
+    if n >= p.reader.shots.frame_of.len() { return }
+    let .Some(f) = p.reader.shots.frame_of[n] else { return }
+    let area = p.reader.shots.frames[f].area
+    let scale = p.reader.shots.frames[f].scale
+    let (width, height) = p.reader.shots.frames[f].size()
+    let drawing = std.mem.replace(mut p.reader.shots.frames[f].canvas, .None).unwrap_or(Canvas.new(width, height))
+    let canvas = std.mem.replace(mut p.canvas, move drawing)
     let (ctm, clip) = (p.state.ctm, p.state.clip)
     p.state.ctm = ctm.then(Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale })
-    p.state.clip = Clip { area: p.canvas.area(), mask: NO_MASK }
+    // What the page's clip leaves of the frame.
+    let .Some(shot) = p.reader.shots.seen[n] else { return }
+    let part = Box {
+        x0: ((shot.area.x0 - area.x0) * scale + 0.001).floor().to_i32()
+        y0: ((shot.area.y0 - area.y0) * scale + 0.001).floor().to_i32()
+        x1: ((shot.area.x1 - area.x0) * scale - 0.001).ceil().to_i32()
+        y1: ((shot.area.y1 - area.y0) * scale - 0.001).ceil().to_i32()
+    }
+    p.state.clip = Clip { area: p.canvas.area().intersect(part), mask: NO_MASK }
+    p.canvas.masks.clear()
+    if clip.mask != NO_MASK && !p.state.clip.area.is_empty() {
+        p.canvas.masks.push(sampled(canvas.masks[clip.mask.to_u64()], p.state.clip.area, area, scale))
+        p.state.clip.mask = 0
+    }
     p.reader.on = false
     p.draw_picture(mut file, id, resources, true)
     p.reader.on = true
     p.state.ctm = ctm
     p.state.clip = clip
-    let bitmap = std.mem.replace(mut p.canvas, canvas).bitmap
-    // One that is all white, or that could not be drawn, shows nothing.
-    for px in bitmap.pixels {
-        if px != 0xFFFF_FFFF {
-            p.reader.pictures.push(PagePicture { area, bitmap })
-            return
+    if file.unpacked > MAX_UNPACKED { p.reader.shots.left_out = true }
+    p.reader.shots.frames[f].canvas = .Some(std.mem.replace(mut p.canvas, move canvas))
+}
+
+/// The mask of a clip of the page, at a pixel for each point, over the pixels
+/// `part` of a frame that shows `area` of it at `scale`.
+fn sampled(page: Mask, part: Box, area: Rect, scale: f64) -> Mask {
+    let m = Mask.new(part)
+    let at: u64 = 0
+    for py in part.y0..part.y1 {
+        let y = (area.y0 + (py.to_f64() + 0.5) / scale).floor().to_i32()
+        for px in part.x0..part.x1 {
+            let x = (area.x0 + (px.to_f64() + 0.5) / scale).floor().to_i32()
+            if x >= page.area.x0 && x < page.area.x1 && y >= page.area.y0 && y < page.area.y1 {
+                m.cover[at] = page.cover[page.row(y) + (x - page.area.x0).to_u64()]
+            }
+            at += 1
         }
     }
+    m
 }

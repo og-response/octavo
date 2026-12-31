@@ -53,7 +53,7 @@ fn Worker.start_export(mut w: Worker, move job: ExportJob) -> Option<Told> needs
         w.session = .Some(s)
         bytes
     } else {
-        .Ok(w.source.clone())
+        .Ok(if w.document is .Some(d) { d.data() } else { [] })
     }
     let made: Result<octavo.Document, str> = match shown {
         .Ok(bytes) => try {

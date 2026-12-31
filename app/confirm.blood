@@ -45,6 +45,7 @@ fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3
 
 fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to ${r.name}?", ["Otherwise they are lost.", ""])
+    place_question(mut host, r.n.over, r.over_ask is .Some(_), "The file changed on disk", ["Another program saved it since.", "Replacing it loses those changes."])
     place_question(mut host, r.n.erase, r.erase_ask is .Some(_), "Erase removed content?", ["Erasing breaks the signature.", "Keeping leaves it in the file."])
 }
 
@@ -76,7 +77,8 @@ fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str
 /// An event while a question is open: only its buttons answer.
 fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     let erases = r.erase_ask is .Some(_)
-    let a = if erases { r.n.erase } else { r.n.ask }
+    let over = r.over_ask is .Some(_)
+    let a = if erases { r.n.erase } else if over { r.n.over } else { r.n.ask }
     let buttons = [a.save, a.drop, a.cancel]
     let chosen: Option<u64> = .None
     if e is .KeyDown { .. } { r.by_key = true }
@@ -105,7 +107,43 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
         _ => {}
     }
     let .Some(which) = chosen else { return }
-    if erases { r.answer_erase(mut host, which) } else { r.answer_confirm(mut host, which) }
+    if erases { r.answer_erase(mut host, which) } else if over { r.answer_overwrite(mut host, which) } else { r.answer_confirm(mut host, which) }
+}
+
+/// Another program saved the file: the save waits for an answer.
+fn Reader.ask_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
+    r.saving = true
+    r.over_ask = .Some(path.clone())
+    // Asked to close meanwhile: this question comes first, and saving was meant.
+    if std.mem.replace(mut r.confirm, .None) is .Some(after) {
+        r.after = .Some(after)
+        r.keeping = true
+        r.discard = false
+    }
+    r.card = .None
+    r.dialog = .None
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_confirm(mut host)
+    // Enter loses nothing.
+    host.input.focus(r.n.over.drop)
+}
+
+/// Button `which`: 0 replaces, 1 asks for another name, 2 saves nothing.
+fn Reader.answer_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
+    let .Some(path) = std.mem.replace(mut r.over_ask, .None) else { return }
+    host.input.focus(NONE)
+    r.place_confirm(mut host)
+    if which == 0 {
+        r.ask_worker(.Overwrite(path.clone()))
+        return r.ask_worker(.Save { path: path.clone(), fresh: false, flatten: r.flatten })
+    }
+    r.saving = false
+    r.save_again = false
+    r.after = .None
+    if which == 1 { return r.save_as(mut host) }
+    r.say(.Done, "Not saved", .None)
 }
 
 /// The save waits for an answer, so nothing else is written meanwhile.

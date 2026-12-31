@@ -149,7 +149,7 @@ fn export(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio 
     }
     let d = octavo.Document.open(std.sys.Fs.read(args[1])?)?
     let written = octavo_export.export(mut d, format, args[2], options)?
-    if written.pictures_left_out { std.sys.Stdio.eprintln("octavo: there were too many pictures, the last pages have none") }
+    if written.pictures_left_out { std.sys.Stdio.eprintln("octavo: there were too many or too large pictures, some are missing or coarse") }
     let files = written.files.len()
     std.sys.Stdio.write_out("${written.pages} pages, $files file(s), the first ${written.files[0]}\n")?
 }

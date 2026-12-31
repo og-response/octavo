@@ -165,6 +165,7 @@ fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> b
     p.canvas.color = p.state.fill
     p.canvas.alpha = p.state.fill_alpha
     p.canvas.mask = p.state.clip.mask
+    p.canvas.multiply = p.state.multiply
     p.canvas.stamp(p.glyphs.cover.view_of()[g.at..], g.area, x.floor().to_i32(), y.floor().to_i32(), p.state.clip.area)
     true
 }

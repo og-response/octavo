@@ -18,6 +18,8 @@ struct Fit {
 }
 
 fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    // Cells stay in boxes of their own, where the page has them.
+    pages.rows = false
     let zip = Zip.new()
     let first = doc.page_size(pages.next)
     // Shrink or grow a page whose sides no slide can have.

@@ -88,6 +88,8 @@ pub struct Canvas {
     /// The color of the spans, `0xRRGGBBFF`, and how opaque it is, 0 to 255.
     pub color: u32
     pub alpha: u32
+    /// Multiply what lies under the spans with them instead of covering it.
+    pub multiply: bool
     pub paint: Paint
     pub picture: Pixmap
     /// The pixels of the paint for one span.
@@ -101,6 +103,7 @@ pub fn Canvas.new(width: u32, height: u32) -> Canvas {
         mask: NO_MASK
         color: 0x0000_00FF
         alpha: 255
+        multiply: false
         paint: .Plain
         picture: Pixmap.empty()
         line: []
@@ -149,6 +152,36 @@ fn over_clear(dst: u32, src: u32, alpha: u32) -> u32 {
     ((s & 0xFFFF_FF00) + rb + g) | 0xFF
 }
 
+/// The color `src` times the opaque `dst`, channel by channel.
+@inline(always)
+@overflow(wrap)
+fn times(dst: u32, src: u32) -> u32 {
+    let r = scale255(dst >> 24, src >> 24)
+    let g = scale255(dst >> 16 & 0xFF, src >> 16 & 0xFF)
+    let b = scale255(dst >> 8 & 0xFF, src >> 8 & 0xFF)
+    r << 24 | g << 16 | b << 8 | 0xFF
+}
+
+/// `color` over the opaque `dst` at `alpha` of 0 to 255, multiplied with it
+/// first when `multiply`.
+@inline(always)
+fn laid(dst: u32, color: u32, alpha: u32, multiply: bool) -> u32 {
+    over(dst, if multiply { times(dst, color) } else { color }, alpha)
+}
+
+/// `src`, whose color is times its opacity, multiplied with the opaque `dst`.
+@inline(always)
+@overflow(wrap)
+fn times_clear(dst: u32, src: u32, alpha: u32) -> u32 {
+    let s = mix(0, src, alpha + (alpha >> 7))
+    // Where `src` shows nothing, `dst` stays as it is.
+    let rest = 255 - (s & 0xFF)
+    let r = scale255(dst >> 24, std.num.min((s >> 24) + rest, 255))
+    let g = scale255(dst >> 16 & 0xFF, std.num.min((s >> 16 & 0xFF) + rest, 255))
+    let b = scale255(dst >> 8 & 0xFF, std.num.min((s >> 8 & 0xFF) + rest, 255))
+    r << 24 | g << 16 | b << 8 | 0xFF
+}
+
 impl Sink for Canvas {
     @overflow(wrap)
     fn span(mut s: Canvas, y: i32, x0: i32, x1: i32, cover: u32) {
@@ -158,6 +191,10 @@ impl Sink for Canvas {
         let color = s.color
         if s.paint is .Picture(p) {
             s.picture_span(p, y, x0, n, alpha)
+            return
+        }
+        if s.multiply {
+            s.multiply_span(y, x0, n, alpha)
             return
         }
         if s.mask == NO_MASK {
@@ -177,6 +214,22 @@ impl Sink for Canvas {
     }
 }
 
+/// Multiply `n` pixels from `x` on with the color.
+@overflow(wrap)
+fn Canvas.multiply_span(mut c: Canvas, y: i32, x: i32, n: u64, alpha: u32) {
+    let at = y.to_u64() * c.bitmap.width.to_u64() + x.to_u64()
+    let color = c.color
+    let row = c.bitmap.pixels.items.slice_mut(at, at + n)
+    if c.mask == NO_MASK {
+        for i in 0..n { row[i] = over(row[i], times(row[i], color), alpha) }
+        return
+    }
+    let m = c.masks[c.mask.to_u64()]
+    let from = m.row(y) + (x - m.area.x0).to_u64()
+    let through = m.cover.view_of()[from..(from + n)]
+    for i in 0..n { row[i] = over(row[i], times(row[i], color), scale255(through[i].to_u32(), alpha)) }
+}
+
 /// Draw `n` pixels of the picture from `x` on.
 @overflow(wrap)
 fn Canvas.picture_span(mut c: Canvas, p: Placement, y: i32, x: i32, n: u64, alpha: u32) {
@@ -188,6 +241,17 @@ fn Canvas.picture_span(mut c: Canvas, p: Placement, y: i32, x: i32, n: u64, alph
     let at = y.to_u64() * c.bitmap.width.to_u64() + x.to_u64()
     let row = c.bitmap.pixels.items.slice_mut(at, at + n)
     let line = c.line.view_of()[..n]
+    if c.multiply {
+        if c.mask == NO_MASK {
+            for i in 0..n { row[i] = times_clear(row[i], line[i], alpha) }
+            return
+        }
+        let m = c.masks[c.mask.to_u64()]
+        let from = m.row(y) + (x - m.area.x0).to_u64()
+        let through = m.cover.view_of()[from..(from + n)]
+        for i in 0..n { row[i] = times_clear(row[i], line[i], scale255(through[i].to_u32(), alpha)) }
+        return
+    }
     if c.mask != NO_MASK {
         let m = c.masks[c.mask.to_u64()]
         let from = m.row(y) + (x - m.area.x0).to_u64()
@@ -236,7 +300,7 @@ pub fn Canvas.stamp(mut c: Canvas, cover: [u8], area: Box, x: i32, y: i32, clip:
     if shown.is_empty() { return }
     let width = (placed.x1 - placed.x0).to_u64()
     let n = (shown.x1 - shown.x0).to_u64()
-    let (color, alpha) = (c.color, c.alpha)
+    let (color, alpha, multiply) = (c.color, c.alpha, c.multiply)
     for row in shown.y0..shown.y1 {
         let from = (row - placed.y0).to_u64() * width + (shown.x0 - placed.x0).to_u64()
         let through = cover[from..(from + n)]
@@ -244,7 +308,7 @@ pub fn Canvas.stamp(mut c: Canvas, cover: [u8], area: Box, x: i32, y: i32, clip:
         let pixels = c.bitmap.pixels.items.slice_mut(at, at + n)
         if c.mask == NO_MASK {
             for i in 0..pixels.len() {
-                if through[i] != 0 { pixels[i] = over(pixels[i], color, scale255(through[i].to_u32(), alpha)) }
+                if through[i] != 0 { pixels[i] = laid(pixels[i], color, scale255(through[i].to_u32(), alpha), multiply) }
             }
             continue
         }
@@ -253,7 +317,7 @@ pub fn Canvas.stamp(mut c: Canvas, cover: [u8], area: Box, x: i32, y: i32, clip:
         let clipped = m.cover.view_of()[start..(start + n)]
         for i in 0..pixels.len() {
             if through[i] == 0 { continue }
-            pixels[i] = over(pixels[i], color, scale255(scale255(through[i].to_u32(), clipped[i].to_u32()), alpha))
+            pixels[i] = laid(pixels[i], color, scale255(scale255(through[i].to_u32(), clipped[i].to_u32()), alpha), multiply)
         }
     }
 }

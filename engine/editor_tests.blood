@@ -152,3 +152,72 @@ test "an encrypted file stays refused" {
     let text = std.text.from_utf8_lossy(file)
     assert (try Editor.open(std.bytes.of_str(text.replace("/Size 3", "/Size 3 /Encrypt 1 0 R")))).is_err()
 }
+
+/// `three_pages` with other words for the parents of its pages and nodes.
+fn parented(root_kid: str, node: str, leaf: str) -> Vec<u8> {
+    let red = "1 0 0 rg 0 0 10 10 re f"
+    let green = "0 1 0 rg 0 0 10 10 re f"
+    let blue = "0 0 1 rg 0 0 10 10 re f"
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 /MediaBox [0 0 60 40] >>",
+        "<< /Type /Page $root_kid /Rotate 90 /Contents 6 0 R >>",
+        "<< /Type /Pages $node /Kids [5 0 R 9 0 R] /Count 2 /Resources << >> >>",
+        "<< /Type /Page $leaf /Contents 7 0 R >>",
+        "<< /Length ${red.len()} >>\nstream\n$red\nendstream",
+        "<< /Length ${green.len()} >>\nstream\n$green\nendstream",
+        "<< /Length ${blue.len()} >>\nstream\n$blue\nendstream",
+        "<< /Type /Page $leaf /Contents 8 0 R /MediaBox [0 0 80 40] >>",
+        "<< /Title (Three) >>",
+    ])
+}
+
+test "a new file keeps the pages when their parents are missing or wrong" {
+    for (root_kid, node, leaf) in [
+        ("", "", ""),
+        ("/Parent 2 0 R", "/Parent 2 0 R", ""),
+        ("/Parent 1 0 R", "/Parent 1 0 R", "/Parent 1 0 R"),
+        ("/Parent 99 0 R", "/Parent 99 0 R", "/Parent 6 0 R"),
+        ("/Parent 4 0 R", "/Parent 2 0 R", "/Parent 2 0 R"),
+    ] {
+        let e = Editor.open(parented(root_kid, node, leaf))?
+        let out = e.save_compact()?
+        assert pages_of(out.clone())? == original_pages()
+        // The new file says rightly what stands above what.
+        let again = Editor.open(out)?
+        assert again.parents_hold()
+    }
+}
+
+/// Whether each page leads up to the root of the tree through its parents.
+fn Editor.parents_hold(mut e: Editor) -> bool {
+    let (_, _, catalog) = e.catalog()
+    let .Ref { num: root, .. } = value_in(catalog, "Pages") else { return false }
+    for i in 0..e.pages.len() {
+        let num = e.pages[i].num
+        for _ in 0..8u64 {
+            if num == root { break }
+            let parent = value_in(entries_of(e.load(num)), "Parent")
+            let .Ref { num: up, .. } = parent else { return false }
+            let kids = items_of(e.lookup(entries_of(e.load(up)), "Kids"))
+            let listed = false
+            for kid in kids { if kid is .Ref { num: n, .. } && n == num { listed = true } }
+            if !listed { return false }
+            num = up
+        }
+        if num != root { return false }
+    }
+    true
+}
+
+test "a written file is taken only with its pages" {
+    let file = three_pages()
+    assert with_pages(file, [3, 5, 9]) is .Some(_)
+    // One is missing, or stands elsewhere, or the tree names nothing.
+    assert with_pages(file, [3, 5]) is .None && with_pages(file, [5, 3, 9]) is .None
+    let empty = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [null null] /Count 2 >>",
+    ])
+    assert with_pages(empty, [3, 4]) is .None
+}

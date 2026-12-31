@@ -154,14 +154,22 @@ fn Editor.increment(mut e: Editor, old: [Entry], as_stream: bool, previous: u64,
     out.into_vec()
 }
 
+/// The file in `out` when a reader finds in it the pages with the numbers
+/// `nums`, in that order.
+fn with_pages(out: [u8], nums: [u32]) -> Option<pdf.Doc> {
+    let opened = try pdf.parse_doc(out)
+    let .Ok(doc) = opened else { return .None }
+    let listed = try pdf.collect_pages(out, mut doc)
+    let .Ok(pages) = listed else { return .None }
+    if pages.len() != nums.len() { return .None }
+    for i in 0..pages.len() { if pages[i].obj_num != nums[i] { return .None } }
+    .Some(doc)
+}
+
 /// Whether a reader finds the pages and every changed object in `out`.
 fn Editor.reads_back(e: Editor, out: [u8]) -> bool {
-    let opened = try pdf.parse_doc(out)
-    let .Ok(doc) = opened else { return false }
-    let listed = try pdf.collect_pages(out, mut doc)
-    let .Ok(pages) = listed else { return false }
-    if pages.len() != e.pages.len() { return false }
-    for i in 0..pages.len() { if pages[i].obj_num != e.pages[i].num { return false } }
+    let nums: Vec<u32> = [p.num for p in e.pages]
+    let .Some(doc) = with_pages(out, nums) else { return false }
     for num in e.objects.keys() {
         if (try pdf.get_obj(out, mut doc, num)).is_err() { return false }
     }
@@ -233,8 +241,9 @@ fn Editor.renamed_entries(mut e: Editor, mut c: Copying, d: [Entry]) -> Vec<Entr
     out
 }
 
-/// A new file from a catalog and all that it leads to.
-fn Editor.write_new(mut e: Editor, mut c: Copying, catalog: [Entry], with_info: bool) -> Vec<u8> fails { EditError } {
+/// A new file from a catalog and all that it leads to. `pages` are the old
+/// numbers of the pages that it must have.
+fn Editor.write_new(mut e: Editor, mut c: Copying, catalog: [Entry], pages: [u32], with_info: bool) -> Vec<u8> fails { EditError } {
     let out = std.bytes.Bytes.new()
     out.push_str("%PDF-")
     let version = e.file.doc.version
@@ -269,31 +278,46 @@ fn Editor.write_new(mut e: Editor, mut c: Copying, catalog: [Entry], with_info: 
     write_dict(mut out, trailer, .None)
     out.push_byte('\n')
     push_end(mut out, table_at)
-    out.into_vec()
+    let written = out.into_vec()
+    // A file without its pages must never take the place of a good one.
+    let nums: Vec<u32> = []
+    for num in pages { nums.push(c.numbers.lookup(num) ?? 0) }
+    if with_pages(written, nums) is .None { fail refused("the new file would lose pages") }
+    written
 }
 
 /// The whole document in a new file.
 fn Editor.rewrite_all(mut e: Editor) -> Vec<u8> fails { EditError } {
     let c = Copying.new(Map.new<u32, Changed>())
-    for i in 0..e.pages.len() { c.kept.insert(e.pages[i].num) }
+    let pages: Vec<u32> = [p.num for p in e.pages]
+    for num in pages { c.kept.insert(num) }
     let (_, _, catalog) = e.catalog()
     if value_in(catalog, "Pages") is .Ref { num, .. } {
         c.kept.insert(num)
-        // Nodes under the root go on while a page names one of them as its parent.
-        if !e.rebuilt { e.keep_nodes(mut c) }
+        // A tree that was not written anew may have nodes under its root.
+        if !e.rebuilt { e.keep_nodes(mut c, num) }
     }
-    e.write_new(mut c, catalog, true)?
+    e.write_new(mut c, catalog, pages, true)?
 }
 
-/// Keep the nodes of the tree of pages that stand above the pages.
-fn Editor.keep_nodes(mut e: Editor, mut c: Copying) {
-    for i in 0..e.pages.len() {
-        let dict = entries_of(e.load(e.pages[i].num))
-        let parent = value_in(dict, "Parent")
-        for _ in 0..MAX_REFERENCES {
-            let .Ref { num, .. } = parent else { break }
-            if !c.kept.insert(num) { break }
-            parent = value_in(entries_of(e.load(num)), "Parent")
+/// Keep the nodes of the tree of pages under `root`, as the lists of their
+/// kids name them. What a page or a node says of its parent may be missing or
+/// wrong, so the new file takes that from the lists as well.
+fn Editor.keep_nodes(mut e: Editor, mut c: Copying, root: u32) {
+    let nodes: Vec<u32> = [root]
+    let k: u64 = 0
+    while k < nodes.len() {
+        let up = nodes[k]
+        k += 1
+        let node = entries_of(e.load(up))
+        for kid in items_of(e.lookup(node, "Kids")) {
+            let .Ref { num, gen } = kid else { continue }
+            let dict = entries_of(e.load(num))
+            if dict.is_empty() { continue }
+            if has_key(dict, "Kids") && c.kept.insert(num) { nodes.push(num) }
+            if value_in(dict, "Parent") is .Ref { num: said, .. } && said == up { continue }
+            set_key(mut dict, "Parent", ref_value(up))
+            c.over.insert(num, Changed { gen, value: .Dict(dict) })
         }
     }
 }
@@ -301,7 +325,8 @@ fn Editor.keep_nodes(mut e: Editor, mut c: Copying) {
 /// A new document of some pages.
 fn Editor.write_pages_of(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditError } {
     let c = Copying.new(e.flat_tree(indices))
-    for i in indices { c.kept.insert(e.pages[i].num) }
+    let chosen: Vec<u32> = [e.pages[i].num for i in indices]
+    for num in chosen { c.kept.insert(num) }
     let (_, _, old) = e.catalog()
     let pages = value_in(old, "Pages")
     if pages is .Ref { num, .. } { c.kept.insert(num) }
@@ -312,5 +337,5 @@ fn Editor.write_pages_of(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditE
     if !(form is .Null) { catalog.push(entry_of("AcroForm", move form)) }
     // Which layers show and which are hidden.
     if has_key(old, "OCProperties") { catalog.push(entry_of("OCProperties", value_in(old, "OCProperties"))) }
-    e.write_new(mut c, catalog, false)?
+    e.write_new(mut c, catalog, chosen, false)?
 }

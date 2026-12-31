@@ -25,7 +25,7 @@ fn in_reading_order(move blocks: Vec<Block>, size: octavo.PageSize, body: f64) -
     out
 }
 
-fn is_turned(b: Block) -> bool { b.picture is .None && b.lines[0].angle != 0 }
+fn is_turned(b: Block) -> bool { !b.lines.is_empty() && b.lines[0].angle != 0 }
 
 /// Put `items` into `out`: by columns when they stand in some, else by the
 /// bands that no block crosses, else from the top.
@@ -97,7 +97,7 @@ fn all_wide(blocks: Vec<Block>, groups: Vec<Vec<u64>>, body: f64) -> bool {
         let area = blocks[g[0]].area
         for i in g {
             area = around(area, blocks[i].area)
-            lines += if blocks[i].picture is .Some(_) { 3 } else { blocks[i].lines.len() }
+            lines += if blocks[i].lines.is_empty() { 3 } else { blocks[i].lines.len() }
         }
         if lines < 3 || area.width() < body * 8.0 { return false }
     }

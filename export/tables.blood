@@ -1,0 +1,274 @@
+/// Tables: rows of short pieces that stand in columns under each other. Their
+/// cells are kept together, so that they are read row by row.
+namespace octavo_export
+
+struct Table {
+    area: octavo.Rect
+    /// Each row has one cell for every column, with no lines where the table
+    /// has nothing.
+    rows: Vec<Vec<Vec<Line>>>
+}
+
+/// What stands at one height without room between its parts.
+struct Piece {
+    area: octavo.Rect
+    size: f64
+    /// The places of its lines among the ones of the page, from the left.
+    lines: Vec<u64>
+}
+
+/// The pieces at one height.
+struct Row {
+    middle: f64
+    size: f64
+    pieces: Vec<Piece>
+}
+
+/// The left and right side of a column.
+@derive(Copy)
+struct Column {
+    from: f64
+    to: f64
+}
+
+/// A table of more columns is none.
+const MAX_COLUMNS: u64 = 32
+/// Ems between two rows of a table, at most.
+const ROW_PITCH: f64 = 3.5
+/// Ems of a line of running text, at least. Cells are shorter than that.
+const PROSE_WIDTH: f64 = 9.0
+
+/// The tables of a page, and the lines that are in none of them.
+fn take_tables(move lines: Vec<Line>) -> (Vec<Line>, Vec<Table>) {
+    let rows = rows_of(lines)
+
+    let used: Vec<bool> = Vec.filled(lines.len(), false)
+    let tables: Vec<Table> = []
+    let at = 0u64
+    while at < rows.len() {
+        if rows[at].pieces.len() < 2 {
+            at += 1
+            continue
+        }
+        let (end, columns) = run_from(rows, at)
+        if is_table(rows, at, end, columns) {
+            tables.push(table_of(lines, rows, at, end, columns))
+            for r in at..end { for p in rows[r].pieces { for i in p.lines { used[i] = true } } }
+        }
+        at = std.num.max(end, at + 1)
+    }
+    let rest: Vec<Line> = []
+    let i = 0u64
+    for line in move lines {
+        if !used[i] { rest.push(move line) }
+        i += 1
+    }
+    (rest, tables)
+}
+
+/// The level lines of a page from the top, those of one height in one row.
+fn rows_of(lines: Vec<Line>) -> Vec<Row> {
+    let order: Vec<(f64, f64, u64)> = []
+    for i in 0..lines.len() {
+        if lines[i].angle == 0 { order.push((middle(lines[i].area), lines[i].area.x0, i)) }
+    }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let rows: Vec<Row> = []
+    let open: Vec<(f64, u64)> = []
+    let height = 0.0
+    for (y, x, i) in order {
+        if !open.is_empty() && y - height >= lines[i].size * 0.45 { rows.push(row_of(lines, height, std.mem.take(mut open))) }
+        if open.is_empty() { height = y }
+        open.push((x, i))
+    }
+    if !open.is_empty() { rows.push(row_of(lines, height, move open)) }
+    rows
+}
+
+fn row_of(lines: Vec<Line>, height: f64, move found: Vec<(f64, u64)>) -> Row {
+    found.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let pieces: Vec<Piece> = []
+    let size: f64 = 0.0
+    for (_, i) in found {
+        let line = lines[i]
+        size = size.max(line.size)
+        if !pieces.is_empty() && line.area.x0 - pieces[pieces.len() - 1].area.x1 < line.size {
+            let last = pieces.len() - 1
+            pieces[last].area = around(pieces[last].area, line.area)
+            pieces[last].size = pieces[last].size.max(line.size)
+            pieces[last].lines.push(i)
+        } else {
+            pieces.push(Piece { area: line.area, size: line.size, lines: [i] })
+        }
+    }
+    Row { middle: height, size, pieces }
+}
+
+/// The column that a piece stands in, `.None` for none, and whether it stands
+/// in more than one.
+fn column_of(columns: Vec<Column>, area: octavo.Rect) -> (Option<u64>, bool) {
+    let found: Option<u64> = .None
+    for c in 0..columns.len() {
+        if area.x0 < columns[c].to && area.x1 > columns[c].from {
+            if found is .Some(_) { return (found, true) }
+            found = .Some(c)
+        }
+    }
+    (found, false)
+}
+
+/// The rows that keep to the columns of row `from`, up to the last of them that
+/// has more than one piece, and those columns from the left.
+fn run_from(rows: Vec<Row>, from: u64) -> (u64, Vec<Column>) {
+    let columns: Vec<Column> = []
+    for p in rows[from].pieces { columns.push(Column { from: p.area.x0, to: p.area.x1 }) }
+    let end = from + 1
+    let at = from + 1
+    while at < rows.len() && columns.len() <= MAX_COLUMNS {
+        let row = rows[at]
+        let single = row.pieces.len() == 1
+        let pitch = row.middle - rows[at - 1].middle
+        if pitch > row.size * (if single { 1.9 } else { ROW_PITCH }) { break }
+        let grown = columns.clone()
+        let taken: Vec<u64> = []
+        let fits = true
+        for p in row.pieces {
+            let (column, more) = column_of(grown, p.area)
+            if more { fits = false } else if column is .Some(c) {
+                if taken.contains(c) { fits = false }
+                taken.push(c)
+                grown[c] = Column { from: grown[c].from.min(p.area.x0), to: grown[c].to.max(p.area.x1) }
+            } else if single {
+                fits = false
+            } else {
+                taken.push(grown.len())
+                grown.push(Column { from: p.area.x0, to: p.area.x1 })
+            }
+        }
+        if !fits { break }
+        columns = move grown
+        at += 1
+        if !single { end = at }
+    }
+    columns.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    (end, columns)
+}
+
+/// Whether a run is a table and not columns of running text.
+fn is_table(rows: Vec<Row>, from: u64, end: u64, columns: Vec<Column>) -> bool {
+    if columns.len() < 2 || columns.len() > MAX_COLUMNS { return false }
+    let many = 0u64
+    for r in from..end { if rows[r].pieces.len() > 1 { many += 1 } }
+    if many < 2 { return false }
+    let short = false
+    for column in columns {
+        let long = 0u64
+        let all = 0u64
+        for r in from..end {
+            for p in rows[r].pieces {
+                if p.area.x0 < column.to && p.area.x1 > column.from {
+                    all += 1
+                    if p.area.width() >= p.size * PROSE_WIDTH { long += 1 }
+                }
+            }
+        }
+        if long * 2 < all {
+            short = true
+        } else if goes_on(rows, from, column, false) || goes_on(rows, end - 1, column, true) {
+            // A column of text beside a list, not a column of the table.
+            return false
+        }
+    }
+    short
+}
+
+/// Whether running text goes on in a column past row `from`, for three rows
+/// or more, downwards or upwards.
+fn goes_on(rows: Vec<Row>, from: u64, column: Column, down: bool) -> bool {
+    let at = from
+    for _ in 0..3 {
+        if down && at + 1 >= rows.len() || !down && at == 0 { return false }
+        let next = if down { at + 1 } else { at - 1 }
+        if (rows[next].middle - rows[at].middle).abs() > rows[next].size * 1.9 { return false }
+        let found = false
+        for p in rows[next].pieces {
+            let inside = p.area.x0 > column.from - p.size && p.area.x1 < column.to + p.size
+            if inside && p.area.width() >= p.size * PROSE_WIDTH { found = true }
+        }
+        if !found { return false }
+        at = next
+    }
+    true
+}
+
+fn table_of(lines: Vec<Line>, rows: Vec<Row>, from: u64, end: u64, columns: Vec<Column>) -> Table {
+    let out: Vec<Vec<Vec<Line>>> = []
+    let area = rows[from].pieces[0].area
+    for r in from..end {
+        let row = rows[r]
+        let places: Vec<u64> = []
+        for p in row.pieces {
+            area = around(area, p.area)
+            places.push(column_of(columns, p.area).0 ?? 0)
+        }
+        // A cell that takes more than one line: close below, and nothing in
+        // the first column.
+        let more = r > from && row.middle - rows[r - 1].middle < row.size * 1.45 && !places.contains(0)
+        if more { for c in places { if out[out.len() - 1][c].is_empty() { more = false } } }
+        if !more {
+            let cells: Vec<Vec<Line>> = []
+            for _ in 0..columns.len() { cells.push([]) }
+            out.push(move cells)
+        }
+        for i in 0..row.pieces.len() {
+            out[out.len() - 1][places[i]].push(line_of(lines, row.pieces[i]))
+        }
+    }
+    Table { area, rows: out }
+}
+
+/// The lines of a piece as one.
+fn line_of(lines: Vec<Line>, piece: Piece) -> Line {
+    let line = copy_of(lines[piece.lines[0]])
+    for i in 1..piece.lines.len() { join_line(mut line, copy_of(lines[piece.lines[i]])) }
+    line
+}
+
+fn copy_of(line: Line) -> Line {
+    let spans: Vec<Span> = []
+    for s in line.spans { spans.push(Span { text: s.text.clone(), style: s.style }) }
+    Line { spans, area: line.area, size: line.size, angle: line.angle }
+}
+
+/// The blocks of a table: a paragraph for each row, with a tab between its
+/// cells, or else one for each cell, which keeps its place.
+fn push_table(move table: Table, rows: bool, mut out: Vec<Block>) {
+    for cells in move table.rows {
+        if !rows {
+            for cell in move cells { if !cell.is_empty() { out.push(block_of(move cell)) } }
+            continue
+        }
+        let spans: Vec<Span> = []
+        let area: Option<octavo.Rect> = .None
+        let size: f64 = 0.0
+        let tabs = ""
+        for c in 0..cells.len() {
+            if c > 0 { tabs.push("\t") }
+            if cells[c].is_empty() { continue }
+            let cell = block_of(std.mem.take(mut cells[c]))
+            area = .Some(if area is .Some(a) { around(a, cell.area) } else { cell.area })
+            for l in cell.lines { size = size.max(l.size) }
+            let text = paragraph_of(cell)
+            for i in 0..text.len() {
+                let s = Span { text: text[i].text.clone(), style: text[i].style }
+                if i == 0 && !tabs.is_empty() {
+                    let joined = std.mem.take(mut tabs)
+                    joined.push(s.text)
+                    s.text = move joined
+                }
+                spans.push(move s)
+            }
+        }
+        if area is .Some(a) && !spans.is_empty() { out.push(block_of([Line { spans, area: a, size, angle: 0 }])) }
+    }
+}

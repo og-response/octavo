@@ -47,7 +47,8 @@ pub struct Failed {
 pub struct Written {
     pub files: Vec<str>
     pub pages: u64
-    /// The pictures of the last pages are missing: there were too many.
+    /// Some pictures are missing or came out coarse: there were too many of
+    /// them, or too large ones.
     pub pictures_left_out: bool
 }
 
@@ -59,7 +60,7 @@ const MAX_SLIDES: u64 = 5_000
 const MAX_FILE_BYTES: u64 = 1_073_741_824
 /// Pixels of all pictures of an export, and of the ones of one page.
 const MAX_PICTURE_PIXELS: u64 = 400_000_000
-const MAX_PICTURE_PIXELS_OF_PAGE: u64 = 16_000_000
+const MAX_PICTURE_PIXELS_OF_PAGE: u64 = 64_000_000
 /// Letters of all pages of an export.
 const MAX_ALL_LETTERS: u64 = 20_000_000
 const MIN_DPI: f64 = 4.0

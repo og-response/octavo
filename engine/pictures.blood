@@ -173,6 +173,7 @@ fn Painter.draw_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources
         let grown = (spot.width / picture.width.to_f64()).max(spot.height / picture.height.to_f64())
         let smooth = (!spot.level || grown > 1.0) && (traits.smooth || grown <= 2.0)
         p.canvas.mask = p.state.clip.mask
+        p.canvas.multiply = p.state.multiply
         p.canvas.color = p.state.fill
         p.canvas.alpha = p.state.fill_alpha
         p.canvas.paint = .Picture(Placement { from_page, smooth, stencil: traits.stencil })

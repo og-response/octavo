@@ -32,6 +32,8 @@ fn Reader.place_page_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let shows = r.side_shows() && r.tab == PAGES_TAB
     let (_, h) = host.size()
     let tint = ovel.display.with_alpha(theme_of(r.dark).tinting(), 110)
+    // Pages picked in a panel that is gone are not the ones to delete or move.
+    if !shows && !r.organizing { r.marks.clear() }
     // Only the cells that were tinted are touched again: the grid has its own use for the others.
     let tinted: Vec<u32> = []
     for k in 0..r.n.grid.cells.len() {
