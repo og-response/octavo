@@ -1,0 +1,129 @@
+namespace octavo
+
+/// One white page of 100 x 60 points as the reader sees it, however it is
+/// turned and cut. Its content leaves a changed state behind.
+fn blank(turn: u32) -> Vec<u8> {
+    let (w, h): (u32, u32) = if turn % 180 == 0 { (100, 60) } else { (60, 100) }
+    // Two states left open, one more closed than opened, and a transform.
+    let content = "Q q q 3 0 0 3 50 50 cm"
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Rotate $turn /MediaBox [0 0 300 300] /CropBox [20 30 ${20 + w} ${30 + h}] >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+    ])
+}
+
+fn pixels_of(out: [u8]) -> Bitmap needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    d.render(0, 1.0)
+}
+
+fn pixel(b: Bitmap, x: u64, y: u64) -> u32 { b.pixels[y * b.width.to_u64() + x] }
+
+const INK: u32 = 0x0000_00FF
+const PAPER: u32 = 0xFFFF_FFFF
+
+fn black() -> Color { Color.rgb(0, 0, 0) }
+
+fn dark(px: u32) -> bool { px >> 24 < 0x40 }
+
+fn filled() -> Style { Style { stroke: .None, fill: .Some(black()), width: 0.0 } }
+
+fn square_path(x: f64, y: f64, side: f64) -> Vec<Segment> {
+    [.MoveTo { x, y }, .LineTo { x: x + side, y }, .LineTo { x: x + side, y: y + side }, .LineTo { x, y: y + side }, .Close]
+}
+
+test "a path comes where the user points, on every turned and cut page" {
+    provide { SystemFonts.None } {
+        for turn in [0u32, 90, 180, 270] {
+            let e = Editor.open(blank(turn))?
+            assert e.page_size(0)? == PageSize { width: 100.0, height: 60.0 }
+            e.add_path(0, square_path(10.0, 20.0, 10.0), filled())?
+            e.add_path(0, square_path(80.0, 40.0, 10.0), filled())?
+            let b = pixels_of(e.save()?)?
+            assert (b.width, b.height) == (100, 60)
+            assert pixel(b, 15, 25) == INK && pixel(b, 85, 45) == INK
+            assert pixel(b, 5, 25) == PAPER && pixel(b, 25, 25) == PAPER && pixel(b, 15, 15) == PAPER
+            let ink: u64 = 0
+            for px in b.pixels { if px == INK { ink += 1 } }
+            assert ink == 200
+        }
+    }
+}
+
+test "marks and lines stay in their boxes" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(blank(90))?
+        e.add_mark(0, .Check, Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 20.0 }, black())?
+        e.add_mark(0, .Cross, Rect { x0: 30.0, y0: 0.0, x1: 50.0, y1: 20.0 }, black())?
+        e.add_mark(0, .Dot, Rect { x0: 60.0, y0: 0.0, x1: 80.0, y1: 20.0 }, black())?
+        e.add_line(0, 0.0, 40.0, 100.0, 40.0, Color { r: 255, g: 0, b: 0, a: 128 }, 4.0)?
+        let b = pixels_of(e.save()?)?
+        assert dark(pixel(b, 8, 16)) && pixel(b, 40, 10) == INK && pixel(b, 70, 10) == INK
+        assert pixel(b, 10, 30) == PAPER && pixel(b, 25, 10) == PAPER
+        let faded = pixel(b, 50, 40)
+        assert faded >> 24 == 0xFF && (faded >> 16 & 0xFF) > 100 && (faded >> 16 & 0xFF) < 150
+    }
+}
+
+test "a picture fills its box, and its clear parts show the page" {
+    provide { SystemFonts.None } {
+        // Red, green, a clear one and blue.
+        let rgba: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255]
+        for turn in [0u32, 270] {
+            let e = Editor.open(blank(turn))?
+            e.add_pixels(0, Rect { x0: 10.0, y0: 10.0, x1: 50.0, y1: 50.0 }, 2, 2, rgba)?
+            let png = image.png_encode(image.Image { w: 2, h: 2, pixels: rgba.clone() })?
+            assert picture_size(png) == .Some((2u32, 2u32))
+            e.add_image(0, Rect { x0: 60.0, y0: 10.0, x1: 100.0, y1: 50.0 }, png)?
+            let b = pixels_of(e.save()?)?
+            for left in [0u64, 50] {
+                assert pixel(b, left + 15, 15) == 0xFF00_00FF
+                assert pixel(b, left + 45, 15) == 0x00FF_00FF
+                assert pixel(b, left + 15, 45) == PAPER
+                assert pixel(b, left + 45, 45) == 0x0000_FFFF
+            }
+        }
+        let e = Editor.open(blank(0))?
+        assert (try e.add_image(0, Rect { x0: 0.0, y0: 0.0, x1: 5.0, y1: 5.0 }, "GIF89a")).is_err()
+    }
+}
+
+test "text is read back where it was written" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(blank(180))?
+        let style = TextStyle { face: Face { family: .Sans, bold: false, italic: false }, size: 10.0, color: black() }
+        e.add_text(0, 5.0, 5.0, "Total: 5 € – done\nnext", style)?
+        let d = Document.open(e.save()?)?
+        let t = d.read_text(0)
+        assert t.string(0, t.letters.len()) == "Total: 5 € – done\nnext"
+        // Without a font of the computer there is nothing to write other letters with.
+        assert (try e.add_text(0, 0.0, 0.0, "\u{416}", style)).is_err()
+    }
+}
+
+test "letters that the standard fonts lack take a font into the file" {
+    // The font of the tests has squares for its letters, and counts as no standard face here.
+    let style = TextStyle { face: Face { family: .Symbol, bold: false, italic: false }, size: 20.0, color: black() }
+    let e = Editor.open(blank(0))?
+    provide { SampleFont } {
+        e.add_text(0, 10.0, 10.0, "AB", style)?
+        e.add_text(0, 10.0, 34.0, "A", style)?
+        assert (try e.add_text(0, 0.0, 0.0, "Z", style)).is_err()
+        assert e.text_width("AA", style.face, 20.0)? > 10.0
+    }
+    let out = e.save()?
+    provide { SystemFonts.None } {
+        let d = Document.open(out.clone())?
+        let t = d.read_text(0)
+        assert t.string(0, t.letters.len()) == "AB\nA"
+        let b = d.render(0, 1.0)
+        let ink: u64 = 0
+        for px in b.pixels { if dark(px) { ink += 1 } }
+        assert ink > 100
+    }
+    // Both texts share one font.
+    let from = std.bytes.find(out, 0, out.len(), "/FontFile2")
+    assert from < out.len() && std.bytes.find(out, from + 1, out.len(), "/FontFile2") == out.len()
+}
