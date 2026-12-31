@@ -60,7 +60,7 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let .Some(said) = r.notice else { return }
     // What the properties or the row of a block say already is not said twice.
     if (said.text == TEXT_HINT || said.text == LINKS_HINT) && (r.foot_tall(host) > 0.0 || r.block_row(host)) {
-        for id in [n.edge, n.back, n.mark, n.text, n.shut.node, n.shut.icon] { host.tree.set_visible(id, false) }
+        for id in [n.edge, n.back, n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
         return
     }
     let folder = said.folder is .Some(_)
