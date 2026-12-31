@@ -80,6 +80,12 @@ pub fn File.item(mut f: File, array: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
     f.resolve(id)
 }
 
+/// Item `i` of an array as a number, 0 when it is none.
+pub fn File.number_in(mut f: File, array: pdf.ObjId, i: u64) -> f64 {
+    let .Some(id) = f.item(array, i) else { return 0.0 }
+    f.number(id) ?? 0.0
+}
+
 /// Read an array of numbers into `out`. False when it is shorter or holds something else.
 pub fn File.numbers(mut f: File, array: pdf.ObjId, mut out: [f64]) -> bool {
     for i in 0..out.len() {

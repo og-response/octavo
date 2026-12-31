@@ -1,0 +1,55 @@
+/// Fonts of the computer, for text whose font is not in the PDF.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub enum Family {
+    Sans
+    Serif
+    Mono
+    Symbol
+}
+
+@derive(Copy, Eq, Show)
+pub struct Face {
+    pub family: Family
+    pub bold: bool
+    pub italic: bool
+}
+
+/// Gives the bytes of a TrueType font that can stand in for a face.
+pub service SystemFonts {
+    fn read(face: Face) -> Option<Vec<u8>>
+}
+
+/// A computer without fonts: such text stays out of the picture.
+pub layer SystemFonts.None: SystemFonts {
+    fn read(_face: Face) -> Option<Vec<u8>> { .None }
+}
+
+/// The face that comes closest to a font by its name and the flags that its
+/// PDF gives it.
+fn face_of(name: [u8], flags: u64) -> Face {
+    let low: Vec<u8> = []
+    for b in name { low.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    let family = if has_any(low, ["symbol"]) {
+        Family.Symbol
+    } else if flags & 1 != 0 || has_any(low, ["courier", "mono", "consol", "typewriter"]) {
+        Family.Mono
+    } else if has_any(low, ["arial", "helvetica", "sans", "calibri", "verdana", "tahoma"]) {
+        Family.Sans
+    } else if flags & 2 != 0 || has_any(low, ["times", "serif", "roman", "georgia", "garamond", "palatino", "cambria", "book"]) {
+        Family.Serif
+    } else {
+        Family.Sans
+    }
+    let bold = flags & 0x4_0000 != 0 || has_any(low, ["bold", "black", "heavy"])
+    let italic = flags & 0x40 != 0 || has_any(low, ["italic", "oblique"])
+    Face { family, bold, italic }
+}
+
+fn has_any(text: [u8], words: [str]) -> bool {
+    for w in words {
+        if std.bytes.find(text, 0, text.len(), w) < text.len() { return true }
+    }
+    false
+}
