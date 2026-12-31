@@ -464,6 +464,23 @@ fn Painter.leave(mut p: Painter) {
     p.open_forms.truncate(p.open_forms.len() - 1)
 }
 
+/// Draw a form over what the page drew, with none of the state that the page
+/// left behind.
+fn Painter.draw_apart(mut p: Painter, mut file: File, form: pdf.ObjId, ctm: Matrix) needs { SystemFonts } {
+    p.saved.clear()
+    p.dashes.clear()
+    p.path.clear()
+    p.clip_rule = .None
+    p.canvas.masks.clear()
+    p.state = first_state(ctm, p.canvas.area())
+    p.text = IDENTITY
+    p.line = IDENTITY
+    if p.enter(form) {
+        p.draw_form(mut file, form, .None)
+        p.leave()
+    }
+}
+
 fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources: Option<pdf.ObjId>) needs { SystemFonts } {
     let .Some(content) = file.stream(form) else { return }
     let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]

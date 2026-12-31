@@ -1,0 +1,61 @@
+/// Annotations, the things that lie over a page, such as the boxes of a form:
+/// where their appearances come, and drawing them.
+namespace octavo
+
+/// Flags of an annotation that keep it off the screen.
+const HIDDEN_FLAGS: u64 = 0x2 | 0x20
+/// Annotations of one page.
+const MAX_ANNOTATIONS: u64 = 10_000
+
+/// From the space of an appearance with box `bbox` and matrix `m` to the
+/// place `rect` on the page, before the matrix itself.
+fn placement(bbox: Rect, m: Matrix, rect: Rect) -> Option<Matrix> {
+    let low = (1.0e30f64, 1.0e30f64)
+    let high = (-1.0e30f64, -1.0e30f64)
+    for (x, y) in [(bbox.x0, bbox.y0), (bbox.x1, bbox.y0), (bbox.x0, bbox.y1), (bbox.x1, bbox.y1)] {
+        let at = (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+        low = (low.0.min(at.0), low.1.min(at.1))
+        high = (high.0.max(at.0), high.1.max(at.1))
+    }
+    let (width, height) = (high.0 - low.0, high.1 - low.1)
+    if !(width > 1.0e-6 && height > 1.0e-6) { return .None }
+    let (sx, sy) = (rect.width() / width, rect.height() / height)
+    .Some(Matrix { a: sx, b: 0.0, c: 0.0, d: sy, e: rect.x0 - low.0 * sx, f: rect.y0 - low.1 * sy })
+}
+
+/// The appearance that an annotation shows, and where it comes on the page.
+fn File.appearance(mut f: File, annot: pdf.ObjId) -> Option<(pdf.ObjId, Matrix)> {
+    let flags = whole(f.get_number(annot, "F") ?? 0.0)
+    if flags & HIDDEN_FLAGS != 0 { return .None }
+    if f.get(annot, "Subtype") is .Some(kind) && f.is_name(kind, "Popup") { return .None }
+    let .Some(all) = f.get(annot, "AP") else { return .None }
+    let .Some(normal) = f.get(all, "N") else { return .None }
+    if !(f.value(normal) is .Stream { .. }) {
+        // One appearance for each state, such as on and off.
+        let .Some(state) = f.get(annot, "AS") else { return .None }
+        let .Name(s) = f.value(state) else { return .None }
+        let name = f.bytes(s).to_vec()
+        let .Some(chosen) = f.get(normal, name) else { return .None }
+        normal = chosen
+    }
+    if !(f.value(normal) is .Stream { .. }) { return .None }
+    let .Some(place) = f.get(annot, "Rect") else { return .None }
+    let .Some(rect) = f.rect(place) else { return .None }
+    let .Some(around) = f.get(normal, "BBox") else { return .None }
+    let .Some(bbox) = f.rect(around) else { return .None }
+    let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    if f.get(normal, "Matrix") is .Some(m) { let _ = f.numbers(m, mut v) }
+    let m = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+    let .Some(to) = placement(bbox, m, rect) else { return .None }
+    .Some((normal, to))
+}
+
+/// Draw the annotations of `page`, whose space `to_picture` maps to the canvas.
+fn Painter.draw_annotations(mut p: Painter, mut file: File, page: pdf.ObjId, to_picture: Matrix) needs { SystemFonts } {
+    let .Some(list) = file.get(page, "Annots") else { return }
+    for i in 0..std.num.min(file.array_len(list), MAX_ANNOTATIONS) {
+        let .Some(annot) = file.item(list, i) else { continue }
+        let .Some((form, to)) = file.appearance(annot) else { continue }
+        p.draw_apart(mut file, form, to.then(to_picture))
+    }
+}
