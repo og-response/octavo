@@ -1,0 +1,51 @@
+namespace octavo_app
+
+fn drawing_reader(mut h: ovel.host.HeadlessHost) -> Reader {
+    let r = reading(mut h, 3)
+    r.wishes.clear()
+    r
+}
+
+fn placed(wishes: [Wish]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for w in wishes { if w is .Change(.Place { item, .. }) { out.push(item.clone()) } }
+    out
+}
+
+test "a drawn stroke becomes one item with the color that was chosen" {
+    let h = small_window()
+    let r = drawing_reader(mut h)
+    r.set_ink(2)
+    r.take_tool(mut h, .Draw)
+    r.press_at(mut h, 150.0, 150.0)
+    r.on_event(mut h, .PointerMove { x: 180.0, y: 170.0 })
+    r.on_event(mut h, .PointerMove { x: 210.0, y: 150.0 })
+    assert h.tree.shown(r.n.style.lines[0])
+    r.on_event(mut h, .PointerUp { x: 210.0, y: 150.0, button: .Left, mods: 0 })
+    let items = placed(r.wishes)
+    assert items.len() == 1 && items[0].color == 2 && items[0].x1 > items[0].x0
+    assert !h.tree.shown(r.n.style.lines[0])
+}
+
+test "the hand drags the pages" {
+    let h = small_window()
+    let r = drawing_reader(mut h)
+    r.take_tool(mut h, .Hand)
+    r.press_at(mut h, 200.0, 200.0)
+    r.on_event(mut h, .PointerMove { x: 200.0, y: 100.0 })
+    r.on_event(mut h, .PointerUp { x: 200.0, y: 100.0, button: .Left, mods: 0 })
+    assert r.y == 100.0 && r.selection is .None
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert !r.hand
+}
+
+test "a corner handle keeps the other corner, and text grows with its box" {
+    let box = Item { id: 1, page: 0, art: .Mark(.Check), x0: 10.0, y0: 10.0, x1: 30.0, y1: 20.0 }
+    let larger = resized(box, 4, 20.0, 10.0)
+    assert larger.x0 == 10.0 && larger.y0 == 10.0 && larger.x1 == 50.0 && larger.y1 == 30.0
+    let from_top = resized(box, 1, -20.0, -10.0)
+    assert from_top.x1 == 30.0 && from_top.y1 == 20.0 && from_top.x0 == -10.0
+    let text = Item { id: 2, page: 0, art: .Text { text: "a", size: 12.0, italic: false }, x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }
+    let doubled = resized(text, 4, 20.0, 10.0)
+    assert doubled.art == .Text { text: "a", size: 24.0, italic: false }
+}

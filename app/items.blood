@@ -25,6 +25,12 @@ struct Item {
     y0: f64
     x1: f64
     y1: f64
+    /// Which of `INKS` it has.
+    color: u8 = 0
+    /// Sans, serif or mono.
+    face: u8 = 0
+    /// The width of a drawing in points; 0 takes it from the size of its box.
+    pen: f64 = 0.0
 }
 
 /// A point of a drawn signature, in the unit square of its box.
@@ -45,8 +51,8 @@ const LINE_WIDTH: f64 = 1.2
 
 fn Item.style(i: Item) -> octavo.TextStyle {
     let (size, italic) = if i.art is .Text { size, italic, .. } { (size, italic) } else { (11.0f64, false) }
-    let family = if italic { octavo.Family.Serif } else { octavo.Family.Sans }
-    octavo.TextStyle { face: octavo.Face { family, bold: false, italic }, size, color: octavo.Color.rgb(0, 0, 0) }
+    let family = if italic || i.face == 1 { octavo.Family.Serif } else if i.face == 2 { octavo.Family.Mono } else { octavo.Family.Sans }
+    octavo.TextStyle { face: octavo.Face { family, bold: false, italic }, size, color: ink_of(i.color) }
 }
 
 /// The box around it, whatever way its corners stand.
@@ -56,7 +62,7 @@ fn Item.frame(i: Item) -> octavo.Rect {
 
 /// Draw `item` on its page.
 fn draw_item(mut e: octavo.Editor, item: Item, assets: [Asset]) needs { octavo.SystemFonts } fails { octavo.EditError } {
-    let black = octavo.Color.rgb(0, 0, 0)
+    let black = ink_of(item.color)
     let page = item.page
     match item.art {
         .Text { text, .. } => e.add_text(page, item.x0, item.y0, text, item.style())?
@@ -77,7 +83,7 @@ fn draw_item(mut e: octavo.Editor, item: Item, assets: [Asset]) needs { octavo.S
                         if stroke.len() == 1 { path.push(.LineTo { x, y }) }
                     }
                 }
-                let width = (r.width() / 90.0).max(0.6).min(3.0)
+                let width = if item.pen > 0.0 { item.pen } else { (r.width() / 90.0).max(0.6).min(3.0) }
                 e.add_path(page, path, octavo.Style { stroke: .Some(black), fill: .None, width })?
             }
         }

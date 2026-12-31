@@ -185,7 +185,8 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.items = c.items.clone()
     r.fields = c.fields.clone()
     // What was picked meanwhile stays picked.
-    if c.chosen != 0 && r.picked == 0 { r.picked = c.chosen }
+    // A drawing is not picked: the next stroke is to start anywhere.
+    if c.chosen != 0 && r.picked == 0 && r.placing != .Some(.Draw) { r.picked = c.chosen }
     let Changed { sizes, show, .. } = move c
     let same_pages = show is .None && sizes == r.sheets.sizes && !(by is .Some(.Delete(_) | .Move { .. } | .InsertBlank(_)))
     r.sheets = Sheets.new(move sizes)

@@ -103,6 +103,7 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Put(.Check), "Check mark", ""),
             cmd(.Put(.Cross), "Cross", ""),
             cmd(.Put(.Date), "Today's date", ""),
+            cmd(.Put(.Draw), "Draw freehand", ""),
         ]
         _ => [
             cmd(.Shortcuts, "Keyboard shortcuts", "F1"),

@@ -1,0 +1,126 @@
+/// The small palette over the page: what presses on the pages do.
+namespace octavo_app
+
+/// The tools of the palette, from the top.
+@derive(Copy, Eq, Show)
+enum Hold1 {
+    Select
+    Hand
+    Text
+    Check
+    Draw
+    Signature
+}
+
+const PALETTE: [Hold1; 6] = [.Select, .Hand, .Text, .Check, .Draw, .Signature]
+/// The palette and the room around it.
+const PALETTE_W: f32 = 21.0
+/// A view narrower than this has no palette.
+const PALETTE_LEAST: f32 = 90.0
+
+struct Palette {
+    edge: u32
+    back: u32
+    keys: Vec<Key>
+}
+
+fn palette_sign(h: Hold1) -> Sign {
+    match h {
+        .Select => .Arrow
+        .Hand => .Hand
+        .Text => .Words
+        .Check => .Tick
+        .Draw => .Pen
+        .Signature => .Signing
+    }
+}
+
+fn palette_name(h: Hold1) -> str {
+    match h {
+        .Select => "Select"
+        .Hand => "Hand: drag to scroll"
+        .Text => "Add text"
+        .Check => "Check mark"
+        .Draw => "Draw freehand"
+        .Signature => "Signature"
+    }
+}
+
+fn palette_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Palette {
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 3.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 3.0)
+    let keys: Vec<Key> = []
+    for h in PALETTE {
+        let k = key(mut t, theme, ovel.icons.DOT, palette_name(h))
+        t.set_path(k.icon, sign_path(palette_sign(h)))
+        keys.push(k)
+    }
+    Palette { edge, back, keys }
+}
+
+/// Which tool of the palette is in the hand.
+fn Reader.in_hand(r: Reader) -> Option<Hold1> {
+    if r.hand { return .Some(.Hand) }
+    match r.placing {
+        .Some(p) => match p {
+            .Text => .Some(.Text)
+            .Check => .Some(.Check)
+            .Draw => .Some(.Draw)
+            .Signature => .Some(.Signature)
+            _ => .None
+        }
+        .None => .Some(.Select)
+    }
+}
+
+fn Reader.take_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Hold1) {
+    r.end_writing(mut host, true)
+    match tool {
+        .Select => {
+            r.hand = false
+            r.placing = .None
+        }
+        .Hand => {
+            r.hand = !r.hand
+            r.placing = .None
+            r.picked = 0
+        }
+        .Text => r.choose_put(mut host, .Text)
+        .Check => r.choose_put(mut host, .Check)
+        .Draw => r.choose_put(mut host, .Draw)
+        .Signature => r.choose_put(mut host, .Signature)
+    }
+}
+
+fn Reader.place_palette(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let start = r.view_start(host)
+    let on = r.has_pages() && r.view_end(host) - start >= PALETTE_LEAST && !r.organizing
+    host.tree.set_visible(r.n.palette.edge, on)
+    host.tree.set_visible(r.n.palette.back, on)
+    let theme = theme_of(r.dark)
+    let held = r.in_hand()
+    let (x, y) = (start + 4.0, BAR + 6.0)
+    let tall = PALETTE.len().to_f32() * BUTTON + 4.0
+    if on {
+        let _ = host.tree.set_rect(r.n.palette.edge, x - 0.5, y - 0.5, BUTTON + 5.0, tall + 1.0)
+        let _ = host.tree.set_rect(r.n.palette.back, x, y, BUTTON + 4.0, tall)
+    }
+    for i in 0..PALETTE.len() {
+        let node = r.n.palette.keys[i].node
+        let icon = r.n.palette.keys[i].icon
+        host.tree.set_visible(node, on)
+        host.tree.set_visible(icon, on)
+        if !on { continue }
+        r.n.palette.keys[i].move_to(mut host.tree, x + 2.0, y + 2.0 + i.to_f32() * BUTTON)
+        let lit = held == .Some(PALETTE[i])
+        host.tree.set_bg(node, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_fg(icon, if lit { theme.accent } else { theme.text })
+    }
+}
+
+fn Reader.palette_tool(r: Reader, node: u32) -> Option<Hold1> {
+    for i in 0..PALETTE.len() { if r.n.palette.keys[i].node == node { return .Some(PALETTE[i]) } }
+    .None
+}

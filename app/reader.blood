@@ -192,6 +192,25 @@ struct Reader {
     card: Option<u8>
     /// The user closed the tools, so no file opens them.
     tools_off: bool
+    /// The hand drags the pages, from where the pointer took them.
+    hand: bool
+    panning: Option<Panning>
+    /// The drawing that is made, in points of its page.
+    pen: Vec<Dab>
+    /// What new items look like.
+    ink: u8
+    face: u8
+    size: f64
+    /// The pages are shown as a grid to put in order.
+    organizing: bool
+}
+
+@derive(Copy)
+struct Panning {
+    x: f32
+    y: f32
+    from_x: f64
+    from_y: f64
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -272,6 +291,13 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         tab_at: 0
         card: .None
         tools_off: false
+        hand: false
+        panning: .None
+        pen: []
+        ink: 0
+        face: 0
+        size: TEXT_SIZE
+        organizing: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -359,6 +385,9 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.writing = .None
     r.picture_for = .None
     r.picture = .None
+    r.pen.clear()
+    r.panning = .None
+    r.organizing = false
     r.fields.clear()
     r.flatten = false
     r.queue.clear()

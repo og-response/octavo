@@ -44,6 +44,10 @@ blood build octavo_cli.main -o octavo.exe
 
 The rail at the right edge has the page number, the arrows, the zoom and the fit. Its two buttons at the top open a panel beside the pages: the outline of the document, with branches that fold and the page of each entry, or small pictures of the pages, with the current one marked. A click on either goes there.
 
+## The palette and the look of what is added
+
+A small palette over the page picks what a press does: select, the hand that drags the pages, a text, a check mark, a freehand drawing or a signature. A bar at the top of the view has the colors, and for text the size and the face; it changes the picked item, too. The handles at the corners of a picked item change its size.
+
 ## The tools
 
 A wide window opens the tools with a file, and the button beside the folder in the top bar shows or hides them. They stay open beside the panel of pages or bookmarks:
