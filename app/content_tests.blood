@@ -34,9 +34,8 @@ fn pump(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Wish
                 .Change(c) => .Some(.Change(c.clone()))
                 .Undo => .Some(.Undo)
                 .Redo => .Some(.Redo)
-                .Erase(erase) => .Some(.Erase(erase))
-                .Overwrite(path) => .Some(.Overwrite(path.clone()))
-                .Save { path, fresh, flatten } => .Some(.Save { path: path.clone(), fresh, flatten })
+                .Save { path, fresh, flatten, allow } => .Some(.Save { path: path.clone(), fresh, flatten, allow })
+                .Extract { path, pages, fresh, source, allow } => .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow })
                 .Draw { .. } | .Title(_) | .Read(_) | .Thumbs(_) => .None
                 _ => {
                     rest.push(wish.clone())
@@ -300,8 +299,8 @@ test "a signed file asks before what was removed is erased" {
         without_secret(mut w, signed_pages())?
         assert w.take(SAVE.clone()) is .Some(.AskErase { .. })
         assert std.sys.Fs.read("a.pdf")?.len() == signed_pages().len()
-        assert w.take(.Erase(false)) is .None
-        let Option.Some(.SavedWithRemains { why, .. }) = w.take(SAVE.clone()) else { assert false; return }
+        let kept_it = Allowed { erase: .Some(false) }
+        let Option.Some(.SavedWithRemains { why, .. }) = w.take(.Save { path: "a.pdf", fresh: false, flatten: false, allow: kept_it }) else { assert false; return }
         let kept = std.sys.Fs.read("a.pdf")?
         // The signed bytes stand as they were, with the change after them.
         assert why.is_empty() && kept.len() > signed_pages().len() && holds(kept, "Secret words")
@@ -309,8 +308,8 @@ test "a signed file asks before what was removed is erased" {
 
         let w = Worker.new()
         without_secret(mut w, signed_pages())?
-        assert w.take(.Erase(true)) is .None
-        assert w.take(SAVE.clone()) is .Some(.Saved(_))
+        let erased = Allowed { erase: .Some(true) }
+        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: false, allow: erased }) is .Some(.Saved(_))
         assert !holds(std.sys.Fs.read("a.pdf")?, "Secret words")
     }
 }
@@ -479,5 +478,24 @@ test "the keys show their ring in a dialog that the mouse opened" {
         r.by_key = false
         r.press_key(mut h, ovel.input.KEY_TAB, ovel.input.MOD_SHIFT)
         assert r.by_key && h.input.focused == r.n.dialog.bottom
+    }
+}
+
+test "a refused watermark comes back in its dialog, and nothing is saved without it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Watermark)
+        r.n.dialog.fields[0].set_content(mut h.tree, "漢")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert !r.saving && !r.dirty && r.queue.is_empty()
+        assert r.dialog is .Some(.Watermark) && r.n.dialog.fields[0].content().eq("漢")
+        r.n.dialog.fields[0].set_content(mut h.tree, "DRAFT")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.dialog is .None && r.dirty
     }
 }

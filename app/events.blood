@@ -13,7 +13,7 @@ const KEEP: f64 = 16.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     if e is .CloseRequest { r.ask_close(mut host) }
-    if (r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_)) && is_input(e) {
+    if r.asks_now() && is_input(e) {
         r.confirm_event(mut host, e)
         return r.settle(mut host)
     }

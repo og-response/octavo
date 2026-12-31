@@ -66,7 +66,7 @@ fn Contents.set_items(mut c: Contents, mut t: ovel.core.Tree, names: [str], dept
     c.numbers = [n.clone() for n in numbers]
     c.depth = [d for d in depths]
     c.open = [false for _ in depths]
-    c.selected = 0
+    c.selected = NO_ENTRY
     let _ = c.scroll_to(mut t, 0.0)
     c.relist(mut t)
 }
@@ -153,7 +153,10 @@ fn Contents.paint(mut c: Contents, mut t: ovel.core.Tree) {
         t.set_text(c.pages[k], number)
         let _ = t.set_rect(c.pages[k], x + w - number_w - 3.0, line_y, number_w, line)
     }
-    let place = c.place_of(c.selected)
+    // In a closed branch, what hides the entry has the mark.
+    let at = c.selected
+    if at < c.count() { while c.place_of(at) is .None { at = c.parent_of(at) } }
+    let place = c.place_of(at)
     t.set_visible(c.mark, place is .Some(_))
     let view = c.view().to_u64()
     if place is .Some(p) { let _ = t.set_rect(c.mark, t.x[view] + c.list.spec.pad, c.list.row_y(t, p), t.w[view] - 2.0 * c.list.spec.pad, ROW) }
@@ -224,15 +227,17 @@ fn Contents.reveal(mut c: Contents, mut t: ovel.core.Tree, p: u64) {
 /// picked, or the count for none; `.None` for a key it has no use for.
 fn Contents.on_key(mut c: Contents, mut t: ovel.core.Tree, key: u32) -> Option<u64> {
     if c.count() == 0 { return .None }
+    // With no entry picked the keys start at the first one, and Down goes to it.
+    let none = c.selected >= c.count()
     // A fold may hide the selection: then the keys go from what hides it.
-    let i = c.selected
+    let i = if none { 0u64 } else { c.selected }
     while c.place_of(i) is .None { i = c.parent_of(i) }
     let .Some(p) = c.place_of(i) else { return .None }
     let n = c.shown.len()
     let page = std.num.max((t.h[c.view().to_u64()] / ROW).floor().to_u64(), 2) - 1
     let to = i
     let picks = true
-    if key == ovel.input.KEY_DOWN { to = c.shown[std.num.min(p + 1, n - 1)] }
+    if key == ovel.input.KEY_DOWN { to = c.shown[if none { 0 } else { std.num.min(p + 1, n - 1) }] }
     else if key == ovel.input.KEY_UP { to = c.shown[if p > 0 { p - 1 } else { 0 }] }
     else if key == ovel.input.KEY_HOME { to = c.shown[0] }
     else if key == ovel.input.KEY_END { to = c.shown[n - 1] }

@@ -75,7 +75,9 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
     for k in 0..list.len() {
         let annot = entries_of(e.resolve(list[k].clone()))
         let kind = e.lookup(annot, "Subtype")
-        if is_name_value(kind, "Link") {
+        // A pinned file is reached only through its annotation, so drawing its
+        // mark into the page would lose it.
+        if is_name_value(kind, "Link") || is_name_value(kind, "FileAttachment") {
             kept.push(list[k].clone())
             continue
         }
@@ -137,11 +139,11 @@ fn Editor.shrink_form(mut e: Editor, gone: Set<u32>, all: bool) {
 /// Whether the form says that its pictures are out of date.
 fn Editor.redraw(mut e: Editor) -> Redraw {
     let form = e.form()
-    if e.resolve(value_in(form, "NeedAppearances")) is .Bool(true) { .All } else { .Missing }
+    if e.out_of_date(form) { .All } else { .Missing }
 }
 
 /// Draw what forms and annotations show into page `i`: it then looks the same
-/// and nothing of it can be changed. Links stay.
+/// and nothing of it can be changed. Links and attached files stay.
 pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.begin_change()
     let done = try e.flatten_page_now(i)
@@ -151,7 +153,7 @@ pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { 
 fn Editor.flatten_page_now(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.check_page(i)?
     let redraw = e.redraw()
-    let _ = e.draw_missing("", redraw, .On(i))?
+    let _ = e.draw_missing(.None, redraw, .On(i))?
     let gone: Set<u32> = Set.new()
     e.flatten_annotations(i, mut gone)?
     if gone.len() > 0 { e.shrink_form(gone, false) }
@@ -166,7 +168,7 @@ pub fn Editor.flatten(mut e: Editor) needs { SystemFonts } fails { EditError } {
 
 fn Editor.flatten_now(mut e: Editor) needs { SystemFonts } fails { EditError } {
     let redraw = e.redraw()
-    let _ = e.draw_missing("", redraw, .All)?
+    let _ = e.draw_missing(.None, redraw, .All)?
     let gone: Set<u32> = Set.new()
     for i in 0..e.pages.len() { e.flatten_annotations(i, mut gone)? }
     e.shrink_form(gone, true)

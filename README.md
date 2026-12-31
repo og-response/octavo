@@ -61,7 +61,7 @@ Every file has its own tab, with its page, zoom, changes and undo. Nothing is wr
 
 ## From the command line
 
-The command line also changes PDFs. The new file follows the bytes of the old one, so that signatures over them hold; `compact` writes a new one of only what is used.
+The command line also changes PDFs. The new file follows the bytes of the old one, so that signatures over them hold; `compact` writes a new one of only what is used. `compact`, `extract` and `flatten` break the signature of a signed file, so they are refused for one, as is writing over a signed file, unless `--break-signature` stands at the end. The window asks first.
 
 ```powershell
 .\octavo.exe rotate in.pdf out.pdf 1 90

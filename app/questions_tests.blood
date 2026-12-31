@@ -1,0 +1,91 @@
+namespace octavo_app
+
+fn Reader.open_questions(r: Reader) -> u64 {
+    let n = 0u64
+    if r.confirm is .Some(_) { n += 1 }
+    if r.erase_ask is .Some(_) { n += 1 }
+    if r.over_ask is .Some(_) { n += 1 }
+    if r.sign_ask is .Some(_) { n += 1 }
+    n
+}
+
+/// A signed file whose removed content makes a save ask.
+fn signed_and_changed(mut h: ovel.host.HeadlessHost, mut w: Worker) -> Reader needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("a.pdf", signed_pages())?
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("a.pdf"))
+    let _ = pump(mut r, mut h, mut w)
+    r.run_deed(mut h, .Watermark)
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    let _ = pump(mut r, mut h, mut w)
+    r.run_deed(mut h, .Unmark(true))
+    let _ = pump(mut r, mut h, mut w)
+    r
+}
+
+test "a save question and an extract question are asked one after the other" {
+    for save_first in [true, false] {
+        let h = small_window()
+        let w = Worker.new()
+        provide { octavo.SystemFonts.None, std.sys.MemFs } {
+            let r = signed_and_changed(mut h, mut w)?
+            // Both are asked for while the worker has not answered yet.
+            if save_first { r.press_key(mut h, 's', ovel.input.MOD_CTRL) }
+            r.run_deed(mut h, .Extract)
+            r.save_path("c.pdf")
+            if !save_first { r.press_key(mut h, 's', ovel.input.MOD_CTRL) }
+            let _ = pump(mut r, mut h, mut w)
+            for _ in 0..2u64 {
+                assert r.open_questions() == 1
+                // Enter takes the button that loses nothing.
+                r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+                let _ = pump(mut r, mut h, mut w)
+            }
+            assert r.open_questions() == 0 && !r.saving && !r.exporting
+            assert !std.sys.Fs.exists("c.pdf")?
+            // The save kept what was removed, behind the signed bytes.
+            assert !r.dirty && std.sys.Fs.read("a.pdf")?.len() > signed_pages().len()
+        }
+    }
+}
+
+test "a question of a save waits until the question about unsaved changes is answered" {
+    for which in [0u64, 1, 2] {
+        let h = small_window()
+        let w = Worker.new()
+        provide { octavo.SystemFonts.None, std.sys.MemFs } {
+            let r = signed_and_changed(mut h, mut w)?
+            r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+            r.on_event(mut h, .CloseRequest)
+            let _ = pump(mut r, mut h, mut w)
+            assert r.open_questions() == 1 && r.confirm is .Some(_)
+            r.answer_confirm(mut h, which)
+            let wishes = pump(mut r, mut h, mut w)
+            if which == 1 {
+                // "Don't save" writes nothing.
+                assert r.open_questions() == 0 && wishes.contains(.Quit)
+                assert std.sys.Fs.read("a.pdf")?.len() == signed_pages().len()
+            } else {
+                assert r.open_questions() == 1 && r.erase_ask is .Some(_) && h.input.focused == r.n.erase.drop
+                r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+                assert pump(mut r, mut h, mut w).contains(.Quit) == (which == 0)
+                assert !r.dirty && !r.saving
+            }
+        }
+    }
+}
+
+test "a file that comes while a question is open is asked about after it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = signed_and_changed(mut h, mut w)?
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.erase_ask is .Some(_)
+        r.ask_open(mut h, "b.pdf")
+        assert r.open_questions() == 1 && r.erase_ask is .Some(_)
+        r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+        assert r.open_questions() == 1 && r.confirm == .Some(.Open("b.pdf")) && h.input.focused == r.n.ask.save
+    }
+}

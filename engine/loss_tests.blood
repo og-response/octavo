@@ -147,7 +147,8 @@ test "what cannot be written or only measured changes nothing" {
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [10 70 90 90] >>",
         ]))?
         assert e.text_width("abc", Face { family: .Sans, bold: false, italic: false }, 10.0)? > 0.0
-        assert (try e.set_text("name", "\u{4E00}")).is_err()
+        let style = TextStyle { face: Face { family: .Sans, bold: false, italic: false }, size: 10.0, color: Color.rgb(0, 0, 0) }
+        assert (try e.add_text(0, 10.0, 10.0, "\u{4E00}", style)).is_err()
         assert !e.is_changed()
     }
 }
@@ -376,5 +377,33 @@ test "flattening reads no names and no fonts when it draws nothing" {
         let e = Editor.open(file)?
         e.flatten()?
         let _ = e.save()?
+    }
+}
+
+test "flattening keeps attached files, listed and pinned to a page" {
+    provide { SystemFonts.None } {
+        let picture = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\nstream\n0 0 20 20 re f\nendstream"
+        let file = pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(listed.txt) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            "<< /Type /Filespec /F (listed.txt) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 12 >>\nstream\nLISTED-BYTES\nendstream",
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [10 70 30 90] /FS 7 0 R /AP << /N 9 0 R >> >>",
+            "<< /Type /Filespec /F (pinned.txt) /EF << /F 8 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 12 >>\nstream\nPINNED-BYTES\nendstream",
+            picture,
+        ])
+        for every in [true, false] {
+            let e = Editor.open(file.clone())?
+            if every { e.flatten()? } else { e.flatten_page(0)? }
+            // A compact file has only what something still leads to.
+            let again = Editor.open(e.save()?)?
+            let small = again.save_compact()?
+            assert holds(small, "/EmbeddedFiles") && holds(small, "LISTED-BYTES")
+            assert holds(small, "/FileAttachment") && holds(small, "PINNED-BYTES")
+            // The mark still shows where the file is pinned.
+            assert inked(small, 10)? > 20
+        }
     }
 }

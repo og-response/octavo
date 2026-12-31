@@ -1,13 +1,19 @@
 namespace octavo_cli
 
-/// A page with one check box, whose state when on is `Yes`.
-fn check_box_file() -> Vec<u8> {
-    let bodies: [str; 4] = [
+/// A page with a check box field of the objects `boxes`, numbered from 4; the
+/// first of them is the field itself.
+fn form_of(boxes: [str]) -> Vec<u8> {
+    let bodies: Vec<str> = [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
-        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [10 70 30 90] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
     ]
+    let annots = ""
+    for i in 0..boxes.len() {
+        bodies.push(boxes[i].clone())
+        annots.push("${i + 4} 0 R ")
+    }
+    bodies[2] = "<< /Type /Page /Parent 2 0 R /Annots [$annots] >>"
     let out = std.bytes.Bytes.new()
     out.push_str("%PDF-1.7\n")
     let places: Vec<u64> = []
@@ -16,22 +22,33 @@ fn check_box_file() -> Vec<u8> {
         out.push_str("${i + 1} 0 obj\n${bodies[i]}\nendobj\n")
     }
     let table = out.len()
-    out.push_str("xref\n0 5\n0000000000 65535 f \n")
+    let size = places.len() + 1
+    out.push_str("xref\n0 $size\n0000000000 65535 f \n")
     for at in places {
         let digits = "$at"
         for _ in digits.len()..10 { out.push_byte('0') }
         out.push_str("$digits 00000 n \n")
     }
-    out.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n$table\n%%EOF\n")
+    out.push_str("trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$table\n%%EOF\n")
     out.into_vec()
 }
 
-fn value_after(pair: str) -> str needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError, Usage } {
-    let e = octavo.Editor.open(check_box_file())?
+/// A page with one check box, whose state when on is `Yes`.
+fn check_box_file() -> Vec<u8> {
+    form_of(["<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [10 70 30 90] >>"])
+}
+
+/// The value of the field of `file` after `pair` is filled in.
+fn filled(move file: Vec<u8>, pair: str) -> str needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError, Usage } {
+    let e = octavo.Editor.open(move file)?
     fill(mut e, pair)?
     let value = ""
     for f in move e.fields() { value = f.value.clone() }
     value
+}
+
+fn value_after(pair: str) -> str needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError, Usage } {
+    filled(check_box_file(), pair)?
 }
 
 test "a check box takes the value that the list of fields shows for it" {
@@ -44,6 +61,102 @@ test "a check box takes the value that the list of fields shows for it" {
     }
 }
 
+test "the names of a box win over the words that mean off" {
+    provide { octavo.SystemFonts.None } {
+        let alone = form_of(["<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [10 70 30 90] /AP << /N << /No null /Off null >> >> >>"])
+        assert filled(alone.clone(), "agree=No")? == "No"
+        assert filled(alone.clone(), "agree=off")? == ""
+        // One field with a box for each answer.
+        let pair = form_of([
+            "<< /FT /Btn /T (agree) /Kids [5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 70 30 90] /AP << /N << /Yes null /Off null >> >> >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [40 70 60 90] /AP << /N << /No null /Off null >> >> >>",
+        ])
+        assert filled(pair.clone(), "agree=No")? == "No"
+        assert filled(pair.clone(), "agree=Yes")? == "Yes"
+    }
+}
+
 test "text of a file is printed with nothing that steers a terminal" {
     assert printable("a\u{1B}[2J\u{9B}b\tc\nd") == "a [2J b c d"
+}
+
+/// Two pages, and a signature in the form.
+fn signed_file() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /FT /Sig /T (s) /V 6 0 R >>",
+        "<< /Type /Sig >>",
+    ])
+}
+
+fn run(args: [str]) -> bool needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } {
+    let owned: Vec<str> = []
+    for a in args { owned.push(a.clone()) }
+    let done: Option<()> = try edit(owned)
+    done is .Some(_)
+}
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read(path)?.len() }
+
+test "a command that breaks a signature is refused unless it is asked for" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("a.pdf", signed_file())?
+        let tried: [[str; 4]; 3] = [["compact", "a.pdf", "b.pdf", ""], ["flatten", "a.pdf", "b.pdf", ""], ["extract", "a.pdf", "b.pdf", "1"]]
+        for k in 0..tried.len() {
+            let args: Vec<str> = [w.clone() for w in tried[k] if !w.is_empty()]
+            let done: Option<()> = try edit(args)
+            assert done is .None
+            assert !std.sys.Fs.exists("b.pdf")?
+        }
+        assert !run(["compact", "a.pdf", "a.pdf"])
+        assert size_of("a.pdf")? == signed_file().len()
+        assert run(["compact", "a.pdf", "b.pdf", "--break-signature"])
+        assert run(["flatten", "a.pdf", "b.pdf", "--break-signature"])
+        assert run(["extract", "a.pdf", "b.pdf", "1", "--break-signature"])
+    }
+}
+
+test "a change that keeps a signature needs no asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("a.pdf", signed_file())?
+        assert run(["rotate", "a.pdf", "a.pdf", "1", "90"])
+        assert size_of("a.pdf")? > signed_file().len()
+    }
+}
+
+test "a signed file is not replaced by another one without asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("signed.pdf", signed_file())?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        assert !run(["rotate", "plain.pdf", "signed.pdf", "1", "90"])
+        assert size_of("signed.pdf")? == signed_file().len()
+        assert run(["rotate", "plain.pdf", "signed.pdf", "1", "90", "--break-signature"])
+    }
+}
+
+test "a picture of a page is not written over a signed file without asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("signed.pdf", signed_file())?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        let refused: Option<()> = try render(["render", "plain.pdf", "1", "signed.pdf"])
+        assert refused is .None
+        assert size_of("signed.pdf")? == signed_file().len()
+    }
+}
+
+test "a file that can't be opened but holds a signature is not replaced" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("locked.pdf", std.bytes.of_str("%PDF-1.7\n<< /ByteRange [0 1 2 3] >>\n"))?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        assert !run(["rotate", "plain.pdf", "locked.pdf", "1", "90"])
+    }
+}
+
+test "a warning about a box prints nothing that steers a terminal" {
+    let f = octavo.Field { name: "a\u{9B}b", kind: .Text, value: "", values: [], choices: [], read_only: false, multiple: false, max_length: 0, widgets: [], unshown: "\u{9D}x" }
+    assert unshown_line(f) == "octavo: the box 'a b' keeps its value, but cannot show  x"
 }

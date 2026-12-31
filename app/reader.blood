@@ -35,16 +35,13 @@ enum Wish {
     Change(Change)
     Undo
     Redo
-    Save { path: str, fresh: bool, flatten: bool }
-    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
+    Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
+    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed = Allowed {} }
     /// Ask the user for a picture, which comes back as a `File` event.
     ChoosePicture
     ReadPicture(str)
     /// List the text blocks, or the links, of a page.
     Blocks(u64)
-    /// The answer about the signature, for the save that follows.
-    Erase(bool)
-    Overwrite(str)
     Links(u64)
     /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
     ChooseInsert
@@ -136,6 +133,8 @@ struct Reader {
     side_ready: bool
     /// The page that the grid followed to.
     side_page: u64
+    /// The page for which the outline last set its mark.
+    toc_page: u64
     thumbs: Vec<Thumb>
     /// The small pictures the worker is at.
     thumbs_asked: Vec<Want>
@@ -161,9 +160,13 @@ struct Reader {
     confirm: Option<After>
     /// The path of a save that waits to hear what may break the signature, and
     /// whether it must be a new file.
-    erase_ask: Option<(str, bool)> = .None
+    erase_ask: Option<SaveReq> = .None
     /// The save that waits to hear whether another program's one may go.
-    over_ask: Option<str> = .None
+    over_ask: Option<SaveReq> = .None
+    /// What waits to hear whether a signature may be lost.
+    sign_ask: Option<SignAsk> = .None
+    /// Questions that wait for the open one to be answered.
+    held: Vec<Question> = []
     /// The items as the worker last told them.
     told_items: Vec<Item> = []
     /// Where the link under the pointer leads, empty over none.
@@ -300,6 +303,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         tab: PAGES_TAB
         side_ready: false
         side_page: NO_PAGE
+        toc_page: NO_PAGE
         thumbs: []
         thumbs_asked: []
         outline: .None
@@ -461,6 +465,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.confirm = .None
     r.erase_ask = .None
     r.over_ask = .None
+    r.sign_ask = .None
+    r.held.clear()
     r.told_items.clear()
     r.over_link = ""
     r.after = .None
@@ -570,7 +576,11 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Thumb { want, picture } => {
             if r.organizing { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
         }
-        .Outline(entries) => r.show_outline(mut host, move entries)
+        // The same entries again leave the folds and the place in them.
+        .Outline(entries) => { if r.outline != .Some(entries.clone()) {
+            r.toc_page = NO_PAGE
+            r.show_outline(mut host, move entries)
+        } }
         .Read { page, text } => {
             r.reading = [p for p in r.reading if p != page]
             if r.words(page) is .None { r.texts.push(PageWords { page, text }) }
@@ -609,7 +619,12 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .SavedWithRemains { path, why } => {
             r.hear_saved(path)
             if why.is_empty() {
-                r.say(.Done, "Saved ${r.name}; removed content is still in the file", folder_of(path))
+                let said = "Saved ${r.name}; removed content is still in the file"
+                if r.unshown_said() is .Some(lacking) {
+                    r.say(.Bad, "$said. $lacking", folder_of(path))
+                } else {
+                    r.say(.Done, said, folder_of(path))
+                }
             } else {
                 // It is not to be missed: a window that waits to close stays.
                 r.after = .None
@@ -617,8 +632,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             }
             r.proceed(mut host)
         }
-        .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
-        .AskOverwrite { path } => r.ask_overwrite(mut host, path)
+        .AskErase { path, fresh, flatten, allow } => r.put_question(mut host, .Erase(SaveReq { path: path.clone(), fresh, flatten, allow }))
+        .AskOverwrite { path, fresh, flatten, allow } => r.put_question(mut host, .Over(SaveReq { path: path.clone(), fresh, flatten, allow }))
+        .AskFix { path, fresh, allow } => r.put_question(mut host, .Sign(.Fix(SaveReq { path: path.clone(), fresh, flatten: true, allow })))
+        .AskPart { path, pages, fresh, source, allow } => r.put_question(mut host, .Sign(.Part { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow }))
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

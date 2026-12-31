@@ -1,0 +1,67 @@
+/// The questions before a signature is lost by fixing into the page or by
+/// extracting pages.
+namespace octavo_app
+
+enum SignAsk {
+    /// A save that fixes boxes and items into the page.
+    Fix(SaveReq)
+    /// Pages that are to be written to a file of their own.
+    Part { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed }
+}
+
+/// `asked` for the pages as they are after `by`.
+fn asked_after(asked: SignAsk, by: Option<Change>) -> SignAsk {
+    match asked {
+        .Part { path, pages, fresh, source, allow } => .Part { path: path.clone(), pages: pages_after(pages, by), fresh, source: source.clone(), allow }
+        .Fix(req) => .Fix(req.clone())
+    }
+}
+
+fn Reader.place_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let part = r.sign_ask is .Some(.Part { .. })
+    place_question(mut host, r.n.fix, r.sign_ask is .Some(.Fix(_)), "Fix into page and save?", ["Fixing breaks the signature.", "Without it, the signature holds."])
+    place_question(mut host, r.n.part, part, "Extract from a signed file?", ["The new file is not signed.", "This one stays as it is."])
+    host.tree.set_visible(r.n.part.drop, false)
+    if !part { return }
+    // Its two buttons stand side by side.
+    let a = r.n.part
+    let x = host.tree.x[a.cancel.to_u64()] - 4.0 - host.tree.w[a.save.to_u64()]
+    host.tree.move_to(a.save, x, host.tree.y[a.cancel.to_u64()])
+    ring_round(mut host.tree, a.ring, a.lost)
+}
+
+/// Button `which`: 0 goes on, 1 saves without fixing, 2 does nothing.
+fn Reader.answer_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
+    let .Some(ask) = std.mem.replace(mut r.sign_ask, .None) else { return }
+    host.input.focus(NONE)
+    r.place_confirm(mut host)
+    match ask {
+        .Fix(req) => {
+            if which > 1 {
+                r.saving = false
+                r.save_again = false
+                r.after = .None
+                r.say(.Done, "Not saved", .None)
+                return r.next_question(mut host)
+            }
+            if which == 1 {
+                r.flatten = false
+                r.ask_worker(.Save { path: req.path.clone(), fresh: req.fresh, flatten: false, allow: req.allow })
+            } else {
+                r.send_save(req, Allowed { erase: req.allow.erase, unsigned: true, over: req.allow.over })
+            }
+            r.next_question(mut host)
+        }
+        .Part { path, pages, fresh, source, allow } => {
+            if which == 0 && !pages.is_empty() {
+                let allow = Allowed { erase: allow.erase, unsigned: true, over: allow.over }
+                r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow })
+                return r.next_question(mut host)
+            }
+            r.exporting = false
+            r.say(.Done, "Not extracted", .None)
+            r.next_question(mut host)
+            r.proceed(mut host)
+        }
+    }
+}

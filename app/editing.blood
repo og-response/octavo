@@ -141,7 +141,7 @@ fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // The question about the signature is answered first.
-    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
+    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_) { return }
     // A text that is still being typed counts, once it is on its page.
     r.end_writing(mut host, true)
     if r.after == .Some(.Quit) {
@@ -163,14 +163,12 @@ fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
 }
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
-    r.confirm = .Some(after.clone())
-    r.card = .None
-    r.dialog = .None
-    r.close_menus(mut host)
-    r.n.tip.hide(mut host.tree)
-    r.rest = 0.0
-    r.place_confirm(mut host)
-    host.input.focus(r.n.ask.save)
+    // Asked again while it is open: what comes after is the newer one.
+    if r.confirm is .Some(_) {
+        r.confirm = .Some(after.clone())
+        return
+    }
+    r.put_question(mut host, .Confirm(after.clone()))
 }
 
 fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
@@ -184,15 +182,19 @@ fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After
 fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
     let .Some(after) = std.mem.replace(mut r.confirm, .None) else { return }
     host.input.focus(NONE)
+    r.place_confirm(mut host)
+    // What is not to be saved drops the saves that wait to be asked about.
+    if which == 1 { r.drop_held_saves() }
     if which > 1 {
         r.after = .None
-        return
+        return r.next_question(mut host)
     }
     // A text that is still typed is dropped with the rest, not sent again.
     if which == 1 { r.end_writing(mut host, false) }
     r.after = .Some(after)
     r.keeping = which == 0
     r.discard = which == 1
+    r.next_question(mut host)
     r.proceed(mut host)
 }
 
@@ -216,6 +218,8 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     // What was picked meanwhile stays picked.
     // A drawing is not picked: the next stroke is to start anywhere.
     if c.chosen != 0 && r.picked == 0 && r.placing != .Some(.Draw) { r.picked = c.chosen }
+    // An item that is gone, as after an undo, would still have the arrows.
+    if r.picked_item() is .None { r.picked = 0 }
     let Changed { sizes, show, .. } = move c
     // In the grid the pages that were picked stay picked, where they are now.
     let picked: Vec<u64> = if !r.organizing { [] } else if by is .Some(.Rotate { pages, .. }) { [p for p in pages] } else if by is .Some(.Move { to, .. }) { [to] } else { [] }
@@ -235,6 +239,17 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
         r.marks.clear()
         r.hold = .None
     }
+    // A small page that is being dragged is the same page at its new place; the
+    // drag ends when that page is gone, or nobody knows where it is.
+    if r.page_drag is .Some(d) && (!same_pages || by is .None) {
+        let now: Option<u64> = if by is .Some(change) { page_after(d.from, change) } else { .None }
+        r.page_drag = if now is .Some(from) && from <= last {
+            let before: Option<u64> = if d.before is .Some(at) { .Some(std.num.min(at, last + 1)) } else { .None }
+            .Some(PageDrag { from, before })
+        } else {
+            .None
+        }
+    }
     r.texts.clear()
     r.reading.clear()
     r.asked.clear()
@@ -242,7 +257,13 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.selection = .None
     r.grasp = .None
     if r.find.open { r.close_find(mut host) }
-    if !same_pages { r.drop_outline(mut host) }
+    if !same_pages {
+        r.drop_outline(mut host)
+    } else if by is .None && r.outline is .Some(_) {
+        // Pages of one size may have changed places: the outline is read again,
+        // and the one that shows stays when it is the same.
+        r.wishes.push(.Outline)
+    }
     if r.organizing {
         // The numbers of the pages may mean other pages now.
         for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
@@ -255,6 +276,9 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.scroll_to(host, r.x, r.sheets.top(r.at) + under)
     // Only a change that is somewhere else moves the view.
     if show is .Some(p) && p != page { r.go_to(host, std.num.min(p, last)) }
+    if by is .Some(.Fill { name, .. }) {
+        for f in r.fields { if f.name == name && !f.unshown.is_empty() { r.say(.Bad, unshown_words(f), .None) } }
+    }
     r.drain()
 }
 
@@ -297,8 +321,19 @@ fn Reader.hear_saved(mut r: Reader, path: str) {
     r.name = name_of(path)
     r.set_dirty(false)
     let said = if r.removed { "Saved ${r.name}; removed content is erased" } else { "Saved ${r.name}" }
+    // It stays to be read: the file looks other than what it holds.
+    if r.unshown_said() is .Some(lacking) { return r.say(.Bad, "$said. $lacking", folder_of(path)) }
     r.say(.Done, said, folder_of(path))
 }
+
+/// What is said of the first box that cannot show all of its value.
+fn Reader.unshown_said(r: Reader) -> Option<str> {
+    for f in r.fields { if !f.unshown.is_empty() { return .Some(unshown_words(f)) } }
+    .None
+}
+
+/// What the user is told of a box that cannot show all of its value.
+fn unshown_words(f: octavo.Field) -> str { "The box '${f.name}' keeps its value, but cannot show ${f.unshown}" }
 
 fn Reader.set_dirty(mut r: Reader, dirty: bool) {
     r.dirty = dirty
