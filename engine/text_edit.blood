@@ -29,6 +29,16 @@ struct Line {
 
 struct Block {
     lines: Vec<Line>
+    /// Characters drawn under those of the lines, as a shadow or to make them
+    /// look bold. They go where the block goes.
+    twins: Vec<Twin>
+}
+
+/// A character that is drawn again, and the one drawn over it.
+@derive(Copy)
+struct Twin {
+    under: u64
+    over: u64
 }
 
 /// What to do with a block.
@@ -44,6 +54,66 @@ enum Change {
 const WORD_GAP: f64 = 0.7
 const BACK_GAP: f64 = 0.6
 const LINE_GAP: f64 = 1.8
+/// The blocks before a line that it may belong to: the ones drawn last.
+const NEAR_BLOCKS: u64 = 64
+/// How far a character may stand from itself, in heights of the font, to be
+/// the same one drawn again.
+const TWIN_GAP: f64 = 0.2
+/// Characters that are looked at in one place, layers of new text, lines of
+/// one replacement and fonts of one block.
+const MAX_HERE: u64 = 8
+const MAX_LAYERS: u64 = 4
+const MAX_LINES: u64 = 1000
+const MAX_BLOCK_FONTS: u64 = 8
+
+/// Whether the character `b` is `a` drawn once more, not the next letter.
+fn is_twin(w: Walk, a: u64, b: u64) -> bool {
+    let size = w.shown[a].size
+    if (w.shown[b].size - size).abs() > 0.005 * size || w.shown[a].text != w.shown[b].text { return false }
+    if w.shown[a].dx * w.shown[b].dx + w.shown[a].dy * w.shown[b].dy <= 0.995 { return false }
+    let (along, below) = offset(w, a, b)
+    if !(along.hypot(below) <= TWIN_GAP * size) { return false }
+    // The same letter twice in a word stands a letter's width further.
+    let width = w.shown[a].width.min(w.shown[b].width)
+    !(below.abs() < 0.01 * size && width > 0.0 && along.abs() >= 0.8 * width)
+}
+
+const NONE: u64 = 0xFFFF_FFFF_FFFF
+
+/// For each character the one that is drawn over it, `NONE` for one on top.
+fn covered(w: Walk) -> Vec<u64> {
+    let over: Vec<u64> = Vec.filled(w.shown.len(), NONE)
+    let places: Map<str, Vec<u64>> = Map.new()
+    for i in 0..w.shown.len() {
+        let text = w.shown[i].text.clone()
+        if is_blank(text) { continue }
+        let size = w.shown[i].size
+        let side = (size * TWIN_GAP * 1.01).max(0.01)
+        let (x, y) = ((w.shown[i].x / side).floor(), (w.shown[i].y / side).floor())
+        let high = (size * 100.0).round()
+        for step_x in [-1.0f64, 0.0, 1.0] {
+            for step_y in [-1.0f64, 0.0, 1.0] {
+                let key = "${x + step_x} ${y + step_y} $high $text"
+                if places.get_view(key) is .Some(here) {
+                    for j in here { if over[j] == NONE && is_twin(w, j, i) { over[j] = i } }
+                }
+            }
+        }
+        let key = "$x $y $high $text"
+        let here: Vec<u64> = places.lookup(key.clone()) ?? []
+        if here.len() >= MAX_HERE { here = here.slice(1, here.len()) }
+        here.push(i)
+        places.insert(key, here)
+    }
+    // Drawn three times, the lowest is under the last one.
+    let i = over.len()
+    while i > 0 {
+        i -= 1
+        let above = over[i]
+        if above != NONE && over[above] != NONE { over[i] = over[above] }
+    }
+    over
+}
 
 fn alike(w: Walk, a: u64, b: u64) -> bool {
     w.shown[a].face == w.shown[b].face && w.shown[a].color == w.shown[b].color
@@ -63,8 +133,10 @@ fn is_blank(text: str) -> bool { text.trim().is_empty() }
 
 /// The blocks of what a page shows.
 fn blocks_of(w: Walk) -> Vec<Block> {
+    let over = covered(w)
     let lines: Vec<Line> = []
     for i in 0..w.shown.len() {
+        if over[i] != NONE { continue }
         let joins = if lines.is_empty() {
             false
         } else {
@@ -76,12 +148,15 @@ fn blocks_of(w: Walk) -> Vec<Block> {
         }
         if joins { lines[lines.len() - 1].chars.push(i) } else { lines.push(Line { chars: [i] }) }
     }
+    // Where each line starts and ends, from its first character.
+    let spans: Vec<(f64, f64)> = []
+    for line in lines { spans.push(extent(w, line, line.chars[0])) }
     // A line that another piece of text goes on beside, such as one in another
     // style, stands for itself: stacked, its lines would run into that one.
     let beside: Vec<bool> = Vec.filled(lines.len(), false)
     for a in 0..lines.len() {
         for b in (a + 1)..std.num.min(lines.len(), a + 64) {
-            if touching(w, lines[a], lines[b]) {
+            if touching(w, lines[a].chars[0], spans[a], lines[b].chars[0], spans[b]) {
                 beside[a] = true
                 beside[b] = true
             }
@@ -89,53 +164,123 @@ fn blocks_of(w: Walk) -> Vec<Block> {
     }
     let blocks: Vec<Block> = []
     let open: Vec<bool> = []
+    // Where the lowest line of each block ends, from its first character.
+    let ends: Vec<(f64, f64)> = []
     let number: u64 = 0
     for line in move lines {
         let shared = beside[number]
+        let span = spans[number]
         number += 1
         let blank = true
         for i in line.chars { if !is_blank(w.shown[i].text) { blank = false } }
         if blank { continue }
         let first = line.chars[0]
-        let (start, end) = extent(w, line, first)
         let into: Option<u64> = .None
-        for k in 0..blocks.len() {
+        let k = blocks.len()
+        while !shared && into is .None && k > 0 && k + NEAR_BLOCKS > blocks.len() {
+            k -= 1
             let n = blocks[k].lines.len()
             let lowest = blocks[k].lines[n - 1].chars[0]
-            if shared || !open[k] || !alike(w, lowest, first) { continue }
-            let (_, below) = offset(w, lowest, first)
+            if !open[k] || !alike(w, lowest, first) { continue }
+            let (shift, below) = offset(w, lowest, first)
             let size = w.shown[lowest].size
             if !(below > 0.5 * size && below <= LINE_GAP * size) { continue }
             if n > 1 {
                 let (_, step) = offset(w, blocks[k].lines[n - 2].chars[0], lowest)
                 if (below - step).abs() > 0.3 * size { continue }
             }
-            let (from, to) = extent(w, blocks[k].lines[n - 1], first)
-            if from < end && start < to { into = .Some(k) }
+            let (from, to) = ends[k]
+            if from < shift + span.1 && shift + span.0 < to { into = .Some(k) }
         }
         match into {
-            .Some(k) => blocks[k].lines.push(line)
+            .Some(k) => {
+                blocks[k].lines.push(line)
+                ends[k] = span
+            }
             .None => {
-                blocks.push(Block { lines: [line] })
+                blocks.push(Block { lines: [line], twins: [] })
                 open.push(!shared)
+                ends.push(span)
             }
         }
     }
-    blocks
+    let holds: Map<u64, u64> = Map.new()
+    for k in 0..blocks.len() {
+        for line in blocks[k].lines { for i in line.chars { holds.insert(i, k) } }
+    }
+    for i in 0..over.len() {
+        if over[i] != NONE && holds.lookup(over[i]) is .Some(k) { blocks[k].twins.push(Twin { under: i, over: over[i] }) }
+    }
+    joined_shadows(w, move blocks)
+}
+
+/// A shadow that falls further than a character's twin: a whole block with the
+/// words of a later one, over most of it. It goes with that one.
+fn joined_shadows(w: Walk, move blocks: Vec<Block>) -> Vec<Block> {
+    let texts: Vec<str> = []
+    let rects: Vec<Rect> = []
+    for b in blocks {
+        texts.push(words_in(w, b))
+        rects.push(block_rect(w, b))
+    }
+    let under: Vec<u64> = Vec.filled(blocks.len(), NONE)
+    let last: Map<str, u64> = Map.new()
+    for k in 0..blocks.len() {
+        if last.lookup(texts[k].clone()) is .Some(j) && mostly_over(rects[j], rects[k]) { under[j] = k }
+        last.insert(texts[k].clone(), k)
+    }
+    let twins: Vec<Vec<Twin>> = [Vec.new<Twin>() for _ in 0..blocks.len()]
+    for k in 0..blocks.len() {
+        let top = under[k]
+        if top == NONE { continue }
+        while under[top] != NONE { top = under[top] }
+        // Each character goes with the one of the same place in the words.
+        let above: Vec<u64> = []
+        for line in blocks[top].lines { for i in line.chars { if !is_blank(w.shown[i].text) { above.push(i) } } }
+        let at: u64 = 0
+        for line in blocks[k].lines {
+            for i in line.chars {
+                let blank = is_blank(w.shown[i].text)
+                let over = above[std.num.min(at, above.len() - 1)]
+                twins[top].push(Twin { under: i, over })
+                if !blank { at += 1 }
+            }
+        }
+        for t in blocks[k].twins { twins[top].push(t) }
+    }
+    let out: Vec<Block> = []
+    let number: u64 = 0
+    for b in move blocks {
+        if under[number] == NONE {
+            let block = b
+            for t in twins[number] { block.twins.push(t) }
+            out.push(block)
+        }
+        number += 1
+    }
+    out
+}
+
+fn mostly_over(a: Rect, b: Rect) -> bool {
+    let both = a.intersect(b)
+    both.width() > 0.0 && both.height() > 0.0 && both.width() * both.height() > 0.5 * a.width() * a.height()
+}
+
+/// The words of a block without their spaces.
+fn words_in(w: Walk, b: Block) -> str {
+    let out = ""
+    for line in b.lines { for i in line.chars { if !is_blank(w.shown[i].text) { out.push(w.shown[i].text) } } }
+    out
 }
 
 /// Whether two lines of the same direction stand on one baseline with no more
 /// than a word's room between them.
-fn touching(w: Walk, a: Line, b: Line) -> bool {
-    let first = a.chars[0]
-    let other = b.chars[0]
+fn touching(w: Walk, first: u64, a: (f64, f64), other: u64, b: (f64, f64)) -> bool {
     let size = w.shown[first].size
     if w.shown[first].dx * w.shown[other].dx + w.shown[first].dy * w.shown[other].dy <= 0.995 { return false }
-    let (_, below) = offset(w, first, other)
+    let (shift, below) = offset(w, first, other)
     if below.abs() > 0.3 * size { return false }
-    let (start, end) = extent(w, a, first)
-    let (from, to) = extent(w, b, first)
-    from <= end + WORD_GAP * size && start <= to + WORD_GAP * size
+    shift + b.0 <= a.1 + WORD_GAP * size && a.0 <= shift + b.1 + WORD_GAP * size
 }
 
 /// Where a line starts and ends along the direction of `from`.
@@ -166,11 +311,17 @@ fn line_text(w: Walk, line: Line) -> str {
     out.trim()
 }
 
+/// Every character that belongs to a block, the ones under it too.
+fn all_of(b: Block) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in b.lines { for i in line.chars { out.push(i) } }
+    for t in b.twins { out.push(t.under) }
+    out
+}
+
 fn block_rect(w: Walk, b: Block) -> Rect {
     let out = w.shown[b.lines[0].chars[0]].area
-    for line in b.lines {
-        for i in line.chars { out = out.around(w.shown[i].area) }
-    }
+    for i in all_of(b) { out = out.around(w.shown[i].area) }
     out
 }
 
@@ -195,14 +346,13 @@ fn described(w: Walk, b: Block) -> TextBlock {
 }
 
 fn locked_why(w: Walk, b: Block) -> str {
-    for line in b.lines {
-        for i in line.chars {
-            let at = w.shown[i].op
-            if !w.ops[at].lock.is_empty() { return w.ops[at].lock.clone() }
-            if w.ops[at].spelled { return SPELLED }
-        }
+    let spelled = false
+    for i in all_of(b) {
+        let at = w.shown[i].op
+        if !w.ops[at].lock.is_empty() { return w.ops[at].lock.clone() }
+        if w.ops[at].spelled { spelled = true }
     }
-    ""
+    if spelled { SPELLED } else { "" }
 }
 
 /// The document as it is now, read from scratch.
@@ -336,11 +486,13 @@ fn Showing.finish(mut s: Showing) -> Vec<u8> {
 struct Added {
     op: u64
     body: Vec<u8>
+    /// The body chooses another font, which must be chosen back.
+    refont: bool
 }
 
 /// The bytes that take the place of operator `op`: what it keeps, then `added`,
 /// after which the matrices of the text are as they were.
-fn rewrite_op(w: Walk, data: [u8], at: u64, taken: Set<u64>, added: [u8]) -> Vec<u8> fails { EditError } {
+fn rewrite_op(w: Walk, data: [u8], at: u64, taken: Set<u64>, added: [u8], refont: bool) -> Vec<u8> fails { EditError } {
     let out = std.bytes.Bytes.new()
     out.push_byte('\n')
     let code = w.ops[at].code
@@ -370,8 +522,10 @@ fn rewrite_op(w: Walk, data: [u8], at: u64, taken: Set<u64>, added: [u8]) -> Vec
     if !added.is_empty() {
         out.push_bytes(added)
         // The font as the file chose it, and the matrices as the operator left them.
-        out.push_bytes(data[w.ops[at].font_from..w.ops[at].font_to])
-        out.push_byte('\n')
+        if refont {
+            out.push_bytes(data[w.ops[at].font_from..w.ops[at].font_to])
+            out.push_byte('\n')
+        }
         let after = moved(w.ops[at].moved, 0.0).then(w.ops[at].tm)
         let .Some(back) = w.ops[at].line.inverse() else { fail refused("the text of the page has no size") }
         let along = after.then(back).e
@@ -392,14 +546,12 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
     let rect = block_rect(w, blocks[block])
     let taken: Set<u64> = Set.new()
     let moves = change is .Move { .. }
-    for line in blocks[block].lines {
-        for k in line.chars {
-            let at = w.shown[k].op
-            let why = w.ops[at].lock.clone()
-            if why.is_empty() && w.ops[at].spelled && !moves { why = SPELLED }
-            if !why.is_empty() { fail refused("this text cannot be changed: $why") }
-            taken.insert(k)
-        }
+    for k in all_of(blocks[block]) {
+        let at = w.shown[k].op
+        let why = w.ops[at].lock.clone()
+        if why.is_empty() && w.ops[at].spelled && !moves { why = SPELLED }
+        if !why.is_empty() { fail refused("this text cannot be changed: $why") }
+        taken.insert(k)
     }
     // Words that are spelled out in place lose that with all their characters.
     let spelled: Set<u64> = Set.new()
@@ -434,6 +586,8 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
     }
     // The operators that lose characters, each with what comes after it.
     let edits: Vec<(u64, u64, Vec<u8>)> = []
+    // What is added stands in the order of the operators.
+    let next: u64 = 0
     for k in 0..w.ops.len() {
         let touched = false
         for piece in w.ops[k].pieces {
@@ -441,8 +595,15 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
         }
         if !touched { continue }
         let body: Vec<u8> = []
-        for a in added { if a.op == k { body.push_bytes(a.body) } }
-        edits.push((w.ops[k].from, w.ops[k].to, rewrite_op(w, data, k, taken, body)?))
+        let refont = false
+        while next < added.len() && added[next].op <= k {
+            if added[next].op == k {
+                body.push_bytes(added[next].body)
+                refont = added[next].refont
+            }
+            next += 1
+        }
+        edits.push((w.ops[k].from, w.ops[k].to, rewrite_op(w, data, k, taken, body, refont)?))
     }
     for s in spelled.items_view() { edits.push((w.spellings[s].from, w.spellings[s].to, w.spellings[s].without.clone())) }
     edits.sort_by(|a, b| a.0.cmp(b.0))
@@ -488,7 +649,7 @@ fn Editor.moved_text(mut e: Editor, w: Walk, taken: Set<u64>, dx: f64, dy: f64, 
             }
         }
         if start is .Some(pen) { push_run(mut body, w, k, pen, tx, ty, run.finish()) }
-        if body.len() > 0 { out.push(Added { op: k, body: body.into_vec() }) }
+        if body.len() > 0 { out.push(Added { op: k, body: body.into_vec(), refont: false }) }
     }
     out
 }
@@ -551,6 +712,7 @@ const SPACE_ROOM: f64 = 0.28
 /// starts, and the new font that it needs, when the old ones lack letters.
 fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: Block, text: str, page: PageSize) -> (Added, Option<u64>) needs { SystemFonts } fails { EditError } {
     let lines = lines_of(text)
+    if lines.len() > MAX_LINES { fail refused("the text has too many lines") }
     // The character that starts the first line.
     let anchor = b.lines[0].chars[0]
     for k in b.lines[0].chars {
@@ -574,7 +736,7 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
                     found = true
                 }
             }
-            if !found { fonts.push((font, 1)) }
+            if !found && fonts.len() < MAX_BLOCK_FONTS { fonts.push((font, 1)) }
         }
     }
     fonts.sort_by(|a, b| b.1.cmp(a.1))
@@ -590,8 +752,13 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
         }
         // The operator that chose it, to choose it again at the anchor.
         let chooser: Option<u64> = .None
-        for k in 0..w.ops.len() { if w.ops[k].font == font && chooser is .None { chooser = .Some(k) } }
-        if all && chooser is .Some(k) && data[w.ops[k].font_from..w.ops[k].font_to].ends_with("Tf") && w.ops[k].size == w.ops[op_at].size {
+        // Only the page's own operators: the bytes of a form are not these.
+        for k in 0..w.ops.len() {
+            if chooser is .None && w.ops[k].font == font && !w.ops[k].inner && w.ops[k].size == w.ops[op_at].size {
+                if font == w.ops[op_at].font || data[w.ops[k].font_from..w.ops[k].font_to].ends_with("Tf") { chooser = .Some(k) }
+            }
+        }
+        if all && chooser is .Some(k) {
             chosen = .Some((font, codes, k))
             break
         }
@@ -599,11 +766,13 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
     let new_font: Option<u64> = .None
     if chosen is .None { new_font = .Some(e.font_for(lines, w.shown[anchor].face)?) }
 
-    // The font is chosen again with the bytes of the file. A state that sets
-    // more than the font cannot be repeated.
-    if data[w.ops[op_at].font_from..w.ops[op_at].font_to].ends_with("gs") {
+    // Another font is chosen back with the bytes of the file. A state that
+    // sets more than the font cannot be repeated.
+    let refont = if chosen is .Some(found) { w.ops[found.2].font != w.ops[op_at].font } else { true }
+    if refont && !data[w.ops[op_at].font_from..w.ops[op_at].font_to].ends_with("Tf") {
         fail refused("its font is chosen in a way that cannot be repeated")
     }
+    let layers = layers_of(w, b)?
     let size_text = w.ops[op_at].size
     let stretch = w.ops[op_at].stretch
     let scale = size_text * stretch
@@ -623,12 +792,16 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
     let up = (seen.c * seen.c + seen.d * seen.d).sqrt()
     if !(up > 0.0) { fail refused("the text of the page has no size") }
     let bounds = Rect { x0: 0.0, y0: 0.0, x1: page.width, y1: page.height }.around(rect)
-    for n in 0..lines.len() {
+    let .Some(back) = w.ops[op_at].ctm.then(w.view).inverse() else { fail refused("the text of the page has no size") }
+    for turn in 0..layers.len() * lines.len() {
+        // The layers under the text come first, the text itself last.
+        let (dx, dy) = layers[turn / lines.len()]
+        let n = turn % lines.len()
         let down = step * n.to_f64() / up
         let tm = base
         tm.e -= tm.c * down
         tm.f -= tm.d * down
-        push_matrix(mut body, tm)
+        push_matrix(mut body, tm.then(moved(back.a * dx + back.c * dy, back.b * dx + back.d * dy)))
         let pen = 0.0f64
         if new_font is .Some(f) {
             e.push_shown(mut body, f, lines[n])?
@@ -675,7 +848,7 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
             fail refused("line ${n + 1} of the new text would be cut off where the page cuts it")
         }
     }
-    (Added { op: op_at, body: body.into_vec() }, new_font)
+    (Added { op: op_at, body: body.into_vec(), refont }, new_font)
 }
 
 /// Whether two boxes share more than their edges, which letters of lines that
@@ -686,6 +859,37 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 - wide && b.x0 < a.x1 - wide && a.y0 < b.y1 - tall && b.y0 < a.y1 - tall
 }
 
+/// How far from the text each layer of it is drawn, as the user sees it, the
+/// text itself last. A shadow of another color, or words drawn again only in
+/// part, cannot be written for new text.
+fn layers_of(w: Walk, b: Block) -> Vec<(f64, f64)> fails { EditError } {
+    let letters: u64 = 0
+    for line in b.lines { for i in line.chars { if !is_blank(w.shown[i].text) { letters += 1 } } }
+    let layers: Vec<(f64, f64)> = []
+    let counts: Vec<u64> = []
+    let why = "its words are drawn more than once, as a shadow or to look bold, in a way that new text cannot repeat"
+    for t in b.twins {
+        if is_blank(w.shown[t.under].text) { continue }
+        if w.shown[t.under].color != w.shown[t.over].color { fail refused(why) }
+        let (dx, dy) = (w.shown[t.under].x - w.shown[t.over].x, w.shown[t.under].y - w.shown[t.over].y)
+        let near = 0.02 * w.shown[t.over].size
+        let found = for k in 0..layers.len() {
+            if (layers[k].0 - dx).abs() <= near && (layers[k].1 - dy).abs() <= near {
+                counts[k] += 1
+                break true
+            }
+        } else { false }
+        if !found {
+            if layers.len() == MAX_LAYERS { fail refused(why) }
+            layers.push((dx, dy))
+            counts.push(1)
+        }
+    }
+    for n in counts { if n != letters { fail refused(why) } }
+    layers.push((0.0, 0.0))
+    layers
+}
+
 fn seen_at(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
 
 /// Put the changed content of page `i` in place of the old one, stream by
@@ -693,17 +897,19 @@ fn seen_at(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, 
 fn Editor.write_parts(mut e: Editor, i: u64, data: [u8], parts: [StreamPart], edits: [(u64, u64, Vec<u8>)]) fails { EditError } {
     let dict = e.page_dict(i)
     let items = e.content_of(dict)
+    let k: u64 = 0
     for part in parts {
         let out = std.bytes.Bytes.new()
         let at = part.from
         let changed = false
-        for k in 0..edits.len() {
+        while k < edits.len() && edits[k].0 < part.to {
             let (from, to) = (edits[k].0, edits[k].1)
-            if from < part.from || from >= part.to { continue }
+            if from < at || to > part.to { fail refused("the content of page ${i + 1} cannot be changed where it is cut in two") }
             out.push_bytes(data[at..from])
             out.push_bytes(edits[k].2.view_of())
             at = to
             changed = true
+            k += 1
         }
         if !changed { continue }
         // Without the line end that reading put after the stream.

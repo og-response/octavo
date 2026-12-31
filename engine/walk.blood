@@ -25,6 +25,10 @@ const OP_MARK_END: u32 = 0x434D45
 const MAX_SHOWN: u64 = 500_000
 /// Forms inside forms that are read for their text.
 const MAX_WALK_DEPTH: u64 = 16
+/// Bytes of forms that are read for one page, however often each is drawn.
+const MAX_FORM_BYTES: u64 = 67_108_864
+/// Marked content inside marked content.
+const MAX_MARKED: u64 = 64
 
 /// A part of the operand of an operator that shows text.
 @derive(Copy)
@@ -88,6 +92,8 @@ struct ShowOp {
     spelled: bool
     /// The marked content around it that spells its words out in place.
     spans: Vec<u64>
+    /// Its bytes are those of a form, not of the page.
+    inner: bool
 }
 
 /// Marked content that says its text in another way, in the operator that
@@ -119,6 +125,12 @@ struct Walk {
     parents: Option<i64>
     /// Set when there is more than can be changed.
     full: bool
+    /// Bytes of forms read so far.
+    form_bytes: u64
+    /// The elements of the page's part of the tree of the structure, looked up
+    /// once, and what each number of marked content was found to spell.
+    elements: Option<Option<pdf.ObjId>>
+    said: Map<i64, bool>
 }
 
 const EVERYWHERE: Rect = Rect { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }
@@ -176,7 +188,7 @@ fn Document.page_resources(mut d: Document, index: u64) -> Option<pdf.ObjId> {
 fn Document.walk(mut d: Document, index: u64, data: [u8], parts: [StreamPart]) -> Walk needs { SystemFonts } {
     let painter = Painter.new()
     painter.start(0, 0, IDENTITY)
-    let w = Walk { painter, ops: [], shown: [], codes: [], spellings: [], view: d.to_picture(index, 1.0), parents: .None, full: false }
+    let w = Walk { painter, ops: [], shown: [], codes: [], spellings: [], view: d.to_picture(index, 1.0), parents: .None, full: false, form_bytes: 0, elements: .None, said: Map.new<i64, bool>() }
     let num = d.pages[index].obj_num
     if (try pdf.get_obj(d.file.data, mut d.file.doc, num)) is .Ok(page) {
         if d.file.get_number(page, "StructParents") is .Some(n) { w.parents = .Some(n.max(0.0).min(1.0e12).to_i64()) }
@@ -203,6 +215,8 @@ fn Document.walk_content(mut d: Document, mut w: Walk, data: [u8], resources: Op
     let clipping = false
     let scan = Scanner { at: 0 }
     let from: u64 = 0
+    // The stream of the page that the scan is in.
+    let part: u64 = 0
     w.painter.operands.clear()
     while !w.full {
         let before = scan.at
@@ -261,26 +275,29 @@ fn Document.walk_content(mut d: Document, mut w: Walk, data: [u8], resources: Op
                     let lock = outer.clone()
                     let spelled = false
                     let spans: Vec<u64> = []
-                    for m in marked {
-                        if m.spelled { spelled = true }
-                        if m.spelling is .Some(at) { spans.push(at) }
+                    for k in 0..std.num.min(marked.len(), MAX_MARKED) {
+                        if marked[k].spelled { spelled = true }
+                        if marked[k].spelling is .Some(at) { spans.push(at) }
                     }
-                    for p in parts {
-                        if start >= p.from && start < p.to {
-                            if p.marked { lock = IN_MARK }
-                            // An operator whose parts lie in two streams cannot be cut out of one.
-                            if scan.at > p.to && lock.is_empty() { lock = BAD_ENCODING }
-                        }
+                    if marked.len() > MAX_MARKED { spelled = true }
+                    while part < parts.len() && start >= parts[part].to { part += 1 }
+                    if part < parts.len() {
+                        if parts[part].marked { lock = IN_MARK }
+                        // An operator whose parts lie in two streams cannot be cut out of one.
+                        if scan.at > parts[part].to && lock.is_empty() { lock = BAD_ENCODING }
                     }
                     let count = w.ops.len()
                     d.walk_show(mut w, data, code, start, scan.at, extra, lock)
                     if w.ops.len() > count {
                         w.ops[count].spelled = spelled
                         w.ops[count].spans = spans
+                        w.ops[count].inner = depth > 0
                     }
                 } else if code == OP_MARK || code == OP_MARK_WITH {
                     let found = Marked { spelled: false, spelling: .None }
                     if code == OP_MARK_WITH { found = d.spells(mut w, data, resources, start, scan.at) }
+                    // An operator that lies in two streams cannot be written anew.
+                    if found.spelling is .Some(_) && crosses(parts, start, scan.at) { found = Marked { spelled: true, spelling: .None } }
                     marked.push(found)
                 } else if code == OP_MARK_END {
                     if !marked.is_empty() { marked.truncate(marked.len() - 1) }
@@ -316,6 +333,17 @@ fn Document.walk_content(mut d: Document, mut w: Walk, data: [u8], resources: Op
     while w.painter.saved.len() > floor { w.painter.restore() }
 }
 
+/// Whether the bytes `from..to` lie in more than one stream.
+fn crosses(parts: [StreamPart], from: u64, to: u64) -> bool {
+    let low: u64 = 0
+    let high = parts.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if parts[middle].to <= from { low = middle + 1 } else { high = middle }
+    }
+    low < parts.len() && to > parts[low].to
+}
+
 /// A point of the page as the user sees it.
 fn Walk.page_point(w: Walk, x: f64, y: f64) -> (f64, f64) {
     let m = w.painter.state.ctm.then(w.view)
@@ -336,6 +364,12 @@ fn Document.walk_form(mut d: Document, mut w: Walk, data: [u8], resources: Optio
     let .Some(kind) = d.file.get(object, "Subtype") else { return }
     if !d.file.is_name(kind, "Form") || !w.painter.enter(object) { return }
     if d.file.stream(object) is .Some(bytes) {
+        w.form_bytes += bytes.len()
+        if w.form_bytes > MAX_FORM_BYTES {
+            w.full = true
+            w.painter.leave()
+            return
+        }
         let content = bytes.view_of().to_vec()
         let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         if d.file.get(object, "Matrix") is .Some(m) && d.file.numbers(m, mut v) {
@@ -392,17 +426,35 @@ fn Document.spells(mut d: Document, mut w: Walk, data: [u8], resources: Option<p
         out.spelling = .Some(w.spellings.len())
         w.spellings.push(Spelling { from, to, without })
     }
-    if number is .Some(mcid) && d.structure_spells(w.parents, mcid) { out.spelled = true }
+    if number is .Some(mcid) && d.structure_spells(mut w, mcid) { out.spelled = true }
     out
 }
 
 /// Whether the element of the structure that holds `mcid`, or one above it,
 /// says the text in another way.
-fn Document.structure_spells(mut d: Document, parents: Option<i64>, mcid: i64) -> bool {
-    let .Some(key) = parents else { return false }
-    let .Some(catalog) = d.catalog() else { return false }
-    let .Some(root) = d.file.get(catalog, "StructTreeRoot") else { return false }
-    let .Some(tree) = d.file.get(root, "ParentTree") else { return false }
+fn Document.structure_spells(mut d: Document, mut w: Walk, mcid: i64) -> bool {
+    if w.said.lookup(mcid) is .Some(known) { return known }
+    if w.elements is .None { w.elements = .Some(d.elements_of(w.parents)) }
+    let spells = false
+    if w.elements is .Some(found) && found is .Some(elements) {
+        let at = d.file.item(elements, mcid.to_u64())
+        for _ in 0..32 {
+            let .Some(element) = at else { break }
+            for name in ["ActualText", "Alt", "E"] { if d.file.raw(element, name) is .Some(_) { spells = true } }
+            if spells { break }
+            at = d.file.get(element, "P")
+        }
+    }
+    w.said.insert(mcid, spells)
+    spells
+}
+
+/// The elements of the structure that the marked content of a page belongs to.
+fn Document.elements_of(mut d: Document, parents: Option<i64>) -> Option<pdf.ObjId> {
+    let .Some(key) = parents else { return .None }
+    let .Some(catalog) = d.catalog() else { return .None }
+    let .Some(root) = d.file.get(catalog, "StructTreeRoot") else { return .None }
+    let .Some(tree) = d.file.get(root, "ParentTree") else { return .None }
     let nodes: Vec<pdf.ObjId> = [tree]
     let visited: u64 = 0
     while visited < 10_000 {
@@ -410,15 +462,7 @@ fn Document.structure_spells(mut d: Document, parents: Option<i64>, mcid: i64) -
         visited += 1
         if d.file.get(node, "Nums") is .Some(list) {
             for i in 0..d.file.array_len(list) / 2 {
-                if d.file.number_in(list, i * 2).to_i64() != key { continue }
-                let .Some(elements) = d.file.item(list, i * 2 + 1) else { return false }
-                let at = d.file.item(elements, mcid.to_u64())
-                for _ in 0..32 {
-                    let .Some(element) = at else { return false }
-                    for name in ["ActualText", "Alt", "E"] { if d.file.raw(element, name) is .Some(_) { return true } }
-                    at = d.file.get(element, "P")
-                }
-                return false
+                if d.file.number_in(list, i * 2).to_i64() == key { return d.file.item(list, i * 2 + 1) }
             }
         }
         if d.file.get(node, "Kids") is .Some(kids) {
@@ -427,7 +471,7 @@ fn Document.structure_spells(mut d: Document, parents: Option<i64>, mcid: i64) -
             }
         }
     }
-    false
+    .None
 }
 
 /// Why the font at `font` of the painter cannot be written around.
@@ -553,6 +597,7 @@ fn Document.walk_show(mut d: Document, mut w: Walk, data: [u8], code: u32, from:
         lock
         spelled: false
         spans: []
+        inner: false
     })
     w.painter.text = moved(pen, 0.0).then(w.painter.text)
 }

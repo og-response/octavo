@@ -191,3 +191,127 @@ test "pieces of a line in other styles stand for themselves and are not run into
         assert texts(e.text_blocks(0)?).contains("red")
     }
 }
+
+/// A page with the content in the streams `parts`, a font `F`, a state `G` that
+/// chooses it, a state `H` that fades, and a form `X` with a long content.
+fn parts_page(parts: [str], more: str) -> Vec<u8> {
+    let form = "$more BT /F 10 Tf 200 20 Td (Stamp) Tj ET"
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "",
+        half_font(),
+        part_of("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources << /Font << /F 4 0 R >> >>", form),
+    ]
+    let names = ""
+    for part in parts {
+        bodies.push(part_of("", part))
+        names.push("${bodies.len()} 0 R ")
+    }
+    bodies[2] = "<< /Type /Page /Parent 2 0 R /Contents [$names] /Resources << /Font << /F 4 0 R >> /XObject << /X 5 0 R >> /ExtGState << /G << /Font [4 0 R 10] >> /H << /ca 0.5 >> >> >> >>"
+    bodies.push("<< /Title (Parts) >>")
+    pdf_of(bodies)
+}
+
+test "a font of a drawing is not chosen with the bytes of the page" {
+    provide { SystemFonts.None } {
+        let spaces = ""
+        for _ in 0..600u64 { spaces.push(" ") }
+        let e = Editor.open(parts_page(["/X Do BT /F 10 Tf 20 100 Td (Title) Tj ET"], spaces))?
+        assert texts(e.text_blocks(0)?) == ["Stamp", "Title"]
+        e.replace_block(0, 1, "Tile")?
+        assert texts(e.text_blocks(0)?) == ["Stamp", "Tile"]
+    }
+}
+
+test "words drawn twice are one block, and go together" {
+    provide { SystemFonts.None } {
+        let bold = "BT /F 24 Tf 20 100 Td (USER GUIDE) Tj ET BT /F 24 Tf 20.4 100 Td (USER GUIDE) Tj ET"
+        let shadow = "BT /F 24 Tf 0.6 g 22 98 Td (USER GUIDE) Tj 0 g -2 2 Td (USER GUIDE) Tj ET"
+        let far = "BT /F 24 Tf 0.6 g 30 92 Td (USER GUIDE) Tj 0 g -10 8 Td (USER GUIDE) Tj ET"
+        let partly = "BT /F 24 Tf 20 100 Td (USER GUIDE) Tj ET BT /F 24 Tf 80 100 Td (GUIDE) Tj ET"
+        for content in [bold.clone(), shadow.clone(), far, partly.clone()] {
+            let e = Editor.open(text_page(content, ""))?
+            assert texts(e.text_blocks(0)?) == ["USER GUIDE"]
+            e.delete_block(0, 0)?
+            assert words_of(e.save()?)? == ""
+            let other = Editor.open(text_page(content, ""))?
+            other.move_block(0, 0, 0.0, 50.0)?
+            let blocks = other.text_blocks(0)?
+            assert texts(blocks) == ["USER GUIDE"] && blocks[0].rect.y0 > 120.0
+        }
+        let e = Editor.open(text_page(bold, ""))?
+        e.replace_block(0, 0, "Manual")?
+        assert texts(e.text_blocks(0)?) == ["Manual"]
+        assert placed(e.save()?)?.len() == 12
+        for content in [shadow, partly] {
+            let other = Editor.open(text_page(content, ""))?
+            assert (try other.replace_block(0, 0, "Manual")).is_err() && !other.is_changed()
+        }
+        // The same letter twice is not drawn twice.
+        let e = Editor.open(text_page("BT /F 10 Tf 20 100 Td (llama) Tj ET", ""))?
+        assert texts(e.text_blocks(0)?) == ["llama"]
+    }
+}
+
+test "a move repeats no state that chose the font" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(parts_page(["BT /G gs /H gs 20 100 Td (Move) Tj 0 -40 Td (stay) Tj ET"], ""))?
+        e.move_block(0, 0, 0.0, 10.0)?
+        assert texts(e.text_blocks(0)?) == ["Move", "stay"]
+        let small = e.save_compact()?
+        assert std.bytes.find(small, 0, small.len(), "/ca") != small.len()
+        // Its own font needs no choosing; another one would need it.
+        e.replace_block(0, 0, "vote")?
+        assert (try e.replace_block(0, 0, "\u{416}")).is_err()
+    }
+}
+
+test "marked content that is cut in two streams keeps its words" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(parts_page(["BT /F 10 Tf /Span << /ActualText", "(xx) >> BDC 20 100 Td (B) Tj EMC 0 -40 Td (keep) Tj ET"], ""))?
+        assert texts(e.text_blocks(0)?) == ["B", "keep"]
+        assert (try e.delete_block(0, 0)).is_err() && (try e.replace_block(0, 0, "e")).is_err()
+        assert !e.is_changed()
+        e.move_block(0, 0, 5.0, 0.0)?
+        assert texts(e.text_blocks(0)?) == ["B", "keep"]
+    }
+}
+
+test "a page of many pieces, or of one drawing many times, is read in good time" {
+    provide { SystemFonts.None } {
+        // Each a block of its own: compared all with all, this would not end.
+        let content = std.bytes.Bytes.new()
+        content.push_str("BT /F 1 Tf ")
+        for k in 0..10000u64 { content.push_str("1 0 0 1 ${k % 140 * 2} ${190 - k / 140 * 2} Tm (a) Tj ") }
+        content.push_str("ET")
+        let words = content.to_str()?
+        let e = Editor.open(text_page(words, ""))?
+        assert e.text_blocks(0)?.len() == 10000
+        let long = ""
+        for _ in 0..40000u64 { long.push("0 0 m ") }
+        let draws = ""
+        for _ in 0..2000u64 { draws.push("/X Do ") }
+        let often = Editor.open(parts_page([draws], long))?
+        assert (try often.text_blocks(0)).is_err()
+    }
+}
+
+test "words that the structure spells for readers are kept, however often asked" {
+    provide { SystemFonts.None } {
+        let marks = ""
+        for k in 0..2000u64 { marks.push("/P << /MCID 0 >> BDC BT /F 10 Tf 20 ${100 - k % 2 * 40} Td (a) Tj ET EMC ") }
+        let e = Editor.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /StructParents 0 /Resources << /Font << /F 4 0 R >> >> >>",
+            half_font(),
+            part_of("", marks),
+            "<< /Type /StructTreeRoot /ParentTree 7 0 R >>",
+            "<< /Nums [0 [8 0 R]] >>",
+            "<< /Type /StructElem /S /P /ActualText (b) >>",
+        ]))?
+        assert e.text_blocks(0)?[0].locked.len() > 0
+        assert (try e.delete_block(0, 0)).is_err() && !e.is_changed()
+    }
+}
