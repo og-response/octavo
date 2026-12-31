@@ -28,11 +28,11 @@ test "a row of the export asks where to save and writes there" {
     r.on_event(mut h, .SavePath("C:\\out\\bread.docx"))
     let Option.Some(job) = r.export_asked() else { assert false; return }
     assert job.path.eq("C:\\out\\bread.docx") && job.format == .Docx && !job.fresh && job.to == 2
-    assert r.busy() && h.tree.shown(r.n.notice.back)
+    assert r.exporting && h.tree.shown(r.n.notice.back)
     // Nothing else starts until this is done.
     assert !r.n.tools.entries[0].enabled
     r.hear(mut h, .Exported(.Ok(Exported { path: "C:\\out\\bread.docx", files: 1, left_out: false })))
-    assert !r.busy() && h.tree.shown(r.n.notice.show)
+    assert !r.exporting && h.tree.shown(r.n.notice.show)
     r.click_on(mut h, r.n.notice.show)
     assert r.wishes == [.Reveal("C:\\out")]
     r.click_on(mut h, r.n.notice.shut.node)

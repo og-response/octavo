@@ -189,7 +189,7 @@ fn Reader.press_fill(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y:
     let wrote = r.writing is .Some(_)
     r.end_writing(mut host, true)
     // The press that ends a text does nothing else.
-    if wrote || r.changing { return true }
+    if wrote { return true }
     if r.placing is .Some(put) {
         if !inside { return true }
         // A mark or a text on a box of the form fills that box.
@@ -260,6 +260,8 @@ fn Reader.drop_hold(mut r: Reader) {
 }
 
 fn Reader.put_down(mut r: Reader, put: Put, h: Hold, dragged: bool) {
+    // The new item is the one to pick once it is there.
+    r.picked = 0
     let item = Item { id: 0, page: h.page, art: .Line, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1 }
     let asset: Option<Asset> = .None
     // A box from the drag, or one of the usual size around the click.
@@ -410,6 +412,7 @@ fn Reader.end_writing(mut r: Reader, mut host: ovel.host.HeadlessHost, keep: boo
     if !w.field.is_empty() { return r.fill_text(w.field, text) }
     if w.id == 0 {
         if text.trim().is_empty() { return }
+        r.picked = 0
         let item = Item { id: 0, page: w.page, art: .Text { text, size: TEXT_SIZE, italic: false }, x0: w.x, y0: w.y, x1: w.x, y1: w.y }
         r.change(.Place { item, asset: .None })
         return

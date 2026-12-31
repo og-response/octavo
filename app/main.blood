@@ -65,7 +65,7 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Undo => { let _ = asks.send(.Undo) }
                 .Redo => { let _ = asks.send(.Redo) }
                 .Save { path, fresh, flatten } => { let _ = asks.send(.Save { path: path.clone(), fresh, flatten }) }
-                .Extract { path, pages, fresh } => { let _ = asks.send(.Extract { path: path.clone(), pages: pages.clone(), fresh }) }
+                .Extract { path, pages, fresh, source } => { let _ = asks.send(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() }) }
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .ChoosePicture => { let _ = window.ask_file("Choose a picture", ["png", "jpg", "jpeg"]) }
                 .ReadPicture(path) => { let _ = asks.send(.Picture(path.clone())) }

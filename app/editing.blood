@@ -49,12 +49,11 @@ fn Reader.targets(r: Reader) -> Vec<u64> {
     if r.has_pages() { [r.at] } else { [] }
 }
 
-/// Ask the worker for a change, unless one is on its way: the pages that this
-/// one names may not be where they were then.
+/// Ask the worker for a change.
 fn Reader.change(mut r: Reader, move change: Change) {
-    if !r.has_pages() || r.changing { return }
-    r.changing = true
-    r.wishes.push(.Change(change))
+    if !r.has_pages() { return }
+    r.apply_here(change)
+    r.ask_worker(.Change(change))
 }
 
 fn Reader.rotate_pages(mut r: Reader, right: bool) { r.change(.Rotate { pages: r.targets(), degrees: if right { 90 } else { -90 } }) }
@@ -72,29 +71,30 @@ fn Reader.shift_page(mut r: Reader, down: bool) {
 }
 
 fn Reader.extract_pages(mut r: Reader) {
-    if !r.has_pages() || r.busy() { return }
+    if !r.has_pages() || r.exporting { return }
     let pages = r.targets()
     let what = if pages.len() == 1 { "page-${pages[0] + 1}" } else { "pages" }
     r.ask_save(.Extract(pages), "Extract pages", "${stem_of(r.name)}-$what.pdf", "pdf")
 }
 
 fn Reader.undo(mut r: Reader) {
-    if !r.can_undo || r.changing { return }
-    r.changing = true
-    r.wishes.push(.Undo)
+    // Behind a change there will be something to take back.
+    if r.can_undo || r.changing { r.ask_worker(.Undo) }
 }
 
 fn Reader.redo(mut r: Reader) {
-    if !r.can_redo || r.changing { return }
-    r.changing = true
-    r.wishes.push(.Redo)
+    if r.can_redo || r.changing { r.ask_worker(.Redo) }
 }
 
 fn Reader.save(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.end_writing(mut host, true)
-    if !r.has_pages() || r.saving || !(r.dirty || r.changing) { return }
+    if !r.has_pages() || !r.unsaved() { return }
+    if r.saving {
+        r.save_again = true
+        return
+    }
     r.saving = true
-    r.wishes.push(.Save { path: r.path.clone(), fresh: false, flatten: r.flatten })
+    r.ask_worker(.Save { path: r.path.clone(), fresh: false, flatten: r.flatten })
 }
 
 fn Reader.save_as(mut r: Reader) {
@@ -103,20 +103,27 @@ fn Reader.save_as(mut r: Reader) {
 }
 
 /// Changes that are not in the file, or may become some.
-fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing }
+fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing || !r.queue.is_empty() }
+
+/// Close or open once what is being written is written.
+fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
+    r.after = .Some(after)
+    r.keeping = false
+    r.discard = false
+    r.say(.Busy, say, .None)
+}
 
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    // A second request while it waits closes at once.
-    if r.after == .Some(.Quit) { return r.wishes.push(.Quit) }
     // A text that is still being typed counts, once it is on its page.
     r.end_writing(mut host, true)
-    if r.unsaved() { return r.confirm_first(mut host, .Quit) }
-    if r.saving || r.busy() {
-        r.after = .Some(.Quit)
-        if r.busy() { r.say(.Busy, "Closing when this is written…", .None) }
-        return
+    if r.after == .Some(.Quit) {
+        // A second request gives up an export, never a save or a change.
+        if !r.saving && (r.discard || !r.unsaved()) { return r.wishes.push(.Quit) }
+        if r.keeping || r.discard { return }
     }
+    if r.unsaved() { return r.confirm_first(mut host, .Quit) }
+    if r.saving || r.exporting { return r.wait_for(.Quit, "Closing when this is written…") }
     r.wishes.push(.Quit)
 }
 
@@ -124,11 +131,11 @@ fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.end_writing(mut host, true)
     if r.unsaved() { return r.confirm_first(mut host, .Open(path.clone())) }
+    if r.saving || r.exporting { return r.wait_for(.Open(path.clone()), "Opening when this is written…") }
     r.open(mut host, path)
 }
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
-    r.close_signing(mut host)
     r.confirm = .Some(after.clone())
     r.n.menu.close(mut host.tree)
     r.n.tip.hide(mut host.tree)
@@ -148,16 +155,20 @@ fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After
 fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
     let .Some(after) = std.mem.replace(mut r.confirm, .None) else { return }
     host.input.focus(NONE)
-    if which == 1 { return r.go_after(mut host, after) }
-    if which == 0 {
-        r.after = .Some(after)
-        r.save(mut host)
+    if which > 1 {
+        r.after = .None
+        return
     }
+    r.after = .Some(after)
+    r.keeping = which == 0
+    r.discard = which == 1
+    r.proceed(mut host)
 }
 
-/// Take what the worker says about a change or a save.
+/// Take what the worker says about a change.
 fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: Changed) {
     r.changing = false
+    let by = std.mem.replace(mut r.flying, .None)
     r.can_undo = c.can_undo
     r.can_redo = c.can_redo
     r.set_dirty(c.dirty)
@@ -165,18 +176,28 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     let page = r.at
     let under = r.y - r.sheets.top(std.num.min(page, r.sheets.sizes.len() - 1))
     let zoom = r.sheets.zoom
+    let at_field = if r.field_at is .Some(at) && at.field < r.fields.len() { r.fields[at.field].name.clone() } else { "" }
     r.items = c.items.clone()
     r.fields = c.fields.clone()
-    if c.chosen != 0 { r.picked = c.chosen }
+    // What was picked meanwhile stays picked.
+    if c.chosen != 0 && r.picked == 0 { r.picked = c.chosen }
     let Changed { sizes, show, .. } = move c
-    let same_pages = show is .None && sizes == r.sheets.sizes
+    let same_pages = show is .None && sizes == r.sheets.sizes && !(by is .Some(.Delete(_) | .Move { .. } | .InsertBlank(_)))
     r.sheets = Sheets.new(move sizes)
     r.sheets.zoom = zoom
     let last = r.sheets.sizes.len() - 1
     r.at = std.num.min(page, last)
-    r.marks.clear()
-    r.hold = .None
-    r.writing = .None
+    // An undo or a redo may have moved pages in any way.
+    if !same_pages || by is .None { r.follow_pages(by) }
+    for wish in std.mem.take(mut r.queue) {
+        if wish is .Change(change) { r.apply_here(change) }
+        r.queue.push(wish.clone())
+    }
+    r.follow_fields(mut host, at_field, by, same_pages)
+    if !same_pages {
+        r.marks.clear()
+        r.hold = .None
+    }
     r.texts.clear()
     r.reading.clear()
     r.asked.clear()
@@ -190,15 +211,48 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.scroll_to(host, r.x, r.sheets.top(r.at) + under)
     // Only a change that is somewhere else moves the view.
     if show is .Some(p) && p != page { r.go_to(host, std.num.min(p, last)) }
+    r.drain()
 }
 
-fn Reader.hear_saved(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
+/// Keep the field that the keys are on, its list and what is typed, where
+/// they are now.
+fn Reader.follow_fields(mut r: Reader, mut host: ovel.host.HeadlessHost, at_field: str, by: Option<Change>, same_pages: bool) {
+    if r.field_at is .Some(at) {
+        let found: Option<BoxAt> = .None
+        for i in 0..r.fields.len() {
+            if r.fields[i].name == at_field && at.widget < r.fields[i].widgets.len() { found = .Some(BoxAt { field: i, widget: at.widget }) }
+        }
+        r.field_at = found
+        if found != .Some(at) { r.choosing = .None }
+    }
+    let .Some(w) = std.mem.replace(mut r.writing, .None) else { return }
+    let now = w.clone()
+    if !same_pages { now.page = kept_page(now.page, by, r.sheets.sizes.len() - 1) }
+    if !w.field.is_empty() {
+        let found = false
+        for f in r.fields {
+            if f.name != w.field || f.widgets.is_empty() { continue }
+            let k = if r.field_at is .Some(at) && at.widget < f.widgets.len() { at.widget } else { 0 }
+            now.page = f.widgets[k].page
+            now.x = f.widgets[k].rect.x0
+            now.y = f.widgets[k].rect.y0
+            found = true
+        }
+        if !found {
+            if host.input.focused == r.n.writer.box_id { host.input.focus(NONE) }
+            r.say(.Bad, "The field that was typed in is gone: ${r.n.writer.content()}", .None)
+            return
+        }
+    }
+    r.writing = .Some(now)
+}
+
+fn Reader.hear_saved(mut r: Reader, path: str) {
     r.saving = false
     r.path = path.clone()
     r.name = name_of(path)
     r.set_dirty(false)
     r.say(.Done, "Saved ${r.name}", folder_of(path))
-    if std.mem.replace(mut r.after, .None) is .Some(after) { r.go_after(mut host, after) }
 }
 
 fn Reader.set_dirty(mut r: Reader, dirty: bool) {

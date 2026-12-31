@@ -46,10 +46,6 @@ fn Reader.say(mut r: Reader, mood: Mood, text: str, move folder: Option<str>) {
     r.notice = .Some(Notice { mood, text: text.clone(), folder, left: if mood == .Done { NOTICE_S } else { 0.0 } })
 }
 
-fn Reader.busy(r: Reader) -> bool {
-    if r.notice is .Some(n) { n.mood == .Busy } else { false }
-}
-
 fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let n = r.n.notice
     let on = r.notice is .Some(_)

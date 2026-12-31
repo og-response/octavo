@@ -33,7 +33,7 @@ enum Wish {
     Undo
     Redo
     Save { path: str, fresh: bool, flatten: bool }
-    Extract { path: str, pages: Vec<u64>, fresh: bool }
+    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
     /// Ask the user for a picture, which comes back as a `File` event.
     ChoosePicture
     ReadPicture(str)
@@ -167,6 +167,16 @@ struct Reader {
     choosing: Option<Choosing>
     /// The field to type in is the one of several lines.
     tall: bool
+    /// What waits for the change on its way, and that change; `.None` for an
+    /// undo or a redo.
+    queue: Vec<Wish>
+    flying: Option<Change>
+    exporting: bool
+    /// Ctrl+S came while a save was on its way.
+    save_again: bool
+    /// The user asked to save before what `after` holds, or said not to.
+    keeping: bool
+    discard: bool
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -237,6 +247,12 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         field_at: .None
         choosing: .None
         tall: false
+        queue: []
+        flying: .None
+        exporting: false
+        save_again: false
+        keeping: false
+        discard: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -254,7 +270,13 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     let mono = old.fonts.pop() ?? ovel.font.Font.bitmap()
     let ui = old.fonts.pop() ?? ovel.font.Font.bitmap()
     host.tree.set_fonts(move ui, move mono)
+    // What is typed and not yet taken goes on to the new fields.
+    let typed = r.n.writer.content().clone()
+    let named = r.n.sign.name.content().clone()
     let n = build(mut host.tree, theme_of(dark))
+    if r.tall { std.mem.swap(mut n.writer, mut n.form.area) }
+    n.writer.set_content(mut host.tree, typed)
+    n.sign.name.set_content(mut host.tree, named)
     let grid_at = r.n.grid.bar.aim
     let (tool, tool_at) = (r.n.tools.open, r.n.tools.scroll)
     let chosen = r.n.grid.chosen
@@ -272,7 +294,6 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     n.tools.open = tool
     n.tools.scroll = tool_at
     r.n = n
-    r.tall = false
     r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
@@ -317,10 +338,16 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.picked = 0
     r.hold = .None
     r.writing = .None
-    r.signing = .None
     r.picture_for = .None
     r.picture = .None
     r.fields.clear()
+    r.flatten = false
+    r.queue.clear()
+    r.flying = .None
+    r.exporting = false
+    r.save_again = false
+    r.keeping = false
+    r.discard = false
     r.field_at = .None
     r.choosing = .None
     r.state = .Opening
@@ -403,19 +430,30 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
         .Exporting { done, total } => r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
         .Exported(result) => {
+            r.exporting = false
             r.hear_export(result)
-            if std.mem.replace(mut r.after, .None) is .Some(after) { r.go_after(mut host, after) }
+            r.proceed(mut host)
         }
-        .Changed(c) => r.hear_changed(mut host, move c)
+        .Changed(c) => {
+            r.hear_changed(mut host, move c)
+            r.proceed(mut host)
+        }
         .Refused(reason) => {
             r.changing = false
+            r.after = .None
+            r.save_again = false
             r.say(.Bad, reason, .None)
+            r.drain()
         }
-        .Saved(path) => r.hear_saved(mut host, path)
+        .Saved(path) => {
+            r.hear_saved(path)
+            r.proceed(mut host)
+        }
         .Picture(result) => r.hear_picture(mut host, result)
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None
+            r.save_again = false
             r.say(.Bad, reason, .None)
         }
     }

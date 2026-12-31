@@ -92,7 +92,7 @@ fn Reader.enter_field(mut r: Reader, mut host: ovel.host.HeadlessHost, slot: Box
     if slot.field >= r.fields.len() || slot.widget >= r.fields[slot.field].widgets.len() { return }
     let name = r.fields[slot.field].name.clone()
     let kind = r.fields[slot.field].kind
-    let value = r.fields[slot.field].value.clone()
+    let value = r.pending_value(name) ?? r.fields[slot.field].value.clone()
     let w = r.fields[slot.field].widgets[slot.widget]
     match kind {
         .Checkbox => r.change(.Fill { name, value: if value.is_empty() { "on" } else { "" } })
@@ -125,7 +125,7 @@ fn Reader.fill_text(mut r: Reader, name: str, value: str) {
             }
             text = kept
         }
-        if text == f.value { return }
+        if text == (r.pending_value(name) ?? f.value.clone()) { return }
         return r.change(.Fill { name: name.clone(), value: text })
     }
 }
@@ -227,17 +227,24 @@ fn Reader.row_at(r: Reader, t: ovel.core.Tree, x: f32, y: f32) -> Option<u64> {
     if i < r.fields[c.slot.field].choices.len() { .Some(i) } else { .None }
 }
 
+/// What is chosen in a list, as it will be.
+fn Reader.chosen_values(r: Reader, f: octavo.Field) -> Vec<str> {
+    if r.pending_value(f.name) is .Some(value) { return if value.is_empty() { [] } else { [v.clone() for v in value.split("\n")] } }
+    if f.multiple { [v.clone() for v in f.values] } else { [f.value.clone()] }
+}
+
 /// Take choice `i`: a list of which several can be chosen stays open, and the
 /// choice is turned on or off.
 fn Reader.choose(mut r: Reader, i: u64) {
     let .Some(c) = r.choosing else { return }
     let f = r.fields[c.slot.field]
-    if i >= f.choices.len() || r.changing { return }
+    if i >= f.choices.len() { return }
     let name = f.name.clone()
     let picked = f.choices[i].value.clone()
     if f.kind is .List && f.multiple {
-        let values: Vec<str> = [v.clone() for v in f.values if v != picked]
-        if values.len() == f.values.len() { values.push(picked) }
+        let now = r.chosen_values(f)
+        let values: Vec<str> = [v.clone() for v in now if v != picked]
+        if values.len() == now.len() { values.push(picked) }
         let joined = ""
         for k in 0..values.len() {
             if k > 0 { joined.push("\n") }
@@ -307,7 +314,7 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     for k in 0..shown {
         let i = first + k
         let f = r.fields[c.slot.field]
-        let on = if f.multiple { f.values.contains(f.choices[i].value) } else { f.value == f.choices[i].value }
+        let on = r.chosen_values(f).contains(f.choices[i].value)
         let label = if on { "• ${f.choices[i].label}" } else { "   ${f.choices[i].label}" }
         let id = r.n.form.rows[k]
         host.tree.set_visible(id, true)

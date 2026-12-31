@@ -25,11 +25,13 @@ test "the edit tool changes the page that one reads, one change at a time" {
     r.wishes.clear()
     assert r.pick_row(mut h, "Rotate right")
     assert r.changes() == [.Rotate { pages: [0], degrees: 90 }]
-    // The next one waits for the answer.
+    // The next one waits for the answer, and then goes.
     r.delete_pages()
     assert r.changes().is_empty()
     r.hear(mut h, .Changed(after_change(3)))
     assert r.dirty && h.tree.shown(r.n.store.node)
+    assert r.changes() == [.Delete([0])]
+    r.hear(mut h, .Changed(after_change(2)))
     r.press_key(mut h, 'z', ovel.input.MOD_CTRL)
     assert r.wishes.contains(.Undo)
 }

@@ -35,6 +35,41 @@ fn exists(path: str) -> bool needs { std.sys.Fs } {
 struct Exporting {
     job: ExportJob
     next: u64
+    /// The document as it was when the export was asked for: later changes
+    /// move no page under it.
+    document: octavo.Document
+}
+
+/// Take the document as it shows now, to write it step by step.
+fn Worker.start_export(mut w: Worker, move job: ExportJob) -> Option<Told> needs { octavo.SystemFonts } {
+    let shown: Result<Vec<u8>, str> = if std.mem.replace(mut w.session, .None) is .Some(s) {
+        let bytes: Result<Vec<u8>, str> = try {
+            let (bytes, _) = s.display()?
+            .Ok(bytes)
+        } catch {
+            octavo.Unreadable { reason } => .Err(reason)
+            octavo.EditError { reason } => .Err(reason)
+        }
+        w.session = .Some(s)
+        bytes
+    } else {
+        .Ok(w.source.clone())
+    }
+    let made: Result<octavo.Document, str> = match shown {
+        .Ok(bytes) => try {
+            .Ok(octavo.Document.open(bytes.clone())?)
+        } catch {
+            octavo.Unreadable { reason } => .Err(reason)
+        }
+        .Err(reason) => .Err(reason.clone())
+    }
+    match made {
+        .Ok(document) => {
+            w.exporting = .Some(Exporting { next: job.from, job, document })
+            .None
+        }
+        .Err(reason) => .Some(.Exported(.Err(reason)))
+    }
 }
 
 /// One step of the export: one page of numbered pictures, or all at once.
@@ -51,7 +86,7 @@ fn Worker.export(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.
             }
         }
     }
-    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let document = x.document
     let path = if job.numbered { numbered(job.path, x.next, job.to) } else { job.path.clone() }
     let (from, to) = if job.numbered { (x.next, x.next + 1) } else { (job.from, job.to) }
     let options = octavo_export.Options { from, to, source: job.source.clone() }
@@ -62,14 +97,13 @@ fn Worker.export(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.
         std.sys.IoError { kind, .. } => .Err("It could not be written: $kind")
         octavo_export.Failed { reason } => .Err(reason)
     }
-    w.document = .Some(document)
     match result {
         .Err(reason) => .Some(.Exported(.Err(reason)))
         .Ok(left_out) => {
             let next = x.next + 1
             if job.numbered && next < job.to {
                 let told = Told.Exporting { done: next - job.from, total: job.to - job.from }
-                w.exporting = .Some(Exporting { job, next })
+                w.exporting = .Some(Exporting { job, next, document })
                 return .Some(told)
             }
             let files = if job.numbered { job.to - job.from } else { 1 }

@@ -72,7 +72,7 @@ test "saving writes what shows, and over nothing without a question" {
         assert widths(std.sys.Fs.read("b.pdf")?) == [200.0, 300.0]
         let Option.Some(.Changed(undone)) = w.take(.Undo) else { assert false; return }
         assert undone.dirty && undone.sizes.len() == 3 && undone.can_redo
-        assert w.take(.Extract { path: "c.pdf", pages: [2, 0], fresh: false }) is .Some(.Exported(.Ok(_)))
+        assert w.take(.Extract { path: "c.pdf", pages: [2, 0], fresh: false, source: "a.pdf" }) is .Some(.Exported(.Ok(_)))
         assert widths(std.sys.Fs.read("c.pdf")?) == [300.0, 100.0]
         // Pictures of an older version are not drawn anymore.
         assert w.take(.Draw { list: [Want { page: 0, scale: 1.0, part: octavo.Crop { x: 0, y: 0, width: 9, height: 9 } }], taken: 0 }) is .None

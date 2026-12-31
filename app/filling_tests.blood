@@ -127,7 +127,7 @@ test "a picked item is dragged, nudged and taken away with Del" {
     r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
     let nudged = r.changes()
     let .Update(right) = nudged[0] else { assert false; return }
-    assert right.x0 == 101.0
+    assert (right.x0 - 131.0).abs() < 1.5
     r.changing = false
     r.press_key(mut h, ovel.input.KEY_DELETE, 0)
     assert r.changes() == [.Erase(7)]

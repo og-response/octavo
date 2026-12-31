@@ -1,0 +1,247 @@
+/// Nothing typed or changed is dropped, whatever order the answers of the
+/// worker and what the user does come in.
+namespace octavo_app
+
+/// What the reader has asked the worker for, not yet answered.
+fn Reader.to_ask(mut r: Reader) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for wish in std.mem.take(mut r.wishes) {
+        match wish {
+            .Change(c) => out.push(.Change(c.clone()))
+            .Undo => out.push(.Undo)
+            .Redo => out.push(.Redo)
+            .Save { path, fresh, flatten } => out.push(.Save { path: path.clone(), fresh, flatten })
+            .Quit => r.wishes.push(.Quit)
+            .Open(path) => out.push(.Open(path.clone()))
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Answer all that is asked, in order, until nothing more is.
+fn serve(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    for _ in 0..30 {
+        let asks = r.to_ask()
+        if asks.is_empty() { return }
+        for ask in asks {
+            if w.take(ask.clone()) is .Some(told) { r.hear(mut h, told.clone()) }
+        }
+    }
+    assert false
+}
+
+fn answer(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker, asks: [Ask]) needs { octavo.SystemFonts, std.sys.Fs } {
+    for ask in asks {
+        if w.take(ask.clone()) is .Some(told) { r.hear(mut h, told.clone()) }
+    }
+}
+
+fn open_in(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker, path: str, move bytes: Vec<u8>) needs { octavo.SystemFonts, std.sys.Fs } {
+    try {
+        std.sys.Fs.write(path, bytes)?
+    } catch {
+        std.sys.IoError { .. } => assert false
+    }
+    r.open(mut h, path)
+    serve(mut r, mut h, mut w)
+    r.settle(mut h)
+}
+
+/// A page with two text fields and a check box.
+fn two_fields() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [20 540 200 560] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (second) /Rect [20 500 200 520] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (news) /Rect [20 460 34 474] /AP << /N << /Yes 7 0 R /Off 7 0 R >> >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream",
+    ])
+}
+
+fn value_in(path: str, field: u64) -> str needs { std.sys.Fs } {
+    try {
+        let fields = fields_of(std.sys.Fs.read(path)?)?
+        fields[field].value.clone()
+    } catch {
+        std.sys.IoError { .. } => "?"
+        octavo.Unreadable { .. } => "?"
+    }
+}
+
+test "Tab goes on while the last field is being written, and nothing typed is lost" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        open_in(mut r, mut h, mut w, "f.pdf", two_fields())
+        r.click_page(mut h, 100.0, 50.0)
+        r.on_event(mut h, .Text("Ada"))
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        r.on_event(mut h, .Text("Bob"))
+        let first = r.to_ask()
+        answer(mut r, mut h, mut w, first)
+        assert r.writing is .Some(_) && r.n.writer.content().eq("Bob")
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+        r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+        r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert value_in("f.pdf", 0) == "Ada" && value_in("f.pdf", 1) == "Bob"
+        // Ticked three times over, it stays ticked.
+        assert !value_in("f.pdf", 2).is_empty()
+    }
+}
+
+fn saving_then_deleting(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Ask> needs { octavo.SystemFonts, std.sys.Fs } {
+    open_in(mut r, mut h, mut w, "a.pdf", three_widths())
+    r.rotate_pages(true)
+    serve(mut r, mut h, mut w)
+    r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+    r.marks = [2]
+    r.delete_pages()
+    r.to_ask()
+}
+
+test "a change made while saving is saved before the window closes" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let sent = saving_then_deleting(mut r, mut h, mut w)
+        r.on_event(mut h, .CloseRequest)
+        r.answer_confirm(mut h, 0)
+        answer(mut r, mut h, mut w, [sent[0].clone()])
+        assert !r.wishes.contains(.Quit)
+        answer(mut r, mut h, mut w, [sent[1].clone()])
+        serve(mut r, mut h, mut w)
+        assert r.wishes.contains(.Quit)
+        assert widths(std.sys.Fs.read("a.pdf")?).len() == 2
+    }
+}
+
+test "a change made while saving is saved before another file opens" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("b.pdf", three_widths())?
+        let sent = saving_then_deleting(mut r, mut h, mut w)
+        r.on_event(mut h, .File("b.pdf"))
+        r.answer_confirm(mut h, 0)
+        answer(mut r, mut h, mut w, sent)
+        assert r.name.eq("a.pdf")
+        serve(mut r, mut h, mut w)
+        assert r.name.eq("b.pdf") && widths(std.sys.Fs.read("a.pdf")?).len() == 2
+    }
+}
+
+test "an export that ends while a save is on its way does not close the window" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.export_to("out.txt", .Plain, 0)
+    r.on_event(mut h, .CloseRequest)
+    r.answer_confirm(mut h, 0)
+    r.wishes.clear()
+    r.hear(mut h, .Exported(.Ok(Exported { path: "out.txt", files: 1, left_out: false })))
+    assert !r.wishes.contains(.Quit)
+    r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
+    assert r.wishes.contains(.Quit)
+}
+
+test "a second request to close does not cut a save short" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.on_event(mut h, .CloseRequest)
+    r.answer_confirm(mut h, 0)
+    r.wishes.clear()
+    r.on_event(mut h, .CloseRequest)
+    r.on_event(mut h, .CloseRequest)
+    assert !r.wishes.contains(.Quit)
+    r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
+    assert r.wishes.contains(.Quit)
+}
+
+test "the next file is not fixed into its pages for the last one's sake" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.flatten = true
+    r.open(mut h, "other.pdf")
+    assert !r.flatten
+}
+
+test "pages are not extracted over the open file" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", three_widths())?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Extract { path: "a.pdf", pages: [1], fresh: false, source: "a.pdf" }) is .Some(.Exported(.Err(_)))
+        assert std.sys.Fs.read("a.pdf")? == three_widths()
+    }
+}
+
+test "what is being typed stays through a change of the theme" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        open_in(mut r, mut h, mut w, "f.pdf", two_fields())
+        r.click_page(mut h, 100.0, 50.0)
+        r.on_event(mut h, .Text("Ada"))
+        r.on_event(mut h, .Theme { dark: false })
+        assert r.writing is .Some(_) && r.n.writer.content().eq("Ada")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert value_in("f.pdf", 0) == "Ada"
+    }
+}
+
+test "a text stays while pages change, and what waits goes to the pages' new places" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        open_in(mut r, mut h, mut w, "a.pdf", three_widths())
+        r.insert_blank()
+        // Asked for while the page is on its way in.
+        r.marks = [2]
+        r.delete_pages()
+        r.start_writing(mut h, Writing { page: 1, x: 5.0, y: 5.0, id: 0, field: "" }, "kept")
+        serve(mut r, mut h, mut w)
+        assert r.writing is .Some(_) && r.n.writer.content().eq("kept")
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        // The blank page is in, and the last page, not the second, is out.
+        assert widths(std.sys.Fs.read("a.pdf")?) == [100.0, 100.0, 200.0]
+    }
+}
+
+fn picture_width(path: str) -> u32 needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        std.bytes.load_u32_be(bytes, 16)
+    } catch {
+        std.sys.IoError { .. } => 0u32
+    }
+}
+
+test "pages changed while all are exported do not shift the pictures" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", three_widths())?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        let job = ExportJob { path: "p.png", format: .Png, from: 0, to: 3, numbered: true, fresh: false, source: "a.pdf" }
+        assert w.take(.Export(job)) is .None
+        assert w.go_on() is .Some(.Exporting { .. })
+        assert w.take(.Change(.Delete([1]))) is .Some(.Changed(_))
+        for _ in 0..5 { if w.exporting is .Some(_) { let _ = w.export() } }
+        let (a, b, c) = (picture_width("p-1.png"), picture_width("p-2.png"), picture_width("p-3.png"))
+        assert a > 0 && b > a && c > b
+    }
+}

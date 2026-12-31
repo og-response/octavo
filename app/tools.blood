@@ -227,7 +227,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             entry(.Show(.Fill), .Sign, "Fill and sign"),
             entry(.Show(.Edit), .Edit, "Edit PDF"),
         ]
-        .Export => export_rows(r.busy())
+        .Export => export_rows(r.exporting)
         .Fill => r.fill_rows()
         .Edit => r.edit_rows()
     }

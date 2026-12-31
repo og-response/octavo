@@ -32,7 +32,7 @@ enum Ask {
     Undo
     Redo
     Save { path: str, fresh: bool, flatten: bool }
-    Extract { path: str, pages: Vec<u64>, fresh: bool }
+    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
     Picture(str)
 }
 
@@ -141,10 +141,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.search = Search { needle: octavo.Needle.new(what), what, page: from, left, found: 0 }
             .None
         }
-        .Export(job) => {
-            w.exporting = .Some(Exporting { next: job.from, job })
-            .None
-        }
+        .Export(job) => w.start_export(job.clone())
         .Change(change) => .Some(w.change(change))
         .Picture(path) => {
             let read: Result<Vec<u8>, str> = try {
@@ -157,7 +154,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Undo => w.step(true)
         .Redo => w.step(false)
         .Save { path, fresh, flatten } => .Some(w.save(path, SaveHow { fresh, flatten }))
-        .Extract { path, pages, fresh } => .Some(w.extract(path, pages, fresh))
+        .Extract { path, pages, fresh, source } => .Some(w.extract(path, pages, ExtractHow { fresh, source }))
         .Copy(all) => {
             w.copying = .Some(Copying { all, page: all.from.page, text: "" })
             .None

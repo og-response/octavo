@@ -80,7 +80,7 @@ fn with_ending(path: str, ending: str) -> (str, bool) {
 }
 
 fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
-    if !r.has_pages() || r.busy() { return }
+    if !r.has_pages() || r.exporting { return }
     let stem = stem_of(r.name)
     let page = r.page(host)
     let name = match x {
@@ -92,8 +92,9 @@ fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
 
 fn Reader.export_to(mut r: Reader, path: str, x: Export, page: u64) {
     let (target, added) = with_ending(path, export_ending(x))
+    r.exporting = true
     r.say(.Busy, "Exporting…", .None)
     let from = if x == .Page { page } else { 0u64 }
     let to = if x == .Page { page + 1 } else { r.sheets.sizes.len() }
-    r.wishes.push(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added, source: r.path.clone() }))
+    r.ask_worker(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added, source: r.path.clone() }))
 }

@@ -28,12 +28,14 @@ fn Reader.save_path(mut r: Reader, path: str) {
         .SaveAs => {
             let (target, added) = with_ending(path, "pdf")
             r.saving = true
-            r.wishes.push(.Save { path: target, fresh: added, flatten: r.flatten })
+            r.ask_worker(.Save { path: target, fresh: added, flatten: r.flatten })
         }
         .Extract(pages) => {
             let (target, added) = with_ending(path, "pdf")
+            if pages.is_empty() { return r.say(.Bad, "Those pages were deleted.", .None) }
+            r.exporting = true
             r.say(.Busy, "Extracting…", .None)
-            r.wishes.push(.Extract { path: target, pages: pages.clone(), fresh: added })
+            r.ask_worker(.Extract { path: target, pages: pages.clone(), fresh: added, source: r.path.clone() })
         }
     }
 }

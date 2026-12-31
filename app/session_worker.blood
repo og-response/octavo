@@ -74,11 +74,8 @@ fn Worker.change(mut w: Worker, change: Change) -> Told needs { octavo.SystemFon
 
 fn Worker.step(mut w: Worker, back: bool) -> Option<Told> needs { octavo.SystemFonts } {
     let s = w.session()
-    let moved = if back { s.undo() } else { s.redo() }
-    if !moved {
-        w.session = .Some(s)
-        return .None
-    }
+    // It is answered even when there is nothing to take back: the window waits.
+    let _ = if back { s.undo() } else { s.redo() }
     .Some(w.show(move s, .None, 0))
 }
 
@@ -122,8 +119,33 @@ fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.Sy
     told
 }
 
+struct ExtractHow {
+    fresh: bool
+    /// The open document, which is never written over.
+    source: str
+}
+
+/// Whether `path` reaches `source`, by whatever name. A place that cannot be
+/// looked at counts as the same.
+fn same_file(path: str, source: str) -> bool needs { std.sys.Fs } {
+    if path == source { return true }
+    try {
+        if source.is_empty() || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists(source)? { return false }
+        let from = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(source))?.file_id()
+        let into = std.sys.Fs.stat(path)?.file_id()
+        match (from, into) {
+            (.Some(a), .Some(b)) => a == b
+            _ => false
+        }
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+}
+
 /// Write the pages at `pages` of the document as it shows to a file of their own.
-fn Worker.extract(mut w: Worker, path: str, pages: [u64], fresh: bool) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    let ExtractHow { fresh, source } = how
+    if same_file(path, source) { return .Exported(.Err("${name_of(path)} is the document itself, choose another name.")) }
     if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
     let s = w.session()
     let result: Result<bool, str> = try {
