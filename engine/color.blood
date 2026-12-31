@@ -8,7 +8,47 @@ pub fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
     to_byte(r) << 24 | to_byte(g) << 16 | to_byte(b) << 8 | 0xFF
 }
 
+/// What the inks of a printing press look like on paper, as red, green, blue
+/// and opacity. Bit 0 of the place is cyan, then magenta, yellow, black.
+const INKS_ON_PAPER: [[f32; 4]; 16] = [
+    [255.0, 255.0, 255.0, 255.0], [0.0, 174.0, 239.0, 255.0], [236.0, 0.0, 140.0, 255.0], [46.0, 49.0, 146.0, 255.0],
+    [255.0, 242.0, 0.0, 255.0], [0.0, 166.0, 81.0, 255.0], [237.0, 28.0, 36.0, 255.0], [54.0, 54.0, 57.0, 255.0],
+    [35.0, 31.0, 32.0, 255.0], [0.0, 20.0, 30.0, 255.0], [32.0, 0.0, 12.0, 255.0], [6.0, 2.0, 16.0, 255.0],
+    [30.0, 26.0, 0.0, 255.0], [0.0, 18.0, 6.0, 255.0], [28.0, 2.0, 0.0, 255.0], [0.0, 0.0, 0.0, 255.0],
+]
+
+/// Inks as a screen shows them: the colors above mixed by how much of the
+/// paper each combination of inks covers.
 pub fn pack_cmyk(c: f64, m: f64, y: f64, k: f64) -> u32 {
-    let light = 1.0 - k.max(0.0).min(1.0)
-    pack_rgb((1.0 - c.max(0.0).min(1.0)) * light, (1.0 - m.max(0.0).min(1.0)) * light, (1.0 - y.max(0.0).min(1.0)) * light)
+    let colors = [std.simd.f32x4.splat(0.0); 16]
+    for i in 0..16u64 { colors[i] = std.simd.f32x4.from_array(INKS_ON_PAPER[i]) }
+    // Each ink halves the colors that are left to mix.
+    let left: u64 = 8
+    for ink in [c, m, y, k] {
+        let part = std.simd.f32x4.splat(ink.max(0.0).min(1.0).to_f32())
+        for i in 0..left { colors[i] = std.simd.f32x4.fma(colors[i * 2 + 1] - colors[i * 2], part, colors[i * 2]) }
+        left /= 2
+    }
+    let v = std.simd.f32x4.to_array(colors[0] + std.simd.f32x4.splat(0.5))
+    v[0].to_u32() << 24 | v[1].to_u32() << 16 | v[2].to_u32() << 8 | 0xFF
 }
+
+/// A color by its lightness and two differences, for a white of the page.
+pub fn pack_lab(l: f64, a: f64, b: f64, white: [f64; 3]) -> u32 {
+    let y = (l + 16.0) / 116.0
+    let x = white[0] * from_lab(y + a / 500.0)
+    let z = white[2] * from_lab(y - b / 200.0)
+    let light = white[1] * from_lab(y)
+    // The white of the page is the white of the screen.
+    let (x, z) = (x / white[0].max(0.01) * 0.9505, z / white[2].max(0.01) * 1.089)
+    pack_rgb(
+        to_screen(3.2406 * x - 1.5372 * light - 0.4986 * z),
+        to_screen(-0.9689 * x + 1.8758 * light + 0.0415 * z),
+        to_screen(0.0557 * x - 0.2040 * light + 1.0570 * z),
+    )
+}
+
+fn from_lab(t: f64) -> f64 { if t > 6.0 / 29.0 { t * t * t } else { 108.0 / 841.0 * (t - 4.0 / 29.0) } }
+
+/// Light as a number of sRGB.
+fn to_screen(v: f64) -> f64 { if v <= 0.0031308 { 12.92 * v } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }

@@ -1,0 +1,216 @@
+/// Pictures of a page: their pixels, and making them smaller while they are
+/// read, so that a large scan never lies in the memory at its full size.
+namespace octavo
+
+/// Pixels as `0xRRGGBBAA` with the color already times its opacity, from the
+/// top left. The last rows may be missing.
+pub struct Pixmap {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u32>
+    /// Every pixel has full opacity.
+    pub opaque: bool
+}
+
+/// Takes the rows of a picture one by one and makes fewer and shorter ones.
+/// Each new pixel is the mean of the area it stands for.
+struct Shrinker {
+    from_width: u64
+    from_height: u64
+    width: u64
+    height: u64
+    /// Bytes of an old pixel, 1 to 4.
+    channels: u64
+    /// The row that comes next, and the new row that is being added up.
+    row: u64
+    made: u64
+    /// All old rows of the new one so far, and one number more to read past.
+    sums: Vec<f32>
+    /// Empty when the picture keeps its size.
+    spans: Vec<Span>
+    out: Vec<u32>
+}
+
+/// The old columns of a new one, of which the outer two count in part.
+@derive(Copy)
+struct Span {
+    first: u32
+    last: u32
+    left: f32
+    right: f32
+}
+
+/// `rows` is how many of the old rows will come.
+fn Shrinker.new(from_width: u64, from_height: u64, width: u64, height: u64, channels: u64, rows: u64) -> Shrinker {
+    let same = from_width == width && from_height == height
+    let spans: Vec<Span> = []
+    for x in 0..if same { 0 } else { width } {
+        let start = place(x, from_width, width)
+        let end = place(x + 1, from_width, width)
+        let first = start.floor()
+        let last = end.ceil() - 1.0
+        let one = first >= last
+        spans.push(Span {
+            first: first.to_u32()
+            last: last.to_u32()
+            left: (if one { end - start } else { first + 1.0 - start }).to_f32()
+            right: (if one { 0.0 } else { end - last }).to_f32()
+        })
+    }
+    Shrinker {
+        from_width
+        from_height
+        width
+        height
+        channels
+        row: 0
+        made: 0
+        sums: Vec.filled(if same { 0 } else { from_width * channels + 1 }, 0.0)
+        spans
+        out: Vec.with_capacity(width * (rows * height / from_height))
+    }
+}
+
+/// Where the new row or column `i` starts, in old ones.
+@inline(always)
+fn place(i: u64, from: u64, to: u64) -> f64 { (i * from).to_f64() / to.to_f64() }
+
+/// Take the next row, `channels` bytes a pixel.
+fn Shrinker.add_row(mut s: Shrinker, row: [u8]) {
+    if s.spans.is_empty() {
+        let n = s.channels
+        for x in 0..s.width { s.out.push(raw_pixel(row[(x * n)..(x * n + n)])) }
+        s.row += 1
+        return
+    }
+    let top = s.row.to_f64()
+    let bottom = top + 1.0
+    s.row += 1
+    while s.made < s.height {
+        let start = place(s.made, s.from_height, s.height)
+        let end = place(s.made + 1, s.from_height, s.height)
+        add_part(row, (end.min(bottom) - start.max(top)).to_f32(), mut s.sums)
+        if end > bottom { break }
+        s.finish_row()
+    }
+}
+
+/// Up to four components as the bytes of a number, the last one `0xFF` when
+/// there are fewer.
+@inline(always)
+@overflow(wrap)
+fn raw_pixel(px: [u8]) -> u32 {
+    let raw: u32 = 0xFF
+    for k in 0..px.len() {
+        let at = (24 - 8 * k).to_u32()
+        raw = raw & ~(0xFFu32 << at) | px[k].to_u32() << at
+    }
+    raw
+}
+
+fn add_part(row: [u8], part: f32, mut sums: [f32]) {
+    for i in 0..row.len() { sums[i] += row[i].to_f32() * part }
+}
+
+fn Shrinker.finish_row(mut s: Shrinker) {
+    let area = place(1, s.from_width, s.width) * place(1, s.from_height, s.height)
+    let scale = (1.0 / area).to_f32()
+    if s.channels >= 3 {
+        s.finish_colors(scale)
+    } else {
+        s.finish_levels(scale)
+    }
+    std.slice.fill(mut s.sums, 0.0)
+    s.made += 1
+}
+
+@overflow(wrap)
+fn Shrinker.finish_colors(mut s: Shrinker, scale: f32) {
+    let n = s.channels
+    let hidden: u32 = if n == 3 { 0xFF } else { 0 }
+    for span in s.spans {
+        let first = span.first.to_u64() * n
+        let last = span.last.to_u64() * n
+        let sum = std.simd.f32x4.load_slice(s.sums, first) * std.simd.f32x4.splat(span.left)
+        let at = first + n
+        while at < last {
+            sum = sum + std.simd.f32x4.load_slice(s.sums, at)
+            at += n
+        }
+        sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(s.sums, last), std.simd.f32x4.splat(span.right), sum)
+        let v = std.simd.f32x4.to_array(std.simd.f32x4.min(std.simd.f32x4.fma(sum, std.simd.f32x4.splat(scale), std.simd.f32x4.splat(0.5)), std.simd.f32x4.splat(255.0)))
+        s.out.push(v[0].to_u32() << 24 | v[1].to_u32() << 16 | v[2].to_u32() << 8 | v[3].to_u32() & 0xFF | hidden)
+    }
+}
+
+@overflow(wrap)
+fn Shrinker.finish_levels(mut s: Shrinker, scale: f32) {
+    let n = s.channels
+    for span in s.spans {
+        let raw: u32 = 0xFF
+        for k in 0..n {
+            let first = span.first.to_u64() * n + k
+            let last = span.last.to_u64() * n + k
+            let sum = s.sums[first] * span.left + s.sums[last] * span.right
+            let at = first + n
+            while at < last {
+                sum += s.sums[at]
+                at += n
+            }
+            raw |= (sum * scale + 0.5).min(255.0).to_u32() << (24 - 8 * k).to_u32()
+        }
+        s.out.push(raw)
+    }
+}
+
+/// The picture, whose missing rows are clear.
+fn Shrinker.finish(mut s: Shrinker, opaque: bool) -> Pixmap {
+    Pixmap { width: s.width, height: s.height, pixels: std.mem.take(mut s.out), opaque: opaque && s.row >= s.from_height }
+}
+
+/// Mix two pixels, `part` of 0 to 256 from the second one.
+@inline(always)
+@overflow(wrap)
+fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let k = 256 - part
+    let odd = ((a & 0x00FF_00FF) * k + (b & 0x00FF_00FF) * part) >> 8 & 0x00FF_00FF
+    let even = ((a >> 8 & 0x00FF_00FF) * k + (b >> 8 & 0x00FF_00FF) * part) & 0xFF00_FF00
+    odd | even
+}
+
+pub fn Pixmap.empty() -> Pixmap { Pixmap { width: 0, height: 0, pixels: [], opaque: true } }
+
+/// A pixel, 0 where the picture has none.
+@inline(always)
+fn Pixmap.at(p: Pixmap, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= p.width.to_i64() { return 0 }
+    let i = y.to_u64() * p.width + x.to_u64()
+    if i < p.pixels.len() { p.pixels[i] } else { 0 }
+}
+
+/// The nearest pixel that the picture has.
+@inline(always)
+fn Pixmap.near(p: Pixmap, x: i64, y: i64) -> u32 {
+    p.at(std.num.max(std.num.min(x, p.width.to_i64() - 1), 0), std.num.max(std.num.min(y, p.height.to_i64() - 1), 0))
+}
+
+/// The color at a place between pixels, mixed from the four around it.
+fn Pixmap.smooth(p: Pixmap, x: f64, y: f64) -> u32 {
+    let left = (x - 0.5).floor().max(-1.0).min(p.width.to_f64())
+    let top = (y - 0.5).floor().max(-1.0).min(p.height.to_f64())
+    let right = ((x - 0.5 - left).max(0.0).min(1.0) * 256.0).to_u32()
+    let down = ((y - 0.5 - top).max(0.0).min(1.0) * 256.0).to_u32()
+    let (i, j) = (left.to_i64(), top.to_i64())
+    mix(mix(p.near(i, j), p.near(i + 1, j), right), mix(p.near(i, j + 1), p.near(i + 1, j + 1), right), down)
+}
+
+/// The same picture in another size.
+fn Pixmap.stretched(p: Pixmap, width: u64, height: u64) -> Pixmap {
+    let pixels = Vec.with_capacity<u32>(width * height)
+    let step_x = p.width.to_f64() / width.to_f64()
+    let step_y = p.height.to_f64() / height.to_f64()
+    for y in 0..height {
+        for x in 0..width { pixels.push(p.smooth((x.to_f64() + 0.5) * step_x, (y.to_f64() + 0.5) * step_y)) }
+    }
+    Pixmap { width, height, pixels, opaque: p.opaque }
+}

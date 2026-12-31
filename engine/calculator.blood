@@ -1,0 +1,186 @@
+/// The small PostScript programs that some functions are written in.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+enum Step {
+    Push(f64)
+    Do(Word)
+    /// Go to a step when the top of the stack is false, or always.
+    SkipUnless(u64)
+    Skip(u64)
+}
+
+@derive(Copy, Eq, Show)
+enum Word {
+    Abs, Add, And, Atan, Bitshift, Ceiling, Copy, Cos, Cvi, Cvr, Div, Dup, Eq, Exch, Exp, False, Floor, Ge, Gt
+    Idiv, Index, Le, Ln, Log, Lt, Mod, Mul, Ne, Neg, Not, Or, Pop, Roll, Round, Sin, Sqrt, Sub, True, Truncate, Xor
+}
+
+const WORDS: [(str, Word); 40] = [
+    ("abs", .Abs), ("add", .Add), ("and", .And), ("atan", .Atan), ("bitshift", .Bitshift), ("ceiling", .Ceiling),
+    ("copy", .Copy), ("cos", .Cos), ("cvi", .Cvi), ("cvr", .Cvr), ("div", .Div), ("dup", .Dup), ("eq", .Eq),
+    ("exch", .Exch), ("exp", .Exp), ("false", .False), ("floor", .Floor), ("ge", .Ge), ("gt", .Gt), ("idiv", .Idiv),
+    ("index", .Index), ("le", .Le), ("ln", .Ln), ("log", .Log), ("lt", .Lt), ("mod", .Mod), ("mul", .Mul), ("ne", .Ne),
+    ("neg", .Neg), ("not", .Not), ("or", .Or), ("pop", .Pop), ("roll", .Roll), ("round", .Round), ("sin", .Sin),
+    ("sqrt", .Sqrt), ("sub", .Sub), ("true", .True), ("truncate", .Truncate), ("xor", .Xor),
+]
+
+fn word_of(name: [u8]) -> Option<Word> {
+    for (known, word) in WORDS { if name.eq(known) { return .Some(word) } }
+    .None
+}
+
+const MAX_STEPS_OF_PROGRAM: u64 = 10_000
+const MAX_VALUES: u64 = 100
+
+/// Read a program. Its steps only go forward, so it always ends.
+fn parse_program(d: [u8]) -> Option<Vec<Step>> {
+    let steps: Vec<Step> = []
+    // Where each open bracket put its first step, and how many blocks were before it.
+    let open: Vec<(u64, u64)> = []
+    let blocks: Vec<(u64, u64)> = []
+    let w = next_word(d, 0)
+    while w.start < d.len() {
+        if steps.len() > MAX_STEPS_OF_PROGRAM { return .None }
+        let word = d[w.start..w.end]
+        w = next_word(d, w.end)
+        if word.eq("{") {
+            open.push((steps.len(), blocks.len()))
+            // Room for the jump over this block, of which the outer one has none.
+            if open.len() > 1 { steps.push(.Skip(steps.len() + 1)) }
+        } else if word.eq("}") {
+            let .Some((start, before)) = open.try_pop() else { return .None }
+            if open.is_empty() { return .Some(steps) }
+            // A jump into a block from after its start would go back.
+            blocks.truncate(before)
+            blocks.push((start, steps.len()))
+        } else if word.eq("if") {
+            let .Some((start, end)) = blocks.try_pop() else { return .None }
+            steps[start] = .SkipUnless(end)
+        } else if word.eq("ifelse") {
+            let .Some((second, end)) = blocks.try_pop() else { return .None }
+            let .Some((first, _)) = blocks.try_pop() else { return .None }
+            steps[first] = .SkipUnless(second + 1)
+            steps[second] = .Skip(end)
+        } else if (try std.num.parse_f64_bytes(word)) is .Ok(v) {
+            steps.push(.Push(v))
+        } else {
+            let .Some(code) = word_of(word) else { return .None }
+            steps.push(.Do(code))
+        }
+    }
+    .None
+}
+
+fn run_program(steps: [Step], input: [f64], outputs: u64, mut out: [f64]) -> u64 {
+    let s: Vec<f64> = input.to_vec()
+    let i: u64 = 0
+    while i < steps.len() {
+        let step = steps[i]
+        i += 1
+        match step {
+            .Push(v) => { if s.len() < MAX_VALUES { s.push(v) } }
+            .Do(w) => do_word(w, mut s)
+            .Skip(to) => i = to
+            .SkipUnless(to) => { if (s.try_pop() ?? 0.0) == 0.0 { i = to } }
+        }
+    }
+    let n = std.num.min(outputs, out.len())
+    for k in 0..n {
+        // The results are the top of the stack, the last one highest.
+        out[k] = if s.len() + k >= n { s[s.len() + k - n] } else { 0.0 }
+    }
+    n
+}
+
+fn truth(v: bool) -> f64 { if v { 1.0 } else { 0.0 } }
+
+/// A whole number that surely fits.
+fn whole_part(v: f64) -> i64 { v.max(-2_147_483_648.0).min(2_147_483_647.0).to_i64() }
+
+fn do_word(w: Word, mut s: Vec<f64>) {
+    match w {
+        .True => s.push(1.0)
+        .False => s.push(0.0)
+        .Pop => { let _ = s.try_pop() }
+        .Dup | .Index | .Copy | .Roll | .Exch => move_values(w, mut s)
+        .Abs | .Ceiling | .Cos | .Cvi | .Cvr | .Floor | .Ln | .Log | .Neg | .Not | .Round | .Sin | .Sqrt | .Truncate => {
+            let a = s.try_pop() ?? 0.0
+            s.push(match w {
+                .Abs => a.abs()
+                .Ceiling => a.ceil()
+                .Cos => std.f64.sin_cos(a * std.f64.PI / 180.0).1
+                .Sin => std.f64.sin_cos(a * std.f64.PI / 180.0).0
+                .Cvi | .Truncate => if a < 0.0 { a.ceil() } else { a.floor() }
+                .Floor => a.floor()
+                .Ln => std.f64.ln(a)
+                .Log => std.f64.ln(a) / std.f64.ln(10.0)
+                .Neg => -a
+                .Not => truth(a == 0.0)
+                .Round => (a + 0.5).floor()
+                .Sqrt => a.max(0.0).sqrt()
+                _ => a
+            })
+        }
+        _ => {
+            let b = s.try_pop() ?? 0.0
+            let a = s.try_pop() ?? 0.0
+            s.push(match w {
+                .Add => a + b
+                .Sub => a - b
+                .Mul => a * b
+                .Div => if b == 0.0 { 0.0 } else { a / b }
+                .Idiv => if whole_part(b) == 0 { 0.0 } else { (whole_part(a) / whole_part(b)).to_f64() }
+                .Mod => if whole_part(b) == 0 { 0.0 } else { (whole_part(a) % whole_part(b)).to_f64() }
+                .Exp => std.f64.pow(a, b)
+                .Atan => {
+                    let turn = std.f64.atan2(a, b) * 180.0 / std.f64.PI
+                    if turn < 0.0 { turn + 360.0 } else { turn }
+                }
+                .Eq => truth(a == b)
+                .Ne => truth(a != b)
+                .Lt => truth(a < b)
+                .Le => truth(a <= b)
+                .Gt => truth(a > b)
+                .Ge => truth(a >= b)
+                .And => (whole_part(a) & whole_part(b)).to_f64()
+                .Or => (whole_part(a) | whole_part(b)).to_f64()
+                .Xor => (whole_part(a) ^ whole_part(b)).to_f64()
+                .Bitshift => {
+                    let by = std.num.min(std.num.max(whole_part(b), -31), 31)
+                    if by < 0 { (whole_part(a) >> -by).to_f64() } else { (whole_part(a) << by).to_f64() }
+                }
+                _ => 0.0
+            })
+        }
+    }
+}
+
+/// The words that move values on the stack without a calculation.
+fn move_values(w: Word, mut s: Vec<f64>) {
+    let n = s.len()
+    match w {
+        .Dup => { if n > 0 && n < MAX_VALUES { s.push(s[n - 1]) } }
+        .Exch => { if n > 1 { s.swap(n - 1, n - 2) } }
+        .Index => {
+            let back = whole(s.try_pop() ?? 0.0)
+            if back + 1 < n { s.push(s[n - 2 - back]) }
+        }
+        .Copy => {
+            let count = whole(s.try_pop() ?? 0.0)
+            if count < n && n + count <= MAX_VALUES {
+                for i in 0..count { s.push(s[n - 1 - count + i]) }
+            }
+        }
+        _ => {
+            let turn = whole_part(s.try_pop() ?? 0.0)
+            let count = whole(s.try_pop() ?? 0.0)
+            if n < 2 || count == 0 || count > n - 2 { return }
+            let start = n - 2 - count
+            let part = s.slice(start, start + count)
+            let k = count.to_i64()
+            let by = ((turn % k + k) % k).to_u64()
+            for i in 0..count { s[start + (i + by) % count] = part[i] }
+        }
+    }
+}

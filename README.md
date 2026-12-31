@@ -2,7 +2,7 @@
 
 A fast, small PDF reader and editor in [Blood](https://github.com/anomalyco/blood), with its interface in [Ovel](https://github.com/og-response/Ovel).
 
-Octavo is at its start. Today it opens a PDF, tells what is in it, and draws the text and the shapes of a page:
+Octavo is at its start. Today it opens a PDF, tells what is in it, and draws the text, shapes and pictures of a page:
 
 ```powershell
 blood build octavo_cli.main -o octavo.exe
@@ -34,6 +34,7 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## Not yet
 
-- Images, shadings, patterns, blend modes and soft masks are not drawn.
+- Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
+- Scans packed as fax, JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
 - Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.

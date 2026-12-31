@@ -1,0 +1,169 @@
+/// Color spaces: what the numbers of a color mean. Every one ends as a pixel.
+namespace octavo
+
+pub enum ColorSpace {
+    Gray
+    Rgb
+    Cmyk
+    Lab { white: [f64; 3], range: [f64; 4] }
+    /// Numbers of a table, whose colors are ready.
+    Indexed { colors: Vec<u32> }
+    /// Inks that a function mixes from another space.
+    Inks { count: u64, base: std.Box<ColorSpace>, mix: Vec<Function> }
+    /// The paint of a pattern, which has its color from the space below, or none.
+    Pattern(Option<std.Box<ColorSpace>>)
+}
+
+/// Spaces inside spaces.
+const MAX_SPACE_DEPTH: u64 = 6
+
+/// The space that a device name stands for, `.None` for another name.
+fn device_space(name: [u8]) -> Option<ColorSpace> {
+    if name.eq("DeviceGray") || name.eq("G") || name.eq("CalGray") { return .Some(.Gray) }
+    if name.eq("DeviceRGB") || name.eq("RGB") || name.eq("CalRGB") { return .Some(.Rgb) }
+    if name.eq("DeviceCMYK") || name.eq("CMYK") { return .Some(.Cmyk) }
+    if name.eq("Pattern") { return .Some(.Pattern(.None)) }
+    .None
+}
+
+/// Read a space from its object: a name, or an array that starts with one.
+/// `resources` holds the spaces that have a name of their own.
+pub fn ColorSpace.load(mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) -> Option<ColorSpace> {
+    load_space(mut file, id, resources, 0)
+}
+
+fn load_space(mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, depth: u64) -> Option<ColorSpace> {
+    if depth > MAX_SPACE_DEPTH { return .None }
+    if file.value(id) is .Name(s) {
+        let name = file.bytes(s).to_vec()
+        if device_space(name) is .Some(c) { return .Some(c) }
+        let .Some(res) = resources else { return .None }
+        let .Some(spaces) = file.get(res, "ColorSpace") else { return .None }
+        let .Some(named) = file.get(spaces, name) else { return .None }
+        return load_space(mut file, named, .None, depth + 1)
+    }
+    let .Some(head) = file.item(id, 0) else { return .None }
+    let .Name(s) = file.value(head) else { return .None }
+    let name = file.bytes(s).to_vec()
+    if name.view_of().eq("Pattern") {
+        let .Some(below) = file.item(id, 1) else { return .Some(.Pattern(.None)) }
+        let base = load_space(mut file, below, resources, depth + 1)
+        return if base is .Some(b) { .Some(.Pattern(.Some(std.Box.new(b)))) } else { .Some(.Pattern(.None)) }
+    }
+    if device_space(name) is .Some(c) { return .Some(c) }
+    let .Some(second) = file.item(id, 1) else { return .None }
+    let known = name.view_of()
+    if known.eq("ICCBased") {
+        return match whole(file.get_number(second, "N") ?? 0.0) {
+            1 => .Some(.Gray)
+            3 => .Some(.Rgb)
+            4 => .Some(.Cmyk)
+            _ => {
+                let .Some(other) = file.get(second, "Alternate") else { return .None }
+                load_space(mut file, other, resources, depth + 1)
+            }
+        }
+    }
+    if known.eq("Lab") {
+        let white: [f64; 3] = [0.9505, 1.0, 1.089]
+        let range: [f64; 4] = [-100.0, 100.0, -100.0, 100.0]
+        if file.get(second, "WhitePoint") is .Some(w) { let _ = file.numbers(w, mut white) }
+        if file.get(second, "Range") is .Some(r) { let _ = file.numbers(r, mut range) }
+        return .Some(.Lab { white, range })
+    }
+    if known.eq("Indexed") || known.eq("I") {
+        let .Some(base) = load_space(mut file, second, resources, depth + 1) else { return .None }
+        let .Some(table) = file.item(id, 3) else { return .None }
+        let bytes = if file.value(table) is .Str(t) { file.bytes(t).to_vec() } else { file.stream(table) ?? [] }
+        return .Some(.Indexed { colors: base.table(bytes, whole(file.number_in(id, 2)) + 1) })
+    }
+    if known.eq("Separation") || known.eq("DeviceN") {
+        let .Some(third) = file.item(id, 2) else { return .None }
+        let .Some(fourth) = file.item(id, 3) else { return .None }
+        let .Some(base) = load_space(mut file, third, resources, depth + 1) else { return .None }
+        let count = if known.eq("DeviceN") { file.array_len(second) } else { 1 }
+        let mix = Function.load_all(mut file, fourth)
+        if mix.is_empty() || count == 0 || count > MAX_OUTPUTS { return .None }
+        return .Some(.Inks { count, base: std.Box.new(base), mix })
+    }
+    .None
+}
+
+/// The colors of a table of `count` entries, one byte for each component.
+fn ColorSpace.table(c: ColorSpace, bytes: [u8], count: u64) -> Vec<u32> {
+    let n = c.components()
+    let colors: Vec<u32> = []
+    let v = [0.0f64; 32]
+    for i in 0..std.num.min(count, 256) {
+        for k in 0..n {
+            let at = i * n + k
+            let (lo, hi) = c.span(k, 8)
+            v[k] = lo + (hi - lo) * (if at < bytes.len() { bytes[at].to_f64() } else { 0.0 }) / 255.0
+        }
+        colors.push(c.pixel(v[..n]))
+    }
+    colors
+}
+
+/// How many numbers a color has.
+pub fn ColorSpace.components(c: ColorSpace) -> u64 {
+    match c {
+        .Gray | .Indexed { .. } => 1
+        .Rgb | .Lab { .. } => 3
+        .Cmyk => 4
+        .Inks { count, .. } => count
+        .Pattern(_) => 0
+    }
+}
+
+/// The values that the lowest and the highest sample of `bits` bits stand for.
+pub fn ColorSpace.span(c: ColorSpace, component: u64, bits: u64) -> (f64, f64) {
+    match c {
+        .Indexed { .. } => (0.0, ((1u64 << bits) - 1).to_f64())
+        .Lab { range, .. } => { if component == 0 { (0.0, 100.0) } else { (range[component * 2 - 2], range[component * 2 - 1]) } }
+        _ => (0.0, 1.0)
+    }
+}
+
+/// The color that a page starts with after it chose this space.
+pub fn ColorSpace.first(c: ColorSpace) -> u32 {
+    let v = [0.0f64; 32]
+    match c {
+        .Cmyk => v[3] = 1.0
+        .Inks { .. } => v = [1.0f64; 32]
+        _ => {}
+    }
+    c.pixel(v[..c.components()])
+}
+
+/// About how many steps it takes to mix a color.
+pub fn ColorSpace.cost(c: ColorSpace) -> u64 {
+    let .Inks { base, mix, .. } = c else { return 1 }
+    let steps = base.view().cost()
+    for f in mix { steps += f.cost() }
+    steps
+}
+
+fn nth(v: [f64], i: u64) -> f64 { if i < v.len() { v[i] } else { 0.0 } }
+
+/// A color as a pixel. Missing numbers count as 0.
+pub fn ColorSpace.pixel(c: ColorSpace, v: [f64]) -> u32 {
+    match c {
+        .Gray => pack_rgb(nth(v, 0), nth(v, 0), nth(v, 0))
+        .Rgb => pack_rgb(nth(v, 0), nth(v, 1), nth(v, 2))
+        .Cmyk => pack_cmyk(nth(v, 0), nth(v, 1), nth(v, 2), nth(v, 3))
+        .Lab { white, .. } => pack_lab(nth(v, 0), nth(v, 1), nth(v, 2), white)
+        .Indexed { colors } => {
+            if colors.is_empty() { return 0x0000_00FF }
+            colors[std.num.min(whole(nth(v, 0)), colors.len() - 1)]
+        }
+        .Inks { base, mix, .. } => {
+            let mixed = [0.0f64; 32]
+            // One function gives the whole color, or each one a part of it.
+            let n: u64 = 0
+            for f in mix { n += f.run(v, mut mixed[n..]) }
+            base.view().pixel(mixed[..n])
+        }
+        .Pattern(_) => 0x0000_00FF
+    }
+}

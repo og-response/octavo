@@ -1,0 +1,139 @@
+namespace octavo
+
+const BLUE: u32 = 0x0000_FFFF
+
+/// A page that shows the picture `more[0]` as /P, 4 x 2 points at its lower left corner.
+fn shown(more: [str]) -> Bitmap fails { Unreadable } {
+    drawn("/Resources << /XObject << /P 5 0 R >> >>", "1 0 0 rg q 4 0 0 2 0 0 cm /P Do Q", more)?
+}
+
+fn hex_picture(width: u64, height: u64, entries: str, hex: str) -> str {
+    stream_of("/Subtype /Image /Width $width /Height $height /Filter /ASCIIHexDecode $entries", "$hex>")
+}
+
+test "a picture stands upright, its first row at the top" {
+    let b = shown([hex_picture(4, 2, "/ColorSpace /DeviceRGB /BitsPerComponent 8", "FF0000 FF0000 0000FF 0000FF 0000FF 0000FF FFFFFF FFFFFF")])?
+    assert b.at(0, 8) == RED && b.at(1, 8) == RED && b.at(2, 8) == BLUE
+    assert b.at(0, 9) == BLUE && b.at(3, 9) == WHITE
+    assert b.count(RED) == 2 && b.count(BLUE) == 4
+}
+
+test "samples of every size mean the same colors" {
+    let cases = [("1", "50 A0"), ("2", "33 CC"), ("4", "0F0F F0F0"), ("8", "00FF00FF FF00FF00"), ("16", "0000FFFF0000FFFF FFFF0000FFFF0000")]
+    for (bits, hex) in cases {
+        let b = shown([hex_picture(4, 2, "/ColorSpace /DeviceGray /BitsPerComponent $bits", hex)])?
+        assert b.at(0, 8) == 0x0000_00FF && b.at(1, 8) == WHITE && b.at(3, 8) == WHITE
+        assert b.at(0, 9) == WHITE && b.at(1, 9) == 0x0000_00FF
+    }
+}
+
+test "a smaller place shows the mean of the pixels" {
+    let gray = shown([hex_picture(8, 4, "/ColorSpace /DeviceGray /BitsPerComponent 8", "00FF00FF00FF00FF".repeat(4))])?
+    let bits = shown([hex_picture(8, 4, "/ColorSpace /DeviceGray /BitsPerComponent 1", "55555555")])?
+    for x in 0..4u64 {
+        assert gray.at(x, 8) == 0x8080_80FF
+        assert bits.at(x, 9) == 0x8080_80FF
+    }
+}
+
+test "a stencil takes the current color where its bits are 0" {
+    let b = shown([hex_picture(4, 2, "/ImageMask true /BitsPerComponent 1", "70 F0")])?
+    assert b.at(0, 8) == RED && b.count(RED) == 1
+    let turned = shown([hex_picture(4, 2, "/ImageMask true /BitsPerComponent 1 /Decode [1 0]", "70 F0")])?
+    assert turned.at(0, 8) == WHITE && turned.count(RED) == 7
+}
+
+test "masks of all three kinds hide a part" {
+    let blue = "0000FF".repeat(8)
+    let entries = "/ColorSpace /DeviceRGB /BitsPerComponent 8"
+    let soft = shown([hex_picture(4, 2, "$entries /SMask 6 0 R", blue), hex_picture(4, 1, "/ColorSpace /DeviceGray /BitsPerComponent 8", "00FF80FF")])?
+    assert soft.at(0, 8) == WHITE && soft.at(1, 9) == BLUE && soft.at(2, 8) == 0x7F7F_FFFF
+    let hard = shown([hex_picture(4, 2, "$entries /Mask 6 0 R", blue), hex_picture(4, 1, "/ImageMask true", "70")])?
+    assert hard.at(0, 8) == BLUE && hard.count(BLUE) == 2
+    let keyed = shown([hex_picture(4, 1, "$entries /Mask [0 0 0 0 250 255]", "0000FF FF0000 0000FE 000000")])?
+    assert keyed.count(BLUE) == 0 && keyed.count(RED) == 2 && keyed.count(0x0000_00FF) == 2
+}
+
+test "rows that are missing show the page" {
+    let b = shown([hex_picture(4, 2, "/ColorSpace /DeviceGray /BitsPerComponent 8", "00000000 00")])?
+    assert b.count(0x0000_00FF) == 4 && b.at(0, 9) == WHITE
+}
+
+test "a picture in the content, with short names, does not end the content" {
+    let b = drawn("", "q 4 0 0 2 0 0 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F [/AHx] ID FF0000 0000FF> EI Q 1 0 0 rg 10 0 1 1 re f", [])?
+    assert b.at(0, 9) == RED && b.at(3, 9) == BLUE && b.at(10, 9) == RED
+}
+
+test "a picture that cannot be read leaves the page" {
+    let cases = [
+        "/ColorSpace /DeviceRGB /BitsPerComponent 7",
+        "/ColorSpace [/Indexed 5 0 R 1 <00>] /BitsPerComponent 8",
+        "/ColorSpace /Pattern /BitsPerComponent 8",
+        "/SMask 5 0 R /Mask 5 0 R /Decode [0]",
+    ]
+    for entries in cases {
+        let b = shown([hex_picture(99_999_999, 9_999, entries, "00")])?
+        assert b.count(WHITE) == 200
+        let _ = shown([hex_picture(2, 2, entries, "00000000")])?
+    }
+}
+
+test "a mask that is finer than its picture keeps its detail" {
+    let b = shown([
+        hex_picture(1, 1, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", "0000FF"),
+        hex_picture(4, 2, "/ColorSpace /DeviceGray /BitsPerComponent 8", "FF00FF00 00FF00FF"),
+    ])?
+    assert b.count(BLUE) == 4 && b.at(0, 8) == BLUE && b.at(1, 8) == WHITE && b.at(1, 9) == BLUE
+}
+
+test "colors that were mixed with a matte come back" {
+    // Half of blue over black, as it is stored, then half of blue over the white page.
+    let b = shown([
+        hex_picture(4, 1, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", "000080".repeat(4)),
+        hex_picture(4, 1, "/ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0 0 0]", "80".repeat(4)),
+    ])?
+    assert b.at(0, 8) == 0x7F7F_FFFF
+}
+
+test "a picture that shrinks to one pixel stays as light as it was" {
+    let row = hex_picture(1, 400000, "/ColorSpace /DeviceGray /BitsPerComponent 1", "80".repeat(400000))
+    let b = drawn("/Resources << /XObject << /P 5 0 R >> >>", "0 0 1 1 re f q 1 0 0 1 0 0 cm /P Do Q", [row])?
+    assert b.at(0, 9) == WHITE
+}
+
+test "an empty mask or filter entry counts as none" {
+    let b = shown([hex_picture(4, 1, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask null /Mask [0 0 0 0 250 255]", "0000FF FF0000 FF0000 FF0000")])?
+    assert b.count(BLUE) == 0 && b.count(RED) == 6
+    let plain = shown([stream_of("/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter null", " ")])?
+    assert plain.at(0, 8) == 0x2020_20FF
+}
+
+test "an ICC space without a count is the one that stands for it" {
+    let b = shown([hex_picture(1, 1, "/ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8", "0000FF"), stream_of("/Alternate /DeviceRGB", "")])?
+    assert b.at(0, 8) == BLUE
+}
+
+test "the data of a picture in the content may look like its end" {
+    let raw = drawn("", "q 4 0 0 2 0 0 cm BI /W 8 /H 1 /CS /G /BPC 8 ID  EI Q q EI Q 1 0 0 rg 6 0 1 1 re f", [])?
+    assert raw.at(6, 9) == RED && raw.count(WHITE) == 200 - 8 - 1
+    let text = drawn("", "q 4 0 0 2 0 0 cm BI /W 4 /H 2 /CS /G /BPC 8 /F /A85 ID\r\n!!!EI\n!!!!!~> EI Q 1 0 0 rg 6 0 1 1 re f", [])?
+    assert text.at(6, 9) == RED && text.at(0, 8) == 0x0000_00FF && text.count(WHITE) == 200 - 8 - 1
+}
+
+test "a mask that claims a huge size is paid for, and ends the pictures of the page" {
+    let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8"
+    let picture = hex_picture(1, 1, "$gray /SMask 6 0 R", "00")
+    let mask = stream_of("/Subtype /Image /Width 16384 /Height 8192 $gray", "")
+    let dot = hex_picture(1, 1, "/ColorSpace /DeviceRGB /BitsPerComponent 8", "0000FF")
+    // Large on the page, so that the mask is read large too.
+    let large = "q 100000 0 0 100000 0 0 cm /P Do Q ".repeat(4)
+    let b = drawn("/Resources << /XObject << /P 5 0 R /D 7 0 R >> >>", "$large q 4 0 0 2 0 0 cm /D Do Q", [picture, mask, dot])?
+    assert b.count(BLUE) == 0
+}
+
+test "a page that would mix colors for ever stops, and keeps the color it had" {
+    let program = "{ ${"1 add 1 sub ".repeat(2000)} }"
+    let f = stream_of("/FunctionType 4 /Domain [0 1] /Range [0 1]", program)
+    let b = drawn("/Resources << /ColorSpace << /S [/Separation /Ink /DeviceGray 5 0 R] >> >>", "/S cs ${"0 sc ".repeat(100000)} 0 0 1 1 re f", [f])?
+    assert b.at(0, 9) == 0x0000_00FF
+}

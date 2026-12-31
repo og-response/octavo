@@ -97,6 +97,7 @@ pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap needs 
         270 => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: r.y1 * s, f: r.x1 * s }
         _ => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -r.x0 * s, f: r.y1 * s }
     }
+    d.file.unpacked = 0
     d.painter.start(side(size.width * s), side(size.height * s), to_px)
     let content = d.content(index)
     let resources = d.pages[index].inh_resources
