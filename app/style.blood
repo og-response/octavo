@@ -110,7 +110,8 @@ fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     for id in r.n.style.all() {
         if !r.n.style.handles.contains(id) && !r.n.style.handles.contains(id.saturating_sub(1)) { host.tree.set_visible(id, false) }
     }
-    if !on { return }
+    // The foot of the column has them while it shows.
+    if !on || r.foot_tall(host) > 0.0 { return }
     let picked = r.picked_item()
     let ink = if picked is .Some(i) { i.color } else { r.ink }
     let (size, face) = match picked {

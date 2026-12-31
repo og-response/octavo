@@ -59,6 +59,7 @@ struct Nodes {
     close: Key
     /// What stands in the middle while there are no pages.
     motif: Motif
+    insp: InspNodes
     say: u32
     why: u32
     choose: u32
@@ -227,6 +228,8 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let hit_before = key(mut t, theme, I_UP, "Match before (Shift+F3)")
     let hit_after = key(mut t, theme, I_DOWN, "Next match (F3)")
     let close = key(mut t, theme, I_CLOSE, "Close (Esc)")
+    // Under the colors and sizes, which stand on it.
+    let insp = insp_nodes(mut t, theme)
     let style = style_nodes(mut t, theme)
     let notice = notice_nodes(mut t, theme)
     let drop_line = drop_line_node(mut t, theme)
@@ -279,5 +282,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
+    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
 }

@@ -118,7 +118,7 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !on { return }
     let (_, h) = host.size()
     let (x, wide) = (r.view_end(host), r.side_w(host))
-    let tall = (h - BELOW).max(1.0)
+    let tall = (h - BELOW - r.foot_tall(host)).max(1.0)
     let _ = host.tree.set_rect(r.n.side_back, x, BAR, wide, (h - BAR).max(1.0))
     let _ = host.tree.set_rect(r.n.side_line, x, BAR, 0.5, (h - BAR).max(1.0))
     if pages {
@@ -235,7 +235,7 @@ fn Reader.outline_has_entries(r: Reader) -> bool {
 fn Reader.size_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (_, h) = host.size()
     let (x, wide) = (r.view_end(host), r.side_w(host))
-    r.n.grid.set_rect(mut host.tree, x + 3.0, BELOW, (wide - 3.0).max(1.0), (h - BELOW).max(1.0))
+    r.n.grid.set_rect(mut host.tree, x + 3.0, BELOW, (wide - 3.0).max(1.0), (h - BELOW - r.foot_tall(host)).max(1.0))
 }
 
 /// A cell for each page, as high as its shape asks.

@@ -173,7 +173,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if r.palette_tool(node) is .Some(_) { return node }
     if r.mode_of(id) is .Some(_) { return id }
     if r.mode_of(node) is .Some(_) { return node }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
@@ -395,6 +395,7 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
     }
     if id == r.n.choose { r.wishes.push(.Choose) }
+    if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
     if r.mode_of(id) is .Some(i) { r.pick_mode(mut host, i) }
     if id == r.n.min_key.node { r.wishes.push(.WindowMin) }
     if id == r.n.max_key.node { r.wishes.push(.WindowMax) }

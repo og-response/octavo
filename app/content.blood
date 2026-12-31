@@ -74,7 +74,7 @@ fn Reader.set_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, mode: Mode) 
     r.picked = 0
     r.field_at = .None
     r.selection = .None
-    let says = if mode == .Text { "Click a box, then type, drag or press Del." } else { "Drag to add a link, or click one and press Del." }
+    let says = if mode == .Text { TEXT_HINT } else { LINKS_HINT }
     r.say(.Done, says, .None)
 }
 
@@ -396,7 +396,6 @@ fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.ask_lists(pages)
     let (_, h) = host.size()
     let (from, to) = (r.view_start(host), r.view_end(host))
-    let theme = theme_of(r.dark)
     let shapes: Vec<(u64, octavo.Rect, u32, f32)> = []
     if r.mode != .Read {
         for page in pages {

@@ -36,6 +36,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_stroke(mut host)
     r.place_handles(mut host)
     r.place_style(mut host)
+    r.place_foot(mut host)
     r.place_organize(mut host)
     r.place_signing(mut host)
     r.place_dialog(mut host)
@@ -178,7 +179,7 @@ fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let _ = host.tree.set_rect(r.n.dock_line, left, top, (right - left).max(1.0), 0.5)
     // A narrow bar has no room for the number of pages and the fit.
     let tight = right - left < 172.0
-    let zx = right - if tight { 58.0 } else if small { 70.0 } else { 80.0 } - if closed { 2.0 * BUTTON + 4.0 } else { 0.0 }
+    let zx = right - if tight { 58.0 } else { 80.0 } - if closed { 2.0 * BUTTON + 4.0 } else { 0.0 }
     let (minus_at, zoom_at, plus_at) = if tight { (right - 67.0, right - 50.0, right - 17.0) } else { (zx - BUTTON / 2.0 + 1.0, zx + 10.0, zx + 43.0) }
     r.n.smaller.move_to(mut host.tree, minus_at, y)
     let zoom = r.sheets.zoom

@@ -253,7 +253,6 @@ fn flat_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, main:
 fn dress(mut t: ovel.core.Tree, theme: ovel.visual.Theme, id: u32, main: bool) {
     t.set_bg(id, if main { theme.accent } else { theme.surface_alt })
     t.set_fg(id, if main { theme.accent_ink() } else { theme.text })
-    t.set_edge(id, if main { 0 } else { theme.border })
     t.set_radius(id, 4.0)
     t.set_sheen(id, theme.sheen)
 }
