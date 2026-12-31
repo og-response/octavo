@@ -10,6 +10,9 @@ const MAX_FORMS: u64 = 100_000
 const MAX_STATES: u64 = 512
 /// Masks that lie inside each other. Deeper clips are cut to their box only.
 const MAX_MASKS: u64 = 32
+/// Pixels of a mask while a page is read, at a pixel for each point. A clip to
+/// a shape on a larger page is cut to its box only.
+const MAX_READ_MASK_PIXELS: u64 = 4_000_000
 /// Decoded bytes of content for one page. A small file can hold a large form
 /// and draw it again and again.
 const MAX_CONTENT_BYTES: u64 = 536_870_912
@@ -37,6 +40,9 @@ struct State {
     dash_len: u64
     dash_phase: f64
     clip: Clip
+    /// The part of the page that the clip leaves, in points and not rounded to
+    /// pixels. Only kept while a page is read.
+    shown: Rect
     text: TextState
     /// Inside a glyph that is a shape only: it keeps the color of its text.
     shape_only: bool
@@ -93,6 +99,7 @@ fn first_state(ctm: Matrix, area: Box) -> State {
         dash_len: 0
         dash_phase: 0.0
         clip: Clip { area, mask: NO_MASK }
+        shown: EVERYWHERE
         text: PLAIN_TEXT
         shape_only: false
     }
@@ -367,7 +374,8 @@ fn Painter.set_dash_object(mut p: Painter, mut file: File, pair: pdf.ObjId) {
 /// Fill and stroke the path, cut the clip with it if that was asked, and drop it.
 fn Painter.paint(mut p: Painter, fill: Option<Rule>, stroke: bool) {
     let area = p.state.clip.area
-    if !p.path.is_empty() && !area.is_empty() {
+    // A page that is read has a clip, for its pictures, and nothing to draw on.
+    if !p.path.is_empty() && !area.is_empty() && !p.reader.on {
         p.canvas.mask = p.state.clip.mask
         p.canvas.multiply = p.state.multiply
         if fill is .Some(rule) {
@@ -393,6 +401,7 @@ fn Painter.paint(mut p: Painter, fill: Option<Rule>, stroke: bool) {
 
 fn Painter.cut_clip(mut p: Painter, rule: Rule) {
     let clip = p.state.clip
+    if p.reader.on { p.state.shown = p.state.shown.intersect(p.path.extent()) }
     if p.path.as_rect() is .Some(r) {
         p.state.clip.area = clip.area.intersect(r)
         return
@@ -400,6 +409,7 @@ fn Painter.cut_clip(mut p: Painter, rule: Rule) {
     let area = clip.area.intersect(p.path.bounds())
     p.state.clip.area = area
     if area.is_empty() || p.canvas.masks.len() >= MAX_MASKS { return }
+    if p.reader.on && (area.x1 - area.x0).to_u64() * (area.y1 - area.y0).to_u64() > MAX_READ_MASK_PIXELS { return }
     let m = Mask.new(area)
     p.raster.begin(area)
     p.raster.add_path(p.path)

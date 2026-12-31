@@ -132,6 +132,16 @@ pub fn Path.as_rect(p: Path) -> Option<Box> {
     })
 }
 
+/// The box around its points, with no size for a path without any.
+fn Path.extent(p: Path) -> Rect {
+    if p.points.is_empty() { return Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+    let out = Rect { x0: p.points[0].x.to_f64(), y0: p.points[0].y.to_f64(), x1: p.points[0].x.to_f64(), y1: p.points[0].y.to_f64() }
+    for q in p.points {
+        out = Rect { x0: out.x0.min(q.x.to_f64()), y0: out.y0.min(q.y.to_f64()), x1: out.x1.max(q.x.to_f64()), y1: out.y1.max(q.y.to_f64()) }
+    }
+    out
+}
+
 /// The pixels a path can touch.
 pub fn Path.bounds(p: Path) -> Box {
     if p.points.is_empty() { return Box { x0: 0, y0: 0, x1: 0, y1: 0 } }

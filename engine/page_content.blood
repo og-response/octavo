@@ -138,9 +138,14 @@ pub fn Document.read_content(mut d: Document, index: u64, picture_pixels: u64) -
 
 fn Document.read_page(mut d: Document, index: u64) needs { SystemFonts } {
     d.painter.start(0, 0, d.to_picture(index, 1.0))
-    d.painter.reader.start(d.page_size(index))
+    let size = d.page_size(index)
+    d.painter.reader.start(size)
+    // The canvas is empty; the clip still has the page, to follow what it cuts.
+    d.painter.state.clip.area = Box { x0: 0, y0: 0, x1: whole_side(size.width), y1: whole_side(size.height) }
     d.run_page(index)
 }
+
+fn whole_side(points: f64) -> i32 { points.max(0.0).min(MAX_SIDE).ceil().to_i32() }
 
 /// Join the shots into frames and share out `pixels` among them. Says how many
 /// of the pixels they take.
@@ -259,13 +264,14 @@ fn Painter.shot_of(p: Painter, mut file: File, id: pdf.ObjId) -> Option<Shot> {
         y1: ys[0].max(ys[1]).max(ys[2]).max(ys[3]).min(p.reader.height)
     }
     let (w, h) = (area.width(), area.height())
-    if !(w > 0.0 && h > 0.0) { return .None }
+    let shown = area.intersect(p.state.shown)
+    if !(shown.x1 > shown.x0 && shown.y1 > shown.y0) { return .None }
     // No finer than its own pixels.
     let own_width = file.get_number(id, "Width") ?? 0.0
     let own_height = file.get_number(id, "Height") ?? 0.0
     let own = (own_width * own_height / (w * h)).sqrt()
     let scale = own.max(1.0).min(MAX_PICTURE_SCALE)
-    .Some(Shot { area, scale, read: whole(own_width * own_height / SOURCE_PIXELS_PER_PAID) })
+    .Some(Shot { area: shown, scale, read: whole(own_width * own_height / SOURCE_PIXELS_PER_PAID) })
 }
 
 /// Draw the picture `id` into the frame that was planned for this time.
@@ -281,7 +287,20 @@ fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: 
     let canvas = std.mem.replace(mut p.canvas, move drawing)
     let (ctm, clip) = (p.state.ctm, p.state.clip)
     p.state.ctm = ctm.then(Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale })
-    p.state.clip = Clip { area: p.canvas.area(), mask: NO_MASK }
+    // What the page's clip leaves of the frame.
+    let .Some(shot) = p.reader.shots.seen[n] else { return }
+    let part = Box {
+        x0: ((shot.area.x0 - area.x0) * scale + 0.001).floor().to_i32()
+        y0: ((shot.area.y0 - area.y0) * scale + 0.001).floor().to_i32()
+        x1: ((shot.area.x1 - area.x0) * scale - 0.001).ceil().to_i32()
+        y1: ((shot.area.y1 - area.y0) * scale - 0.001).ceil().to_i32()
+    }
+    p.state.clip = Clip { area: p.canvas.area().intersect(part), mask: NO_MASK }
+    p.canvas.masks.clear()
+    if clip.mask != NO_MASK && !p.state.clip.area.is_empty() {
+        p.canvas.masks.push(sampled(canvas.masks[clip.mask.to_u64()], p.state.clip.area, area, scale))
+        p.state.clip.mask = 0
+    }
     p.reader.on = false
     p.draw_picture(mut file, id, resources, true)
     p.reader.on = true
@@ -289,4 +308,22 @@ fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: 
     p.state.clip = clip
     if file.unpacked > MAX_UNPACKED { p.reader.shots.left_out = true }
     p.reader.shots.frames[f].canvas = .Some(std.mem.replace(mut p.canvas, move canvas))
+}
+
+/// The mask of a clip of the page, at a pixel for each point, over the pixels
+/// `part` of a frame that shows `area` of it at `scale`.
+fn sampled(page: Mask, part: Box, area: Rect, scale: f64) -> Mask {
+    let m = Mask.new(part)
+    let at: u64 = 0
+    for py in part.y0..part.y1 {
+        let y = (area.y0 + (py.to_f64() + 0.5) / scale).floor().to_i32()
+        for px in part.x0..part.x1 {
+            let x = (area.x0 + (px.to_f64() + 0.5) / scale).floor().to_i32()
+            if x >= page.area.x0 && x < page.area.x1 && y >= page.area.y0 && y < page.area.y1 {
+                m.cover[at] = page.cover[page.row(y) + (x - page.area.x0).to_u64()]
+            }
+            at += 1
+        }
+    }
+    m
 }

@@ -119,3 +119,28 @@ test "pictures past a limit are reported" {
         assert !few.read_content(0, 100_000).pictures_left_out
     }
 }
+
+test "a picture cut by the page is only what the page shows" {
+    // The left half, then nothing of it at all.
+    let d = one_page("q 10 30 20 20 re W n 40 0 0 20 10 30 cm /P Do Q q 100 30 20 20 re W n 40 0 0 20 10 30 cm /P Do Q")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 1
+        assert c.pictures[0].area == Rect { x0: 10.0, y0: 50.0, x1: 30.0, y1: 70.0 }
+        assert c.pictures[0].bitmap.width == 20 && c.pictures[0].bitmap.height == 20
+        assert c.pictures[0].bitmap.ends() == (0xFF00_00FF, 0xFF00_00FF)
+    }
+}
+
+test "a picture cut to a shape is white outside of it, until the state comes back" {
+    // A triangle under the diagonal, and after it the whole picture.
+    let d = one_page("q 10 30 m 50 30 l 10 50 l h W n 40 0 0 20 10 30 cm /P Do Q q 40 0 0 20 100 30 cm /P Do Q")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 2
+        let cut = c.pictures[0].bitmap
+        assert cut.pixels[cut.width.to_u64() - 1] == 0xFFFF_FFFF
+        assert cut.pixels[cut.pixels.len() - cut.width.to_u64()] == 0xFF00_00FF
+        assert c.pictures[1].bitmap.ends() == (0xFF00_00FF, 0x0000_FFFF)
+    }
+}
