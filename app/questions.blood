@@ -1,0 +1,114 @@
+/// One question at a time, and what a request was allowed by the answers.
+namespace octavo_app
+
+/// What the user has agreed to for one save or extraction. It travels with the
+/// request, so that dropping the request drops the answers too.
+@derive(Copy, Eq, Show)
+struct Allowed {
+    /// `.Some(true)`: what was removed is erased, `.Some(false)`: it stays.
+    erase: Option<bool> = .None
+    /// A signature may be lost.
+    unsigned: bool = false
+    /// The file that may be replaced although another program saved it: the
+    /// length and the number of its bytes, as they were when asked.
+    over: Option<(u64, u64)> = .None
+}
+
+/// A save that waits for an answer.
+@derive(Eq, Show)
+struct SaveReq {
+    path: str
+    fresh: bool
+    flatten: bool
+    allow: Allowed
+}
+
+enum Question {
+    /// Unsaved changes: what to do before going on to this.
+    Confirm(After)
+    Erase(SaveReq)
+    Over(SaveReq)
+    Sign(SignAsk)
+}
+
+fn Reader.asks_now(r: Reader) -> bool {
+    r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_)
+}
+
+/// Ask `q` now, or after the open question and those before it are answered.
+fn Reader.put_question(mut r: Reader, mut host: ovel.host.HeadlessHost, move q: Question) {
+    if r.asks_now() { r.held.push(q) } else { r.open_question(mut host, q) }
+}
+
+/// Show the question, with the keys on the button that loses nothing.
+fn Reader.open_question(mut r: Reader, mut host: ovel.host.HeadlessHost, move q: Question) {
+    r.card = .None
+    r.dialog = .None
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    match q {
+        .Confirm(after) => r.confirm = .Some(after.clone())
+        // A save waits for its answer, so nothing else is written meanwhile.
+        .Erase(req) => {
+            r.saving = true
+            r.erase_ask = .Some(req.clone())
+        }
+        .Over(req) => {
+            r.saving = true
+            r.over_ask = .Some(req.clone())
+        }
+        .Sign(asked) => {
+            if asked is .Fix(_) { r.saving = true }
+            r.sign_ask = .Some(asked.clone())
+        }
+    }
+    r.place_confirm(mut host)
+    let safe = if r.erase_ask is .Some(_) {
+        r.n.erase.drop
+    } else if r.over_ask is .Some(_) {
+        r.n.over.drop
+    } else if r.sign_ask is .Some(.Fix(_)) {
+        r.n.fix.drop
+    } else if r.sign_ask is .Some(_) {
+        r.n.part.cancel
+    } else {
+        r.n.ask.save
+    }
+    host.input.focus(safe)
+}
+
+/// The open question is answered: ask the next one.
+fn Reader.next_question(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.asks_now() || r.held.is_empty() { return }
+    let next: Option<Question> = .None
+    for q in std.mem.take(mut r.held) {
+        if next is .None { next = .Some(q.clone()) } else { r.held.push(q.clone()) }
+    }
+    let .Some(q) = next else { return }
+    // The changes may have been saved meanwhile: then there is nothing to ask.
+    if q is .Confirm(after) && !r.unsaved() {
+        r.after = .Some(after.clone())
+        r.keeping = false
+        r.discard = false
+        r.next_question(mut host)
+        return r.proceed(mut host)
+    }
+    r.open_question(mut host, q)
+}
+
+/// The changes are dropped: what waits to be saved is not asked about.
+fn Reader.drop_held_saves(mut r: Reader) {
+    for q in std.mem.take(mut r.held) {
+        if q is .Erase(_) | .Over(_) | .Sign(.Fix(_)) {
+            r.saving = false
+            r.save_again = false
+        } else {
+            r.held.push(q.clone())
+        }
+    }
+}
+
+fn Reader.send_save(mut r: Reader, req: SaveReq, allow: Allowed) {
+    r.ask_worker(.Save { path: req.path.clone(), fresh: req.fresh, flatten: req.flatten, allow })
+}

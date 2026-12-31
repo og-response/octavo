@@ -137,3 +137,21 @@ test "a signed file is not replaced by another one without asking" {
         assert run(["rotate", "plain.pdf", "signed.pdf", "1", "90", "--break-signature"])
     }
 }
+
+test "a picture of a page is not written over a signed file without asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("signed.pdf", signed_file())?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        let refused: Option<()> = try render(["render", "plain.pdf", "1", "signed.pdf"])
+        assert refused is .None
+        assert size_of("signed.pdf")? == signed_file().len()
+    }
+}
+
+test "a file that can't be opened but holds a signature is not replaced" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("locked.pdf", std.bytes.of_str("%PDF-1.7\n<< /ByteRange [0 1 2 3] >>\n"))?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        assert !run(["rotate", "plain.pdf", "locked.pdf", "1", "90"])
+    }
+}

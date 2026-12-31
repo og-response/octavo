@@ -9,9 +9,8 @@ fn Reader.to_ask(mut r: Reader) -> Vec<Ask> {
         match wish {
             .Change(c) => out.push(.Change(c.clone()))
             .Undo => out.push(.Undo)
-            .Overwrite(path) => out.push(.Overwrite(path.clone()))
             .Redo => out.push(.Redo)
-            .Save { path, fresh, flatten } => out.push(.Save { path: path.clone(), fresh, flatten })
+            .Save { path, fresh, flatten, allow } => out.push(.Save { path: path.clone(), fresh, flatten, allow })
             .Quit => r.wishes.push(.Quit)
             .Open(path) => out.push(.Open(path.clone()))
             _ => {}
@@ -460,7 +459,7 @@ test "a save that fails is seen over the grid of pages" {
     }
 }
 
-test "the question about another program's save takes the place of the one about closing" {
+test "the question about another program's save comes after the one about closing" {
     let h = small_window()
     let r = Reader.new(mut h, true)
     let w = Worker.new()
@@ -472,6 +471,8 @@ test "the question about another program's save takes the place of the one about
         r.press_key(mut h, 's', ovel.input.MOD_CTRL)
         r.on_event(mut h, .CloseRequest)
         serve(mut r, mut h, mut w)
+        assert r.confirm is .Some(_) && r.over_ask is .None
+        r.answer_confirm(mut h, 0)
         assert r.over_ask is .Some(_) && r.confirm is .None
         r.wishes.clear()
         r.answer_overwrite(mut h, 0)
@@ -480,14 +481,18 @@ test "the question about another program's save takes the place of the one about
     }
 }
 
-test "an answer about the signature does not outlast a save that was not made" {
-    let w = Worker.new()
+test "an answer counts for the one save that it was given for" {
     provide { octavo.SystemFonts.None, std.sys.MemFs } {
-        std.sys.Fs.write("a.pdf", three_widths())?
-        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        let w = Worker.new()
+        without_secret(mut w, signed_pages())?
         std.sys.Fs.write("a.pdf", two_fields())?
-        assert w.take(.Erase(true)) is .None
-        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: false }) is .Some(.AskOverwrite { .. })
-        assert w.erase is .None
+        let Option.Some(.AskOverwrite { allow, .. }) = w.take(SAVE.clone()) else { assert false; return }
+        // It may be replaced; the next question is then called off.
+        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: false, allow }) is .Some(.AskErase { .. })
+        assert w.take(SAVE.clone()) is .Some(.AskOverwrite { .. })
+        // What another program saves after the answer is asked about again.
+        std.sys.Fs.write("a.pdf", three_widths())?
+        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: false, allow }) is .Some(.AskOverwrite { .. })
+        assert std.sys.Fs.read("a.pdf")?.len() == three_widths().len()
     }
 }

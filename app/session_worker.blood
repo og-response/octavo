@@ -124,6 +124,7 @@ struct SaveHow {
     /// Refuse a file that is there already.
     fresh: bool
     flatten: bool
+    allow: Allowed
 }
 
 /// What a file held when it was last looked at.
@@ -148,36 +149,35 @@ fn seen(path: str) -> Option<Seen> needs { std.sys.Fs } {
     }
 }
 
-/// Whether another program saved the open file since it was seen. A file that
-/// is gone or can't be read is left to the writing to report.
-fn Worker.changed_outside(w: Worker, path: str) -> bool needs { std.sys.Fs } {
-    let .Some(before) = w.seen else { return false }
-    if before.path != path { return false }
-    let .Some(now) = seen(path) else { return false }
-    now.print != before.print
+/// What the file holds now, when another program saved the open file since it
+/// was seen. A file that is gone or can't be read is left to the writing to
+/// report.
+fn Worker.changed_outside(w: Worker, path: str) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    let .Some(before) = w.seen else { return .None }
+    if before.path != path { return .None }
+    let .Some(now) = seen(path) else { return .None }
+    if now.print == before.print { .None } else { .Some(now.print) }
 }
 
 /// Write the document as it shows, whole or not at all.
 fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
-    // Before the answer about the signature is used up.
-    if !how.fresh && w.changed_outside(path) {
-        // Nothing is saved, so what was said about the signature is forgotten.
-        w.erase = .None
-        return .AskOverwrite { path: path.clone() }
+    if !how.fresh && w.changed_outside(path) is .Some(print) && how.allow.over != .Some(print) {
+        let allow = Allowed { erase: how.allow.erase, unsigned: how.allow.unsigned, over: .Some(print) }
+        return .AskOverwrite { path: path.clone(), fresh: how.fresh, flatten: how.flatten, allow }
     }
-    let choice = std.mem.replace(mut w.erase, .None)
     let s = w.session()
     let told: Told = if how.fresh && exists(path) {
         .NotSaved("${name_of(path)} is there already. Choose another name.")
     } else {
         try {
-            write_shown(mut s, path, how, choice)?
+            write_shown(mut s, path, how)?
         } catch {
             std.sys.IoError { kind, .. } => .NotSaved("It could not be saved: $kind")
             octavo.Unreadable { reason } => .NotSaved("It could not be saved: $reason")
             octavo.EditError { reason } => .NotSaved("It could not be saved: $reason")
         }
     }
+    // Only a file that was written is seen anew.
     if told is .Saved(_) | .SavedWithRemains { .. } {
         s.keep_saved()
         w.seen = seen(path)
@@ -188,18 +188,19 @@ fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.Sy
 
 /// What was taken out leaves the file only when the whole of it is written
 /// anew, which a signature does not survive and a damaged file may not allow.
-fn write_shown(mut s: Session, path: str, how: SaveHow, choice: Option<bool>) -> Told needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError } {
+fn write_shown(mut s: Session, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError } {
     let (bytes, _) = s.display()?
     let removed = s.removed()
-    if how.flatten && choice != .Some(true) || removed && choice is .None {
+    let SaveHow { allow, .. } = how
+    if !allow.unsigned && (how.flatten || removed && allow.erase is .None) {
         // The page that shows the signature may be gone by now.
         let e = octavo.Editor.open(s.original())?
         if e.is_signed() {
-            if how.flatten { return .AskFix { path: path.clone(), fresh: how.fresh } }
-            return .AskErase { path: path.clone(), fresh: how.fresh }
+            if how.flatten { return .AskFix { path: path.clone(), fresh: how.fresh, allow } }
+            return .AskErase { path: path.clone(), fresh: how.fresh, flatten: how.flatten, allow }
         }
     }
-    let keep = removed && choice == .Some(false)
+    let keep = removed && allow.erase == .Some(false)
     if !how.flatten && (!removed || keep) {
         std.sys.Fs.write_atomic(path, bytes)?
         return if keep { .SavedWithRemains { path: path.clone(), why: "" } } else { .Saved(path.clone()) }
@@ -235,6 +236,7 @@ struct ExtractHow {
     fresh: bool
     /// The open document, which is never written over.
     source: str
+    allow: Allowed
 }
 
 /// Whether `path` reaches `source`, by whatever name. A place that cannot be
@@ -256,15 +258,14 @@ fn same_file(path: str, source: str) -> bool needs { std.sys.Fs } {
 
 /// Write the pages at `pages` of the document as it shows to a file of their own.
 fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
-    let ExtractHow { fresh, source } = how
+    let ExtractHow { fresh, source, allow } = how
     if same_file(path, source) { return .Exported(.Err("${name_of(path)} is the document itself, choose another name.")) }
     if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
-    let allowed = std.mem.replace(mut w.unsigned, .None) == .Some(path.clone())
     let s = w.session()
     // `false`: nothing is written, the user is asked first.
     let result: Result<bool, str> = try {
         let opened = octavo.Editor.open(s.original())?
-        if !allowed && opened.is_signed() {
+        if !allow.unsigned && opened.is_signed() {
             .Ok(false)
         } else {
             let (bytes, _) = s.display()?
@@ -280,7 +281,7 @@ fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> To
     w.session = .Some(s)
     match result {
         .Ok(done) => {
-            if !done { return .AskPart { path: path.clone(), pages: pages.to_vec(), fresh, source: source.clone() } }
+            if !done { return .AskPart { path: path.clone(), pages: pages.to_vec(), fresh, source: source.clone(), allow } }
             .Exported(.Ok(Exported { path: path.clone(), files: 1, left_out: false }))
         }
         .Err(reason) => .Exported(.Err(reason))

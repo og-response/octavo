@@ -86,6 +86,8 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
     let buttons: Vec<u32> = [a.save, a.drop, a.cancel]
     if part { buttons = [a.save, a.cancel] }
     let n_buttons = buttons.len()
+    // The one that loses nothing: "Save", "Keep it", "Save as", "Don't fix", "Cancel".
+    let safe: u64 = if erases || over || signs { 1 } else { 0 }
     let chosen: Option<u64> = .None
     if e is .KeyDown { .. } { r.by_key = true }
     if e is .PointerDown { .. } { r.by_key = false }
@@ -102,7 +104,7 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
         }
         .KeyDown { key, mods, .. } => {
             if key == ovel.input.KEY_ESCAPE { chosen = .Some(n_buttons - 1) }
-            let at: u64 = 0
+            let at = safe
             for i in 0..buttons.len() { if host.input.focused == buttons[i] { at = i } }
             if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE { chosen = .Some(at) }
             let back = key == ovel.input.KEY_LEFT || key == ovel.input.KEY_TAB && (mods & ovel.input.MOD_SHIFT) != 0
@@ -117,67 +119,34 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
     if signs { r.answer_unsigned(mut host, which) } else if erases { r.answer_erase(mut host, which) } else if over { r.answer_overwrite(mut host, which) } else { r.answer_confirm(mut host, which) }
 }
 
-/// Another program saved the file: the save waits for an answer.
-fn Reader.ask_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
-    r.saving = true
-    r.over_ask = .Some(path.clone())
-    // Asked to close meanwhile: this question comes first, and saving was meant.
-    if std.mem.replace(mut r.confirm, .None) is .Some(after) {
-        r.after = .Some(after)
-        r.keeping = true
-        r.discard = false
-    }
-    r.card = .None
-    r.dialog = .None
-    r.close_menus(mut host)
-    r.n.tip.hide(mut host.tree)
-    r.rest = 0.0
-    r.place_confirm(mut host)
-    // Enter loses nothing.
-    host.input.focus(r.n.over.drop)
-}
-
 /// Button `which`: 0 replaces, 1 asks for another name, 2 saves nothing.
 fn Reader.answer_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
-    let .Some(path) = std.mem.replace(mut r.over_ask, .None) else { return }
+    let .Some(req) = std.mem.replace(mut r.over_ask, .None) else { return }
     host.input.focus(NONE)
     r.place_confirm(mut host)
     if which == 0 {
-        r.ask_worker(.Overwrite(path.clone()))
-        return r.ask_worker(.Save { path: path.clone(), fresh: false, flatten: r.flatten })
+        r.send_save(req, req.allow)
+        return r.next_question(mut host)
     }
     r.saving = false
     r.save_again = false
     r.after = .None
-    if which == 1 { return r.save_as(mut host) }
-    r.say(.Done, "Not saved", .None)
-}
-
-/// The save waits for an answer, so nothing else is written meanwhile.
-fn Reader.ask_erase(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str, fresh: bool) {
-    r.saving = true
-    r.erase_ask = .Some((path.clone(), fresh))
-    r.card = .None
-    r.dialog = .None
-    r.close_menus(mut host)
-    r.n.tip.hide(mut host.tree)
-    r.rest = 0.0
-    r.place_confirm(mut host)
-    // Enter keeps the signature.
-    host.input.focus(r.n.erase.drop)
+    if which == 1 { r.save_as(mut host) } else { r.say(.Done, "Not saved", .None) }
+    r.next_question(mut host)
 }
 
 /// Button `which`: 0 erases, 1 keeps, 2 saves nothing.
 fn Reader.answer_erase(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
-    let .Some((path, fresh)) = std.mem.replace(mut r.erase_ask, .None) else { return }
+    let .Some(req) = std.mem.replace(mut r.erase_ask, .None) else { return }
     host.input.focus(NONE)
     r.place_confirm(mut host)
     if which > 1 {
         r.saving = false
         r.save_again = false
         r.after = .None
-        return r.say(.Done, "Not saved", .None)
+        r.say(.Done, "Not saved", .None)
+        return r.next_question(mut host)
     }
-    r.ask_worker(.Erase(which == 0))
-    r.ask_worker(.Save { path: path.clone(), fresh, flatten: r.flatten })
+    r.send_save(req, Allowed { erase: .Some(which == 0), unsigned: req.allow.unsigned, over: req.allow.over })
+    r.next_question(mut host)
 }

@@ -61,8 +61,8 @@ test "a signed file is fixed once that is chosen" {
         let w = Worker.new()
         std.sys.Fs.write("a.pdf", signed_pages())?
         assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
-        assert w.take(.Erase(true)) is .None
-        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: true }) is .Some(.Saved(_))
+        let allow = Allowed { unsigned: true }
+        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: true, allow }) is .Some(.Saved(_))
         let e = octavo.Editor.open(std.sys.Fs.read("a.pdf")?)?
         assert !e.is_signed()
     }

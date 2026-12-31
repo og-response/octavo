@@ -4,14 +4,22 @@ namespace octavo_app
 
 enum SignAsk {
     /// A save that fixes boxes and items into the page.
-    Fix { path: str, fresh: bool }
+    Fix(SaveReq)
     /// Pages that are to be written to a file of their own.
-    Part { path: str, pages: Vec<u64>, fresh: bool, source: str }
+    Part { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed }
+}
+
+/// `asked` for the pages as they are after `by`.
+fn asked_after(asked: SignAsk, by: Option<Change>) -> SignAsk {
+    match asked {
+        .Part { path, pages, fresh, source, allow } => .Part { path: path.clone(), pages: pages_after(pages, by), fresh, source: source.clone(), allow }
+        .Fix(req) => .Fix(req.clone())
+    }
 }
 
 fn Reader.place_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let part = r.sign_ask is .Some(.Part { .. })
-    place_question(mut host, r.n.fix, r.sign_ask is .Some(.Fix { .. }), "Fix into page and save?", ["Fixing breaks the signature.", "Without it, the signature holds."])
+    place_question(mut host, r.n.fix, r.sign_ask is .Some(.Fix(_)), "Fix into page and save?", ["Fixing breaks the signature.", "Without it, the signature holds."])
     place_question(mut host, r.n.part, part, "Extract from a signed file?", ["The new file is not signed.", "This one stays as it is."])
     host.tree.set_visible(r.n.part.drop, false)
     if !part { return }
@@ -22,64 +30,37 @@ fn Reader.place_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     ring_round(mut host.tree, a.ring, a.lost)
 }
 
-fn Reader.open_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, move ask: SignAsk) {
-    r.sign_ask = .Some(ask)
-    r.card = .None
-    r.dialog = .None
-    r.close_menus(mut host)
-    r.n.tip.hide(mut host.tree)
-    r.rest = 0.0
-    r.place_confirm(mut host)
-}
-
-/// The save waits for an answer, so nothing else is written meanwhile.
-fn Reader.ask_fix(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str, fresh: bool) {
-    r.saving = true
-    // Asked to close meanwhile: this question comes first, and saving was meant.
-    if std.mem.replace(mut r.confirm, .None) is .Some(after) {
-        r.after = .Some(after)
-        r.keeping = true
-        r.discard = false
-    }
-    r.open_unsigned(mut host, .Fix { path: path.clone(), fresh })
-    // Enter keeps the signature.
-    host.input.focus(r.n.fix.drop)
-}
-
-fn Reader.ask_part(mut r: Reader, mut host: ovel.host.HeadlessHost, move ask: SignAsk) {
-    // Asked to close meanwhile: that is asked for again after this.
-    if r.confirm is .Some(_) {
-        r.confirm = .None
-        r.after = .None
-    }
-    r.open_unsigned(mut host, ask)
-    // Enter loses nothing.
-    host.input.focus(r.n.part.cancel)
-}
-
 /// Button `which`: 0 goes on, 1 saves without fixing, 2 does nothing.
 fn Reader.answer_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
     let .Some(ask) = std.mem.replace(mut r.sign_ask, .None) else { return }
     host.input.focus(NONE)
     r.place_confirm(mut host)
     match ask {
-        .Fix { path, fresh } => {
+        .Fix(req) => {
             if which > 1 {
                 r.saving = false
                 r.save_again = false
                 r.after = .None
-                return r.say(.Done, "Not saved", .None)
+                r.say(.Done, "Not saved", .None)
+                return r.next_question(mut host)
             }
-            if which == 0 { r.ask_worker(.Erase(true)) } else { r.flatten = false }
-            r.ask_worker(.Save { path: path.clone(), fresh, flatten: r.flatten })
+            if which == 1 {
+                r.flatten = false
+                r.ask_worker(.Save { path: req.path.clone(), fresh: req.fresh, flatten: false, allow: req.allow })
+            } else {
+                r.send_save(req, Allowed { erase: req.allow.erase, unsigned: true, over: req.allow.over })
+            }
+            r.next_question(mut host)
         }
-        .Part { path, pages, fresh, source } => {
+        .Part { path, pages, fresh, source, allow } => {
             if which == 0 && !pages.is_empty() {
-                r.ask_worker(.LoseSignature(path.clone()))
-                return r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() })
+                let allow = Allowed { erase: allow.erase, unsigned: true, over: allow.over }
+                r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow })
+                return r.next_question(mut host)
             }
             r.exporting = false
             r.say(.Done, "Not extracted", .None)
+            r.next_question(mut host)
             r.proceed(mut host)
         }
     }

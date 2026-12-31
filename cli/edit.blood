@@ -46,7 +46,19 @@ fn loses_signature(path: str, out: [u8]) -> bool needs { std.sys.Fs } fails { st
         let e = octavo.Editor.open(old.clone())?
         e.is_signed()
     }
-    signed ?? false
+    // What can't be opened may still be signed: every signature says which
+    // bytes it covers, and says it in plain text.
+    signed ?? has_bytes(old, std.bytes.of_str("/ByteRange"))
+}
+
+fn has_bytes(bytes: [u8], mark: [u8]) -> bool {
+    if bytes.len() < mark.len() { return false }
+    for at in 0..=(bytes.len() - mark.len()) {
+        let k = 0u64
+        while k < mark.len() && bytes[at + k] == mark[k] { k += 1 }
+        if k == mark.len() { return true }
+    }
+    false
 }
 
 /// Make the change that `args` ask for.

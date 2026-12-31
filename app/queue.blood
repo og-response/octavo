@@ -143,10 +143,10 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
             }
             .Some(.Change(next))
         }
-        .Extract { path, pages, fresh, source } => {
+        .Extract { path, pages, fresh, source, allow } => {
             let now = pages_after(pages, by)
             if now.is_empty() { return .None }
-            .Some(.Extract { path: path.clone(), pages: now, fresh, source: source.clone() })
+            .Some(.Extract { path: path.clone(), pages: now, fresh, source: source.clone(), allow })
         }
         .Export(job) => {
             let j = job.clone()
@@ -178,11 +178,9 @@ fn Reader.follow_pages(mut r: Reader, by: Option<Change>) {
             r.say(.Bad, "Not done: the pages changed first.", .None)
         }
     }
-    if std.mem.replace(mut r.sign_ask, .None) is .Some(asked) {
-        r.sign_ask = .Some(match asked {
-            .Part { path, pages, fresh, source } => SignAsk.Part { path: path.clone(), pages: pages_after(pages, by), fresh, source: source.clone() }
-            .Fix { path, fresh } => SignAsk.Fix { path: path.clone(), fresh }
-        })
+    if std.mem.replace(mut r.sign_ask, .None) is .Some(asked) { r.sign_ask = .Some(asked_after(asked, by)) }
+    for q in std.mem.take(mut r.held) {
+        r.held.push(if q is .Sign(asked) { Question.Sign(asked_after(asked, by)) } else { q.clone() })
     }
     if std.mem.replace(mut r.asking, .None) is .Some(purpose) {
         r.asking = .Some(match purpose {
@@ -215,7 +213,7 @@ fn Reader.apply_here(mut r: Reader, change: Change) {
 /// the user asked to be saved is saved first, and saved again when it changed
 /// meanwhile.
 fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    if r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_) { return }
+    if r.asks_now() { return }
     let .Some(after) = r.after.clone() else {
         if r.save_again && !r.saving && !r.changing && r.queue.is_empty() {
             r.save_again = false
