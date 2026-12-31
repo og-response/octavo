@@ -164,6 +164,8 @@ struct Reader {
     /// The save that waits to hear whether another program's one may go.
     over_ask: Option<SaveReq> = .None
     /// What waits to hear whether a signature may be lost.
+    /// A save that waits to be told whether a read-only file is replaced.
+    locked_ask: Option<SaveReq> = .None
     sign_ask: Option<SignAsk> = .None
     /// Questions that wait for the open one to be answered.
     held: Vec<Question> = []
@@ -465,6 +467,7 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.confirm = .None
     r.erase_ask = .None
     r.over_ask = .None
+    r.locked_ask = .None
     r.sign_ask = .None
     r.held.clear()
     r.told_items.clear()
@@ -634,6 +637,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .AskErase { path, fresh, flatten, allow } => r.put_question(mut host, .Erase(SaveReq { path: path.clone(), fresh, flatten, allow }))
         .AskOverwrite { path, fresh, flatten, allow } => r.put_question(mut host, .Over(SaveReq { path: path.clone(), fresh, flatten, allow }))
+        .AskReadOnly { path, fresh, flatten, allow } => r.put_question(mut host, .Locked(SaveReq { path: path.clone(), fresh, flatten, allow }))
         .AskFix { path, fresh, allow } => r.put_question(mut host, .Sign(.Fix(SaveReq { path: path.clone(), fresh, flatten: true, allow })))
         .AskPart { path, pages, fresh, source, allow } => r.put_question(mut host, .Sign(.Part { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow }))
         .NotSaved(reason) => {

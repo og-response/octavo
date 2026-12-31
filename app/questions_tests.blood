@@ -5,6 +5,7 @@ fn Reader.open_questions(r: Reader) -> u64 {
     if r.confirm is .Some(_) { n += 1 }
     if r.erase_ask is .Some(_) { n += 1 }
     if r.over_ask is .Some(_) { n += 1 }
+    if r.locked_ask is .Some(_) { n += 1 }
     if r.sign_ask is .Some(_) { n += 1 }
     n
 }

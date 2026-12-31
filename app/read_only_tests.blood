@@ -1,0 +1,154 @@
+/// Files marked read-only, on the real file system: memory has no such mark.
+namespace octavo_app
+
+/// An empty file of its own in the folder for temporary files.
+fn scratch_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let temp = std.fs_ops.TempFile.create("octavo-read-only")?
+    let path = std.fs_ops.TempFile.path(temp).clone()
+    std.fs_ops.TempFile.close(move temp)?
+    path
+}
+
+fn mark(path: str, mode: u32) needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let set: bool = try {
+            std.sys.set_file_mode(fd, mode)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        std.sys.Fs.close(move fd)?
+        assert set
+    } catch {
+        std.sys.IoError { .. } => assert false
+    }
+}
+
+test "a read-only file is replaced only when asked" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let path = scratch_path()?
+        open_in(mut r, mut h, mut w, path, three_widths())
+        mark(path, 0o444)
+        r.rotate_pages(true)
+        serve(mut r, mut h, mut w)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.locked_ask is .Some(_) && h.input.focused == r.n.over.drop && r.dirty
+        assert std.sys.Fs.read(path)? == three_widths()
+        r.answer_overwrite(mut h, 2)
+        // A refusal is not remembered as a yes.
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.locked_ask is .Some(_) && std.sys.Fs.read(path)? == three_widths()
+        r.answer_overwrite(mut h, 0)
+        serve(mut r, mut h, mut w)
+        assert r.locked_ask is .None && !r.dirty && std.sys.Fs.read(path)? != three_widths()
+        std.sys.Fs.remove(path)?
+    }
+}
+
+test "Save as and Extract leave a read-only file as it is" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let from = scratch_path()?
+        let into = "$from.pdf"
+        open_in(mut r, mut h, mut w, from, three_widths())
+        std.sys.Fs.write(into, two_fields())?
+        mark(into, 0o444)
+        assert w.take(.Extract { path: into.clone(), pages: [0], fresh: false, source: from.clone() }) is .Some(.Exported(.Err(_)))
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL | ovel.input.MOD_SHIFT)
+        r.save_path(into)
+        serve(mut r, mut h, mut w)
+        assert r.locked_ask is .Some(_)
+        assert std.sys.Fs.read(into)? == two_fields()
+        mark(into, 0o644)
+        std.sys.Fs.remove(into)?
+        std.sys.Fs.remove(from)?
+    }
+}
+
+test "Cancel takes back the yes to another program's save too" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let path = scratch_path()?
+        open_in(mut r, mut h, mut w, path, three_widths())
+        r.rotate_pages(true)
+        serve(mut r, mut h, mut w)
+        std.sys.Fs.write(path, two_fields())?
+        mark(path, 0o444)
+        for _ in 0..2u64 {
+            r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+            serve(mut r, mut h, mut w)
+            assert r.over_ask is .Some(_) && r.locked_ask is .None
+            r.answer_overwrite(mut h, 0)
+            serve(mut r, mut h, mut w)
+            assert r.over_ask is .None && r.locked_ask is .Some(_)
+            r.answer_overwrite(mut h, 2)
+            assert !r.saving && r.dirty && std.sys.Fs.read(path)? == two_fields()
+        }
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        r.answer_overwrite(mut h, 0)
+        serve(mut r, mut h, mut w)
+        r.answer_overwrite(mut h, 0)
+        serve(mut r, mut h, mut w)
+        assert !r.dirty && std.sys.Fs.read(path)? != two_fields()
+        std.sys.Fs.remove(path)?
+    }
+}
+
+test "a save that is dropped takes its yes with it" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let path = scratch_path()?
+        open_in(mut r, mut h, mut w, path, three_widths())
+        r.rotate_pages(true)
+        serve(mut r, mut h, mut w)
+        mark(path, 0o444)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        // A change that will be refused is on its way when the question comes.
+        r.change(.Fill { name: "no such field", value: "x" })
+        let asks = r.to_ask()
+        assert asks.len() == 2
+        answer(mut r, mut h, mut w, [asks[0].clone()])
+        r.answer_overwrite(mut h, 0)
+        answer(mut r, mut h, mut w, [asks[1].clone()])
+        assert r.to_ask().is_empty() && !r.saving && std.sys.Fs.read(path)? == three_widths()
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.locked_ask is .Some(_) && std.sys.Fs.read(path)? == three_widths()
+        mark(path, 0o644)
+        std.sys.Fs.remove(path)?
+    }
+}
+
+test "the question about a read-only file keeps the answer about the signature" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let path = scratch_path()?
+        std.sys.Fs.write(path, signed_pages())?
+        assert w.take(.Open(path.clone())) is .Some(.Opened { .. })
+        mark(path, 0o444)
+        assert w.take(.Change(.Delete([1]))) is .Some(.Changed(_))
+        let save = Ask.Save { path: path.clone(), fresh: false, flatten: false }
+        let Option.Some(.AskReadOnly { allow, .. }) = w.take(save.clone()) else { assert false; return }
+        let Option.Some(.AskErase { allow: kept, .. }) = w.take(.Save { path: path.clone(), fresh: false, flatten: false, allow }) else { assert false; return }
+        assert kept.read_only
+        // Neither yes is remembered for a save of its own.
+        assert w.take(save.clone()) is .Some(.AskReadOnly { .. })
+        let all = kept
+        all.erase = .Some(true)
+        assert w.take(.Save { path: path.clone(), fresh: false, flatten: false, allow: all }) is .Some(.Saved(_))
+        std.sys.Fs.remove(path)?
+    }
+}

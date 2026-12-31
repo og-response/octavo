@@ -27,6 +27,8 @@ fn edit(given: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio }
         if signed && breaks { fail Signed { path: args[1].clone(), how: "is signed and $command would break the signature" } }
         if loses_signature(args[2], out)? { fail Signed { path: args[2].clone(), how: "is a signed file that this would replace" } }
     }
+    // No flag allows this: the mark is taken off by whoever means it.
+    if octavo_export.read_only(args[2]) { fail octavo.EditError { reason: "${args[2]} is read-only" } }
     std.sys.Fs.write_atomic(args[2], out)?
     if command == "fill" {
         for f in move e.fields() {

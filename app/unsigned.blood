@@ -48,14 +48,17 @@ fn Reader.answer_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, which
                 r.flatten = false
                 r.ask_worker(.Save { path: req.path.clone(), fresh: req.fresh, flatten: false, allow: req.allow })
             } else {
-                r.send_save(req, Allowed { erase: req.allow.erase, unsigned: true, over: req.allow.over })
+                let allow = req.allow
+                allow.unsigned = true
+                r.send_save(req, allow)
             }
             r.next_question(mut host)
         }
         .Part { path, pages, fresh, source, allow } => {
             if which == 0 && !pages.is_empty() {
-                let allow = Allowed { erase: allow.erase, unsigned: true, over: allow.over }
-                r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow })
+                let agreed = allow
+                agreed.unsigned = true
+                r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone(), allow: agreed })
                 return r.next_question(mut host)
             }
             r.exporting = false
