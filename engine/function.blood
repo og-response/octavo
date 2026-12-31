@@ -1,0 +1,205 @@
+/// The functions of a PDF: numbers in, numbers out. They mix the colors of
+/// inks and the steps of a gradient.
+namespace octavo
+
+pub struct Function {
+    priv kind: FunctionKind
+    /// Low and high of each input, and of each output or nothing.
+    priv domain: Vec<f64>
+    priv range: Vec<f64>
+}
+
+enum FunctionKind {
+    Table(SampleTable)
+    /// From `c0` to `c1` along a power of the input.
+    Power { c0: Vec<f64>, c1: Vec<f64>, n: f64 }
+    /// One function for each part of the domain.
+    Parts { functions: Vec<Function>, bounds: Vec<f64>, encode: Vec<f64> }
+    Program(Vec<Step>)
+}
+
+struct SampleTable {
+    /// The number of samples for each input.
+    size: Vec<u64>
+    encode: Vec<f64>
+    decode: Vec<f64>
+    /// 0 to 1, the outputs of one place together and the first input fastest.
+    samples: Vec<f32>
+}
+
+const MAX_FUNCTION_DEPTH: u64 = 8
+const MAX_SAMPLES: u64 = 4_194_304
+const MAX_INPUTS: u64 = 8
+/// The most numbers that a function gives.
+pub const MAX_OUTPUTS: u64 = 32
+
+fn File.number_list(mut f: File, dict: pdf.ObjId, key: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let .Some(list) = f.get(dict, key) else { return out }
+    for i in 0..std.num.min(f.array_len(list), 4096) { out.push(f.number_in(list, i)) }
+    out
+}
+
+pub fn Function.load(mut file: File, id: pdf.ObjId) -> Option<Function> { load_function(mut file, id, 0) }
+
+/// The functions of a value that may be one of them or an array.
+pub fn Function.load_all(mut file: File, id: pdf.ObjId) -> Vec<Function> {
+    let out: Vec<Function> = []
+    if !(file.value(id) is .Array { .. }) {
+        if Function.load(mut file, id) is .Some(f) { out.push(f) }
+        return out
+    }
+    for i in 0..std.num.min(file.array_len(id), MAX_OUTPUTS) {
+        let .Some(item) = file.item(id, i) else { continue }
+        if Function.load(mut file, item) is .Some(f) { out.push(f) }
+    }
+    out
+}
+
+fn load_function(mut file: File, id: pdf.ObjId, depth: u64) -> Option<Function> {
+    if depth > MAX_FUNCTION_DEPTH { return .None }
+    let domain = file.number_list(id, "Domain")
+    let range = file.number_list(id, "Range")
+    if domain.len() < 2 { return .None }
+    let kind: FunctionKind = match whole(file.get_number(id, "FunctionType") ?? 99.0) {
+        0 => {
+            let .Some(table) = load_table(mut file, id, domain.len() / 2, range) else { return .None }
+            .Table(table)
+        }
+        2 => {
+            let c0 = file.number_list(id, "C0")
+            let c1 = file.number_list(id, "C1")
+            if c0.is_empty() { c0.push(0.0) }
+            if c1.is_empty() { c1.push(1.0) }
+            .Power { c0, c1, n: file.get_number(id, "N") ?? 1.0 }
+        }
+        3 => {
+            let functions: Vec<Function> = []
+            let .Some(list) = file.get(id, "Functions") else { return .None }
+            for i in 0..std.num.min(file.array_len(list), 4096) {
+                let .Some(item) = file.item(list, i) else { return .None }
+                let .Some(f) = load_function(mut file, item, depth + 1) else { return .None }
+                functions.push(f)
+            }
+            let bounds = file.number_list(id, "Bounds")
+            let encode = file.number_list(id, "Encode")
+            if functions.is_empty() || bounds.len() + 1 < functions.len() || encode.len() < functions.len() * 2 { return .None }
+            .Parts { functions, bounds, encode }
+        }
+        4 => {
+            let .Some(text) = file.stream(id) else { return .None }
+            let .Some(steps) = parse_program(text) else { return .None }
+            .Program(steps)
+        }
+        _ => return .None
+    }
+    .Some(Function { kind, domain, range })
+}
+
+fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64]) -> Option<SampleTable> {
+    let outputs = range.len() / 2
+    let sizes = file.number_list(id, "Size")
+    if inputs > MAX_INPUTS || sizes.len() < inputs || outputs == 0 || outputs > MAX_OUTPUTS { return .None }
+    let size: Vec<u64> = []
+    let count = outputs
+    for i in 0..inputs {
+        size.push(std.num.max(whole(sizes[i]), 1))
+        if size[i] > MAX_SAMPLES { return .None }
+        count *= size[i]
+        if count > MAX_SAMPLES { return .None }
+    }
+    let encode = file.number_list(id, "Encode")
+    if encode.len() < inputs * 2 {
+        encode.clear()
+        for n in size {
+            encode.push(0.0)
+            encode.push((n - 1).to_f64())
+        }
+    }
+    let decode = file.number_list(id, "Decode")
+    if decode.len() < outputs * 2 { decode = range.to_vec() }
+    let bits = whole(file.get_number(id, "BitsPerSample") ?? 8.0)
+    if bits < 1 || bits > 32 { return .None }
+    let .Some(data) = file.stream(id) else { return .None }
+    let top = ((1u64 << bits) - 1).to_f64()
+    let samples = Vec.with_capacity<f32>(count)
+    for i in 0..count { samples.push((bits_at(data, i * bits, bits).to_f64() / top).to_f32()) }
+    .Some(SampleTable { size, encode, decode, samples })
+}
+
+/// `count` bits of `d` from bit `at` on, the highest first and 0 past the end.
+fn bits_at(d: [u8], at: u64, count: u64) -> u64 {
+    let v: u64 = 0
+    let bit = at
+    let left = count
+    while left > 0 {
+        let here = std.num.min(8 - bit % 8, left)
+        let byte = if bit / 8 < d.len() { d[bit / 8].to_u64() } else { 0 }
+        v = v << here | (byte >> (8 - bit % 8 - here) & ((1u64 << here) - 1))
+        bit += here
+        left -= here
+    }
+    v
+}
+
+fn clamp(v: f64, a: f64, b: f64) -> f64 { v.max(a.min(b)).min(a.max(b)) }
+
+/// `v` moved from `a`..`b` to `c`..`d`.
+fn between_ranges(v: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    if a == b { c } else { c + (v - a) * (d - c) / (b - a) }
+}
+
+/// Run the function and tell how many numbers it gave.
+pub fn Function.run(f: Function, input: [f64], mut out: [f64]) -> u64 {
+    let inputs = std.num.min(f.domain.len() / 2, MAX_INPUTS)
+    let v = [0.0f64; 8]
+    for i in 0..inputs { v[i] = clamp(if i < input.len() { input[i] } else { 0.0 }, f.domain[i * 2], f.domain[i * 2 + 1]) }
+    let n = match f.kind {
+        .Table(t) => t.look_up(v[..inputs], f.domain, mut out)
+        .Power { c0, c1, n } => {
+            let t = if n == 1.0 { v[0] } else { std.f64.pow(v[0], n) }
+            let count = std.num.min(std.num.min(c0.len(), c1.len()), out.len())
+            for i in 0..count { out[i] = c0[i] + t * (c1[i] - c0[i]) }
+            count
+        }
+        .Parts { functions, bounds, encode } => {
+            let part: u64 = 0
+            while part + 1 < functions.len() && v[0] >= bounds[part] { part += 1 }
+            let lo = if part == 0 { f.domain[0] } else { bounds[part - 1] }
+            let hi = if part + 1 == functions.len() { f.domain[1] } else { bounds[part] }
+            functions[part].run([between_ranges(v[0], lo, hi, encode[part * 2], encode[part * 2 + 1])], mut out)
+        }
+        .Program(steps) => run_program(steps, v[..inputs], f.range.len() / 2, mut out)
+    }
+    for i in 0..std.num.min(n, f.range.len() / 2) { out[i] = clamp(out[i], f.range[i * 2], f.range[i * 2 + 1]) }
+    n
+}
+
+/// Mix the samples around a place: two for each input.
+fn SampleTable.look_up(t: SampleTable, input: [f64], domain: [f64], mut out: [f64]) -> u64 {
+    let low = [0u64; 8]
+    let part = [0.0f64; 8]
+    for i in 0..input.len() {
+        let e = between_ranges(input[i], domain[i * 2], domain[i * 2 + 1], t.encode[i * 2], t.encode[i * 2 + 1])
+        let place = e.max(0.0).min((t.size[i] - 1).to_f64())
+        low[i] = place.to_u64()
+        part[i] = place - low[i].to_f64()
+    }
+    let count = std.num.min(t.decode.len() / 2, out.len())
+    for k in 0..count { out[k] = 0.0 }
+    for corner in 0..1u64 << input.len() {
+        let weight: f64 = 1.0
+        let at: u64 = 0
+        let step: u64 = 1
+        for i in 0..input.len() {
+            let high = corner >> i & 1 == 1
+            weight *= if high { part[i] } else { 1.0 - part[i] }
+            at += std.num.min(low[i] + (if high { 1 } else { 0 }), t.size[i] - 1) * step
+            step *= t.size[i]
+        }
+        if weight == 0.0 { continue }
+        for k in 0..count { out[k] += weight * t.samples[at * (t.decode.len() / 2) + k].to_f64() }
+    }
+    for k in 0..count { out[k] = t.decode[k * 2] + out[k] * (t.decode[k * 2 + 1] - t.decode[k * 2]) }
+    count
+}

@@ -1,0 +1,73 @@
+namespace octavo
+
+/// A file with one more object than a page needs, and that object.
+fn file_with(body: str) -> (File, pdf.ObjId) fails { pdf.Error } {
+    let f = File.open(pdf_of(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", body.clone()]))?
+    let id = pdf.get_obj(f.data, mut f.doc, 3)?
+    (move f, id)
+}
+
+/// The first `n` numbers of a function for `input`.
+fn results(body: str, input: [f64], n: u64) -> Vec<f64> fails { pdf.Error, std.NotFound } {
+    let (file, id) = file_with(body)?
+    let f = Function.load(mut file, id).ok_or(std.NotFound {})?
+    let out = [0.0f64; 32]
+    assert f.run(input, mut out) == n
+    out[..n].to_vec()
+}
+
+fn same_numbers(a: [f64], b: [f64]) -> bool {
+    for i in 0..b.len() { if (a[i] - b[i]).abs() > 1.0e-6 { return false } }
+    a.len() == b.len()
+}
+
+test "a power goes from one color to the other" {
+    let f = "<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 2 >>"
+    assert same_numbers(results(f, [0.5], 2)?, [0.25, 0.75])
+    assert same_numbers(results(f, [7.0], 2)?, [1.0, 0.0])
+}
+
+test "parts share the domain between their functions" {
+    let half = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [10] /N 1 >>"
+    let f = "<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 1 0] /Functions [$half $half] >>"
+    assert same_numbers(results(f, [0.25], 1)?, [5.0])
+    assert same_numbers(results(f, [0.5], 1)?, [10.0])
+    assert same_numbers(results(f, [1.0], 1)?, [0.0])
+}
+
+test "samples are mixed along every input" {
+    let f = stream_of("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8 /Filter /ASCIIHexDecode", "00 FF 00 FF>")
+    assert same_numbers(results(f, [0.25, 0.9], 1)?, [0.25])
+}
+
+test "a program branches, keeps its stack and always ends" {
+    let f = stream_of("/FunctionType 4 /Domain [0 10 0 10] /Range [0 100 0 100]", "{ 2 copy gt { exch } if exch pop dup 5 ge { 2 mul } { pop 7 } ifelse 1 exch }")
+    assert same_numbers(results(f, [2.0, 6.0], 2)?, [1.0, 12.0])
+    assert same_numbers(results(f, [3.0, 1.0], 2)?, [1.0, 7.0])
+    let rolled = stream_of("/FunctionType 4 /Domain [0 10 0 10] /Range [0 10 0 10 0 10]", "{ 5 3 1 roll }")
+    assert same_numbers(results(rolled, [2.0, 6.0], 3)?, [5.0, 2.0, 6.0])
+}
+
+test "a program of unknown words is no function" {
+    let (file, id) = file_with(stream_of("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ 1 while }"))?
+    assert Function.load(mut file, id) is .None
+}
+
+test "every space gives its colors" {
+    let ink = "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>"
+    let cases: [(str, [f64; 4], u64, u32); 7] = [
+        ("[/DeviceRGB]", [1.0, 0.0, 0.0, 0.0], 3, 0xFF00_00FF),
+        ("/DeviceCMYK", [0.0, 0.0, 0.0, 0.0], 4, 0xFFFF_FFFF),
+        ("/DeviceCMYK", [1.0, 1.0, 1.0, 1.0], 4, 0x0000_00FF),
+        ("[/Separation /Spot /DeviceRGB $ink]", [1.0, 0.0, 0.0, 0.0], 1, 0xFF00_00FF),
+        ("[/Indexed /DeviceRGB 1 <0000FF00FF00>]", [1.0, 0.0, 0.0, 0.0], 1, 0x00FF_00FF),
+        ("[/Lab << /WhitePoint [0.9505 1 1.089] >>]", [100.0, 0.0, 0.0, 0.0], 3, 0xFFFF_FFFF),
+        ("[/ICCBased << /N 1 >>]", [0.0, 0.0, 0.0, 0.0], 1, 0x0000_00FF),
+    ]
+    for (body, v, n, color) in cases {
+        let (file, id) = file_with(body)?
+        let space = ColorSpace.load(mut file, id, .None).ok_or(std.NotFound {})?
+        assert space.components() == n
+        assert space.pixel(v[..n]) == color
+    }
+}
