@@ -163,3 +163,7 @@ Text that is changed or taken away is no longer on the page, but `save` adds to 
 - Scans packed as JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
 - Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.
+
+## License
+
+[MIT](LICENSE).
