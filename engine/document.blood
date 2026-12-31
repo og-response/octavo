@@ -75,13 +75,21 @@ pub fn Document.page_size(mut d: Document, index: u64) -> PageSize {
 
 /// The widest and tallest picture a page is drawn as, in pixels.
 pub const MAX_SIDE: f64 = 16384.0
+/// The most pixels of a picture, nearly 256 MB of them.
+pub const MAX_PIXELS: f64 = 67_000_000.0
 
-/// Draw page `index` with `scale` pixels for each point.
+/// `scale`, or less when the picture would pass the limits above.
+fn PageSize.fit(p: PageSize, scale: f64) -> f64 {
+    scale.min(MAX_SIDE / p.width.max(p.height)).min((MAX_PIXELS / (p.width * p.height)).sqrt())
+}
+
+/// Draw page `index` with `scale` pixels for each point, or with fewer when
+/// the picture would be too large.
 pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap {
     let r = d.page_box(index)
     let turn = d.rotation(index)
     let size = d.page_size(index)
-    let s = scale.min(MAX_SIDE / size.width.max(size.height))
+    let s = size.fit(scale)
     let to_px = match turn {
         90 => Matrix { a: 0.0, b: s, c: s, d: 0.0, e: -r.y0 * s, f: -r.x0 * s }
         180 => Matrix { a: -s, b: 0.0, c: 0.0, d: s, e: r.x1 * s, f: -r.y0 * s }
@@ -97,7 +105,7 @@ pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap {
 }
 
 /// A length in whole pixels, at least one.
-fn side(px: f64) -> u32 { px.round().max(1.0).to_u32() }
+fn side(px: f64) -> u32 { px.max(1.0).round().to_u32() }
 
 /// The content streams of a page, one after the other.
 fn Document.content(mut d: Document, index: u64) -> Vec<u8> {
@@ -105,8 +113,11 @@ fn Document.content(mut d: Document, index: u64) -> Vec<u8> {
     let num = d.pages[index].obj_num
     let .Some(page) = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok() else { return out }
     let .Some(content) = d.file.get(page, "Contents") else { return out }
-    if d.file.stream(content) is .Some(all) { return all.clone() }
+    let single = d.file.stream(content)
+    if single is .Some(_) { return single ?? out }
     for i in 0..d.file.array_len(content) {
+        // One stream may stand in the array many times.
+        if out.len() >= pdf.MAX_STREAM_DECODE { break }
         let .Some(part) = d.file.item(content, i) else { continue }
         // A stream may end in the middle of a line, never in the middle of a word.
         if d.file.stream(part) is .Some(bytes) {

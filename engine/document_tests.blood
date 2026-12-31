@@ -71,6 +71,25 @@ test "a title reads as UTF-16 and as plain bytes" {
     }
 }
 
+test "a large page is drawn with fewer pixels" {
+    assert PageSize { width: 612.0, height: 792.0 }.fit(2.0) == 2.0
+    let square = PageSize { width: 14400.0, height: 14400.0 }
+    let px = 14400.0 * square.fit(2.0)
+    assert px * px <= MAX_PIXELS + 1.0 && px > 8000.0
+    assert PageSize { width: 100000.0, height: 10.0 }.fit(2.0) * 100000.0 <= MAX_SIDE + 0.001
+}
+
+test "one stream may be the content many times, up to a limit" {
+    let part = "<< /Length 6 >>\nstream\n0 0 m \nendstream"
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 4 0 R 4 0 R] >>",
+        part,
+    ]))?
+    assert d.content(0) == std.bytes.of_str("0 0 m \n0 0 m \n0 0 m \n")
+}
+
 test "bytes that are no PDF are refused" {
     let refused = try Document.open(b"hello")
     assert refused.is_err()
