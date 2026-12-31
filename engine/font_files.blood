@@ -1,0 +1,87 @@
+/// The font files of a document. Fonts that use the same one share it.
+namespace octavo
+
+pub enum Outlines {
+    Nothing
+    TrueType(Sfnt)
+    Compact(Cff)
+    Classic(Type1)
+}
+
+/// Where a font file comes from.
+@derive(Copy, Eq)
+enum FontSource {
+    Nowhere
+    Stream(pdf.ObjId)
+    Computer(Face)
+}
+
+struct FontFile {
+    source: FontSource
+    outlines: Outlines
+}
+
+pub struct FontFiles {
+    /// The first one is empty, for fonts without outlines.
+    priv list: Vec<FontFile>
+    /// The bytes of all of them.
+    priv size: u64
+}
+
+/// A document may hold more font files than fit into the memory. The ones past
+/// this limit stay out of the page, and the next page starts without any.
+const MAX_FONT_BYTES: u64 = 268_435_456
+
+const NO_FILE: u64 = 0
+
+pub fn FontFiles.new() -> FontFiles { FontFiles { list: [FontFile { source: .Nowhere, outlines: .Nothing }], size: 0 } }
+
+fn FontFiles.is_full(f: FontFiles) -> bool { f.size > MAX_FONT_BYTES / 2 }
+
+fn FontFiles.outlines(f: FontFiles, i: u64) -> view Outlines from { f } { f.list[i].outlines }
+
+fn FontFiles.find(f: FontFiles, source: FontSource) -> Option<u64> {
+    for i in 0..f.list.len() { if f.list[i].source == source { return .Some(i) } }
+    .None
+}
+
+fn FontFiles.add(mut f: FontFiles, source: FontSource, move bytes: Vec<u8>) -> u64 {
+    if f.size + bytes.len() > MAX_FONT_BYTES { return NO_FILE }
+    f.size += bytes.len()
+    f.list.push(FontFile { source, outlines: outlines_of(move bytes) })
+    f.list.len() - 1
+}
+
+/// The font file in a stream of the PDF, `NO_FILE` when it is not one.
+fn FontFiles.embedded(mut f: FontFiles, mut file: File, id: pdf.ObjId) -> u64 {
+    let place = f.find(.Stream(id)) ?? {
+        let .Some(bytes) = file.stream(id) else { return NO_FILE }
+        f.add(.Stream(id), move bytes)
+    }
+    if f.outlines(place) is .Nothing { NO_FILE } else { place }
+}
+
+/// A font of the computer, `NO_FILE` when it has none for the face.
+fn FontFiles.installed(mut f: FontFiles, face: Face) -> u64 needs { SystemFonts } {
+    if f.find(.Computer(face)) is .Some(i) { return i }
+    f.add(.Computer(face), SystemFonts.read(face) ?? [])
+}
+
+/// The kind of a font file shows in its first bytes. PDFs get it wrong.
+fn outlines_of(move bytes: Vec<u8>) -> Outlines {
+    if bytes.view_of().starts_with("OTTO") {
+        let .Some(table) = cff_table(bytes) else { return .Nothing }
+        bytes = table
+    }
+    if bytes.len() < 4 { return .Nothing }
+    if bytes[0] == 1 {
+        if Cff.parse(move bytes) is .Some(c) { return .Compact(c) }
+        return .Nothing
+    }
+    if bytes[0] == '%' || bytes[0] == 0x80 {
+        if Type1.parse(move bytes) is .Some(t) { return .Classic(t) }
+        return .Nothing
+    }
+    if Sfnt.parse(move bytes) is .Some(t) { return .TrueType(t) }
+    .Nothing
+}

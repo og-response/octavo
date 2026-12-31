@@ -1,0 +1,235 @@
+namespace octavo
+
+/// A page of 100 x 40 points, one pixel each, with a font as object 5 and
+/// whatever else it needs after it.
+fn written(content: str, font: str, more: [str]) -> Bitmap needs { SystemFonts } fails { Unreadable } {
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 40] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
+        stream_of("", content),
+        font.clone(),
+    ]
+    for m in more { bodies.push(m.clone()) }
+    let d = Document.open(pdf_of(bodies))?
+    d.render(0, 1.0)
+}
+
+fn font_file(hex: str) -> str { stream_of("/Filter /ASCIIHexDecode", "$hex>") }
+
+const SIMPLE: str = "<< /Type /Font /Subtype /TrueType /FontDescriptor 6 0 R /FirstChar 65 /LastChar 67 /Widths [700 1000 700] /Encoding /WinAnsiEncoding >>"
+
+/// How dark the pixels of a box are together: 1 for a black one.
+fn Bitmap.ink(b: Bitmap, x0: u64, y0: u64, x1: u64, y1: u64) -> f64 {
+    let sum: f64 = 0.0
+    for y in y0..y1 {
+        for x in x0..x1 { sum += 255.0 - (b.at(x, y) >> 24).to_f64() }
+    }
+    sum / 255.0
+}
+
+test "the three kinds of font files draw the same glyphs" {
+    for (key, hex) in [("FontFile2", TRUE_TYPE), ("FontFile3", COMPACT), ("FontFile", CLASSIC)] {
+        let file = ["<< /Flags 32 /$key 7 0 R >>", font_file(hex)]
+        let b = provide { SystemFonts.None } { written("BT /F 20 Tf 10 10 Td (ABC) Tj ET", SIMPLE, file)? }
+        // A at 10, B after 14 more, C after 20 more. An em is 20 pixels.
+        assert close_to(b.ink(12, 20, 22, 30), 100.0, 0.5)
+        assert close_to(b.ink(26, 20, 36, 30), 100.0, 0.5)
+        assert close_to(b.ink(38, 25, 43, 30), 25.0, 0.5)
+        assert close_to(b.ink(46, 20, 56, 30), DOT, DOT_ERROR)
+        assert close_to(b.ink(0, 0, 100, 40), 225.0 + DOT, 1.0 + DOT_ERROR)
+    }
+}
+
+test "spacing, stretch, rise and moves place each glyph" {
+    let file = ["<< /Flags 32 /FontFile2 7 0 R >>", font_file(TRUE_TYPE)]
+    let cases = [
+        ("3 Tc (AA) Tj", 29u64, 20u64),
+        ("[(A) -500 (A)] TJ", 36, 20),
+        ("16 TL (A) Tj T* (A) Tj", 12, 36),
+        ("(A) Tj 5 Ts (A) Tj", 26, 15),
+        ("(A) Tj 1 0 0 1 60 12 Tm (A) Tj", 62, 18),
+        ("4 1 (A) \" (A) '", 12, 20),
+    ]
+    for (shown, x, y) in cases {
+        let b = provide { SystemFonts.None } { written("BT /F 20 Tf 10 10 Td $shown ET", SIMPLE, file)? }
+        assert close_to(b.ink(x, y, std.num.min(x + 10, 100), std.num.min(y + 10, 40)), if y == 36 { 40.0 } else { 100.0 }, 0.5)
+    }
+    let b = provide { SystemFonts.None } { written("BT /F 20 Tf 50 Tz 10 10 Td (AA) Tj ET", SIMPLE, file)? }
+    assert close_to(b.ink(11, 20, 16, 30), 50.0, 0.5) && close_to(b.ink(18, 20, 23, 30), 50.0, 0.5)
+}
+
+test "a composite font has its own codes, glyphs and widths" {
+    let font = "<< /Type /Font /Subtype /Type0 /Encoding 8 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /FontDescriptor 6 0 R /CIDToGIDMap 9 0 R /DW 500 /W [7 [900] 8 9 1500] >>] >>"
+    let cmap = "2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange 1 begincidrange <8001> <8003> 7 endcidrange 1 begincidchar <20> 1 endcidchar"
+    // CID 7 and 9 are both glyph 1, the square, and 1 is glyph 0.
+    let more = ["<< /Flags 4 /FontFile2 7 0 R >>", font_file(TRUE_TYPE), stream_of("", cmap), stream_of("/Filter /ASCIIHexDecode", "00000000000000000000000000000001000000010000>")]
+    let b = provide { SystemFonts.None } { written("BT /F 20 Tf 0 10 Td <8001208003> Tj ET", font, more)? }
+    // 18 for the first, 10 for the one-byte code between them.
+    assert close_to(b.ink(2, 20, 12, 30), 100.0, 0.5)
+    assert close_to(b.ink(30, 20, 40, 30), 100.0, 0.5)
+    assert close_to(b.ink(0, 0, 100, 40), 200.0, 0.5)
+}
+
+test "names of the PDF win over the codes of the font" {
+    let font = "<< /Subtype /TrueType /FontDescriptor 6 0 R /FirstChar 1 /Widths [700 700 700] /Encoding << /Differences [1 /A /uni0041 /A.alt] >> >>"
+    let file = ["<< /Flags 32 /FontFile2 7 0 R >>", font_file(TRUE_TYPE)]
+    let b = provide { SystemFonts.None } { written("BT /F 20 Tf 10 10 Td (\\001\\002\\003) Tj ET", font, file)? }
+    assert close_to(b.ink(0, 0, 100, 40), 300.0, 1.0)
+}
+
+test "text can be a clip, a line or nothing" {
+    let file = ["<< /Flags 32 /FontFile2 7 0 R >>", font_file(TRUE_TYPE)]
+    let clip = provide { SystemFonts.None } { written("q BT /F 20 Tf 7 Tr 10 10 Td (AA) Tj ET 0 0 100 40 re f Q", SIMPLE, file)? }
+    assert close_to(clip.ink(0, 0, 100, 40), 200.0, 0.5) && close_to(clip.ink(12, 20, 22, 30), 100.0, 0.5)
+    let line = provide { SystemFonts.None } { written("BT /F 20 Tf 1 Tr 2 w 10 10 Td (A) Tj ET", SIMPLE, file)? }
+    assert close_to(line.ink(0, 0, 100, 40), 80.0, 0.5)
+    let hidden = provide { SystemFonts.None } { written("BT /F 20 Tf 3 Tr 10 10 Td (A) Tj 0 Tr (A) Tj ET", SIMPLE, file)? }
+    assert close_to(hidden.ink(26, 20, 36, 30), 100.0, 0.5) && close_to(hidden.ink(0, 0, 100, 40), 100.0, 0.5)
+}
+
+test "a large glyph is the same picture as a small one" {
+    let file = ["<< /Flags 32 /FontFile2 7 0 R >>", font_file(TRUE_TYPE)]
+    let b = provide { SystemFonts.None } { written("BT /F 60 Tf 4 5 Td (A) Tj ET", SIMPLE, file)? }
+    assert close_to(b.ink(10, 5, 40, 35), 900.0, 0.5) && close_to(b.ink(0, 0, 100, 40), 900.0, 0.5)
+}
+
+test "a Type 3 glyph is content of its own" {
+    let font = "<< /Subtype /Type3 /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 65 /Widths [8 8] /Encoding << /Differences [65 /box /loop] >> /CharProcs << /box 6 0 R /loop 7 0 R >> /Resources << /Font << /F 5 0 R >> >> >>"
+    let procs = [stream_of("", "8 0 d0 0 0 5 5 re f"), stream_of("", "8 0 0 0 5 5 d1 BT /F 1 Tf (B) Tj ET 0 0 5 5 re f")]
+    let b = provide { SystemFonts.None } { written("BT /F 20 Tf 10 10 Td (AB) Tj (A) Tj ET", font, procs)? }
+    assert close_to(b.ink(10, 20, 20, 30), 100.0, 0.5)
+    assert close_to(b.ink(26, 20, 36, 30), 100.0, 0.5)
+    assert close_to(b.ink(42, 20, 52, 30), 100.0, 0.5)
+}
+
+layer SampleFont: SystemFonts {
+    fn read(_face: Face) -> Option<Vec<u8>> {
+        let out: Vec<u8> = []
+        push_string(TRUE_TYPE, .Hex { start: 0, end: TRUE_TYPE.len() }, mut out)
+        .Some(out)
+    }
+}
+
+test "a font of the computer stands in, no wider than the PDF says" {
+    let font = "<< /Subtype /Type1 /BaseFont /Helvetica >>"
+    let own = provide { SampleFont } { written("BT /F 20 Tf 10 10 Td (AA) Tj ET", font, [])? }
+    assert close_to(own.ink(12, 20, 22, 30), 100.0, 0.5) && close_to(own.ink(26, 20, 36, 30), 100.0, 0.5)
+    let narrow = "<< /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 /Widths [350] >>"
+    let b = provide { SampleFont } { written("BT /F 20 Tf 10 10 Td (AA) Tj ET", narrow, [])? }
+    assert close_to(b.ink(11, 20, 16, 30), 50.0, 0.5) && close_to(b.ink(18, 20, 23, 30), 50.0, 0.5)
+    let none = provide { SystemFonts.None } { written("BT /F 20 Tf (AA) Tj ET 0 0 1 1 re f", font, [])? }
+    assert close_to(none.ink(0, 0, 100, 40), 1.0, 0.01)
+}
+
+test "a name tells the face of a missing font" {
+    let faces = [
+        ("ABCDEF+TimesNewRomanPS-BoldItalicMT", 0u64, Family.Serif, true, true),
+        ("CourierNew", 0, Family.Mono, false, false),
+        ("Helvetica-Oblique", 0, Family.Sans, false, true),
+        ("Unknown", 0x4_0002, Family.Serif, true, false),
+        ("Symbol", 4, Family.Symbol, false, false),
+        ("ZapfDingbats", 4, Family.Dingbats, false, false),
+    ]
+    for (name, flags, family, bold, italic) in faces { assert face_of(name, flags) == Face { family, bold, italic } }
+}
+
+test "a glyph name means a character" {
+    let known = [("A", 0x41u32), ("Euro", 0x20AC), ("uni20AC", 0x20AC), ("u1F600", 0x1F600), ("a.alt", 0x61), ("zcaron", 0x17E), ("fi", 0xFB01), ("afii10065", 0x430), ("g12", 0), ("", 0)]
+    for (name, code) in known { assert unicode_of(name) == code }
+    for i in 1..GLYPH_NAMES.len() { assert std.bytes.cmp(GLYPH_NAMES[i - 1], GLYPH_NAMES[i]) is .Less }
+}
+
+test "raised digits have a name in the encoding of Windows" {
+    for (code, name) in [(0xB2u8, "twosuperior"), (0xB3, "threesuperior"), (0xB9, "onesuperior"), (0x95, "bullet")] {
+        assert BaseEncoding.WinAnsi.name(code) == name
+    }
+}
+
+test "signs of the two symbol fonts have their codes" {
+    assert symbol_code("beta") == .Some(0x62) && symbol_code("eacute") == .None
+    for (code, sign) in [(0x21u8, 0x2701u32), (0x34, 0x2714), (0x6C, 0x25CF), (0x7E, 0x275E), (0xA1, 0x2761), (0xAC, 0x2460), (0xD5, 0x2192), (0xFE, 0x27BE)] {
+        assert dingbat_of(code) == sign
+    }
+}
+
+test "fonts share the file that they have in common" {
+    let same = "<< /Subtype /TrueType /BaseFont /A /Widths [500] /FirstChar 65 /FontDescriptor << /FontFile2 6 0 R >> >>"
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 40] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R /G 7 0 R /H 8 0 R /I 8 0 R >> >> >>",
+        stream_of("", "BT /F 9 Tf (A) Tj /G 9 Tf (A) Tj /H 9 Tf (A) Tj /I 9 Tf (A) Tj /Nothing 9 Tf (A) Tj ET"),
+        same.clone(),
+        stream_of("/Filter /ASCIIHexDecode", "$TRUE_TYPE>"),
+        same,
+        "<< /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))?
+    provide { SampleFont } { let _ = d.render(0, 1.0) }
+    assert d.painter.fonts.len() == 4
+    // The empty one, the stream, and two faces of the computer.
+    assert d.painter.font_files.list.len() == 4
+}
+
+test "a glyph that is a shape only keeps the color of its text" {
+    let font = "<< /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 1 1] /FirstChar 65 /Widths [1] /Encoding << /Differences [65 /s] >> /CharProcs << /s 6 0 R >> >>"
+    for (metrics, ink) in [("d1", 100.0f64), ("d0", 0.0)] {
+        let proc = stream_of("", "1 0 0 0 1 1 $metrics 1 g /DeviceGray cs 1 sc 0 0 1 1 re f")
+        let b = provide { SystemFonts.None } { written("BT /F 10 Tf 10 10 Td (A) Tj ET", font, [proc])? }
+        assert close_to(b.ink(10, 20, 20, 30), ink, 0.5)
+    }
+}
+
+test "kept glyphs never need more than their limit" {
+    let g = Glyphs.new()
+    let raster = Raster.new()
+    let path = Path.new()
+    for key in 0..600u64 { let _ = g.add(key, Box { x0: 0, y0: 0, x1: 128, y1: 128 }, mut raster, path) }
+    assert g.cover.len() <= MAX_GLYPH_BYTES
+    assert g.known.lookup(599) is .Some(_) && g.known.lookup(0) is .None
+}
+
+test "numbers past every limit do not stop the reader" {
+    let map = CMap.parse("begincodespacerange <0000> <ffff> endcodespacerange 1 begincidrange <0000> <ffff> 4294967295 endcidrange")
+    assert map.cid(0xFFFF) > 0
+    for text in ["/Encoding 256 array dup 65 ", "/Encoding 256 array dup ", "/Encoding"] { assert read_names(text).len() == 256 }
+    let hostile = [
+        "<< /Subtype /TrueType /BaseFont /A /Encoding << /Differences [99999999999999999999999.0 /A /B] >> /FirstChar 1e99 /Widths [1] >>",
+        "<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [99999999999999999999999.0 [1 2 3] 0 99999999999999999999.0 5] >>] >>",
+        "<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /FontDescriptor << /FontFile 6 0 R >> >>] >>",
+    ]
+    for font in hostile {
+        let b = provide { SystemFonts.None } { written("BT /F 20 Tf (AB) Tj <0001> Tj ET 0 0 1 1 re f", font, [stream_of("/Filter /ASCIIHexDecode", "$CLASSIC>")])? }
+        assert b.ink(0, 39, 1, 40) > 0.9
+    }
+}
+
+test "a font without its optional parts uses what they are by default" {
+    // A dictionary of one number without an operator that would take it.
+    assert number_of([139 + 7, 17], Range { start: 0, end: 2 }, DICT_GLYPHS) == 7
+    assert number_of([139 + 7, 17], Range { start: 0, end: 2 }, DICT_CHARSET) == 0
+    assert places_of([0, 1, 2]).is_empty()
+    assert places_of([0, 5, 3, 5]) == [0, 0, 0, 2, 0, 1]
+}
+
+test "broken fonts are skipped, not fatal" {
+    for (key, hex) in [("FontFile2", TRUE_TYPE), ("FontFile3", COMPACT), ("FontFile", CLASSIC)] {
+        let font: Vec<u8> = []
+        push_string(hex, .Hex { start: 0, end: hex.len() }, mut font)
+        let path = Path.new()
+        for at in 0..font.len() {
+            let broken = font.clone()
+            broken[at] = broken[at] ^ 0xFF
+            if at % 3 == 0 { broken.truncate(at) }
+            let files = FontFiles.new()
+            let f = Font.empty()
+            f.file = files.add(.Nowhere, move broken)
+            for code in 60..70u8 {
+                let glyph = f.glyph_of(files.outlines(f.file), code)
+                let _ = f.outline(files, Char { code: code.to_u32(), glyph, width: 1.0, space: false }, IDENTITY, mut path)
+                path.clear()
+            }
+        }
+        assert !key.is_empty()
+    }
+}

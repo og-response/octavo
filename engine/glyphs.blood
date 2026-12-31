@@ -1,0 +1,87 @@
+/// Glyphs that were drawn before, as coverage: a page repeats the same few
+/// letters thousands of times.
+namespace octavo
+
+/// Larger letters are drawn as shapes: there are few of them.
+const MAX_CACHED_SIZE: f64 = 48.0
+/// Pixels of one kept glyph, which keeps a broken font from filling the memory.
+const MAX_GLYPH_PIXELS: i64 = 16384
+/// All kept glyphs go before they need more than this.
+const MAX_GLYPH_BYTES: u64 = 4_194_304
+const MAX_STRIKES: u64 = 4096
+/// Places inside a pixel that a glyph is drawn for, in x and in y.
+const STEPS: f64 = 4.0
+
+/// A font at one size and slant.
+@derive(Copy, Eq, Show)
+struct Strike {
+    font: u64
+    a: f64
+    b: f64
+    c: f64
+    d: f64
+}
+
+@derive(Copy)
+struct Glyph {
+    /// Its pixels, for a glyph that stands in pixel 0, 0.
+    area: Box
+    /// Where its coverage starts.
+    at: u64
+}
+
+pub struct Glyphs {
+    priv strikes: Vec<Strike>
+    priv known: Map<u64, Glyph>
+    priv cover: Vec<u8>
+    /// The glyph that is being drawn.
+    priv area: Box
+    priv at: u64
+}
+
+fn Glyphs.new() -> Glyphs {
+    Glyphs { strikes: [], known: Map.new(), cover: [], area: Box { x0: 0, y0: 0, x1: 0, y1: 0 }, at: 0 }
+}
+
+/// The number of a strike, the last ones looked at first.
+fn Glyphs.strike(mut g: Glyphs, s: Strike) -> u64 {
+    let i = g.strikes.len()
+    while i > 0 {
+        i -= 1
+        if g.strikes[i] == s { return i }
+    }
+    if g.strikes.len() >= MAX_STRIKES {
+        g.strikes.clear()
+        g.forget()
+    }
+    g.strikes.push(s)
+    g.strikes.len() - 1
+}
+
+fn Glyphs.forget(mut g: Glyphs) {
+    g.known.clear()
+    g.cover.clear()
+}
+
+/// Draw the outline that `raster` was given as the glyph `key`.
+fn Glyphs.add(mut g: Glyphs, key: u64, area: Box, mut raster: Raster, path: Path) -> Glyph {
+    let size = (area.x1 - area.x0).to_u64() * (area.y1 - area.y0).to_u64()
+    if g.cover.len() + size > MAX_GLYPH_BYTES { g.forget() }
+    g.area = area
+    g.at = g.cover.len()
+    g.cover.resize_u8(g.at + size, 0)
+    raster.begin(area)
+    raster.add_path(path)
+    raster.sweep(.NonZero, mut g)
+    let made = Glyph { area, at: g.at }
+    let _ = g.known.put(key, made)
+    made
+}
+
+impl Sink for Glyphs {
+    fn span(mut s: Glyphs, y: i32, x0: i32, x1: i32, cover: u32) {
+        let from = s.at + (y - s.area.y0).to_u64() * (s.area.x1 - s.area.x0).to_u64() + (x0 - s.area.x0).to_u64()
+        let row = s.cover.items.slice_mut(from, from + (x1 - x0).to_u64())
+        row.fill(cover.to_u8())
+    }
+}

@@ -1,0 +1,116 @@
+/// Character maps of composite fonts: how a string splits into codes, and
+/// which character of the font (its CID) each code is.
+namespace octavo
+
+pub struct CMap {
+    priv spaces: Vec<CodeSpace>
+    /// In the order of their codes. Empty when each code is its own CID.
+    priv ranges: Vec<CidRange>
+}
+
+/// Codes of `size` bytes.
+@derive(Copy)
+struct CodeSpace {
+    size: u64
+    first: u32
+    last: u32
+}
+
+@derive(Copy)
+struct CidRange {
+    first: u32
+    last: u32
+    cid: u32
+}
+
+/// Two bytes for each code, and each code its own CID.
+pub fn CMap.identity() -> CMap { CMap { spaces: [], ranges: [] } }
+
+@derive(Copy)
+enum CMapPart {
+    Other
+    Spaces
+    Ranges
+    Chars
+}
+
+/// Every character looks through all of them.
+const MAX_CODE_SPACES: u64 = 256
+
+/// Read a character map that the PDF brings along.
+pub fn CMap.parse(d: [u8]) -> CMap {
+    let m = CMap.identity()
+    let part = CMapPart.Other
+    let codes: [u32; 2] = [0, 0]
+    let count: u64 = 0
+    let w = next_word(d, 0)
+    while w.start < d.len() {
+        let word = d[w.start..w.end]
+        if word.eq("begincodespacerange") {
+            part = .Spaces
+            count = 0
+        } else if word.eq("begincidrange") {
+            part = .Ranges
+            count = 0
+        } else if word.eq("begincidchar") {
+            part = .Chars
+            count = 0
+        } else if word.starts_with("end") {
+            part = .Other
+        } else if !(part is .Other) {
+            if word[0] == '<' {
+                let digits = next_word(d, w.end)
+                codes[count & 1] = hex_number(d[digits.start..digits.end])
+                count += 1
+                w = digits
+                if part is .Spaces && count == 2 {
+                    if m.spaces.len() < MAX_CODE_SPACES { m.spaces.push(CodeSpace { size: (digits.end - digits.start + 1) / 2, first: codes[0], last: codes[1] }) }
+                    count = 0
+                }
+            } else if word[0] >= '0' && word[0] <= '9' && count > 0 {
+                m.ranges.push(CidRange { first: codes[0], last: codes[count - 1 & 1], cid: std.num.min(whole(number_at(d, w.start)), MAX_CIDS).to_u32() })
+                count = 0
+            }
+        }
+        w = next_word(d, w.end)
+    }
+    m.ranges.sort_unstable_by(|a, b| a.first.cmp(b.first))
+    m
+}
+
+/// The code at `at` in a string, which moves past it.
+pub fn CMap.next(m: CMap, text: [u8], mut at: u64) -> u32 {
+    let code: u32 = 0
+    let size: u64 = 0
+    while at < text.len() && size < 4 {
+        code = code << 8 | text[at].to_u32()
+        at += 1
+        size += 1
+        if m.spaces.is_empty() {
+            if size == 2 { return code }
+            continue
+        }
+        for s in m.spaces {
+            if s.size == size && code >= s.first && code <= s.last { return code }
+        }
+    }
+    code
+}
+
+pub fn CMap.cid(m: CMap, code: u32) -> u32 {
+    if m.ranges.is_empty() { return code }
+    let lo: u64 = 0
+    let hi = m.ranges.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = m.ranges[mid]
+        if code < r.first {
+            hi = mid
+        } else if code > r.last {
+            lo = mid + 1
+        } else {
+            return r.cid.wrapping_add(code - r.first)
+        }
+    }
+    0
+}

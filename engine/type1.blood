@@ -1,0 +1,325 @@
+/// Type 1 fonts: PostScript programs with encrypted outlines. Only the parts
+/// that hold the glyphs are read, by the words that stand before them.
+namespace octavo
+
+pub struct Type1 {
+    /// The private part of the font, decrypted.
+    priv data: Vec<u8>
+    priv subrs: Vec<Range>
+    priv glyphs: Vec<NamedGlyph>
+    /// The glyph name of each code, empty for the standard encoding.
+    priv names: Vec<str>
+    priv to_em: Matrix
+}
+
+@derive(Copy)
+struct NamedGlyph {
+    name: Range
+    code: Range
+}
+
+const MAX_SUBRS: u64 = 65536
+
+/// The word that starts at or after `at`. A bracket is a word, and a name
+/// keeps its slash.
+fn next_word(d: [u8], at: u64) -> Range {
+    let start = at
+    while start < d.len() && is_space(d[start]) { start += 1 }
+    if start >= d.len() { return Range { start: d.len(), end: d.len() } }
+    let end = word_end(d, start + 1)
+    if d[start] != '/' && is_delimiter(d[start]) { end = start + 1 }
+    Range { start, end }
+}
+
+/// The number that stands at or after `at`, 0 for another word.
+fn number_at(d: [u8], at: u64) -> f64 {
+    let r = next_word(d, at)
+    std.num.parse_f64_bytes(d[r.start..r.end]) ?? 0.0
+}
+
+/// Undo the encryption of Type 1 in place.
+@overflow(wrap)
+fn decrypt(mut d: Vec<u8>, r: Range, seed: u32) {
+    let key = seed
+    for i in r.start..r.end {
+        let c = d[i].to_u32()
+        d[i] = ((c ^ (key >> 8)) & 0xFF).to_u8()
+        key = ((c + key) * 52845 + 22719) & 0xFFFF
+    }
+}
+
+/// The font without the headers that a PC font file has between its parts.
+fn without_headers(move data: Vec<u8>) -> Vec<u8> {
+    if data.len() < 6 || data[0] != 0x80 { return data }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at + 6 <= data.len() && data[at] == 0x80 && data[at + 1] < 3 {
+        let size = std.bytes.load_u32_le(data, at + 2).to_u64()
+        let end = std.num.min(at + 6 + size, data.len())
+        out.push_bytes(data.view_of()[(at + 6)..end])
+        at = end
+    }
+    out
+}
+
+/// The encrypted part, from hexadecimal when it is written so.
+fn private_part(d: [u8], from: u64) -> Vec<u8> {
+    let at = from
+    while at < d.len() && is_space(d[at]) { at += 1 }
+    let hex = at + 4 <= d.len()
+    if hex {
+        for b in d[at..(at + 4)] { hex = hex && hex_value(b) is .Some(_) }
+    }
+    if !hex { return d[at..].to_vec() }
+    let out: Vec<u8> = []
+    push_string(d, .Hex { start: at, end: d.len() }, mut out)
+    out
+}
+
+pub fn Type1.parse(move file: Vec<u8>) -> Option<Type1> {
+    let d = without_headers(move file)
+    let split = std.bytes.find(d, 0, d.len(), "eexec")
+    if split == d.len() { return .None }
+    let data = private_part(d, split + 5)
+    let all = Range { start: 0, end: data.len() }
+    decrypt(mut data, all, 55665)
+    let f = Type1 { data: [], subrs: [], glyphs: [], names: read_names(d[..split]), to_em: read_matrix(d[..split]) }
+    f.read_programs(mut data)
+    f.data = data
+    if f.glyphs.is_empty() { .None } else { .Some(f) }
+}
+
+fn read_matrix(d: [u8]) -> Matrix {
+    let key = "/FontMatrix"
+    let at = std.bytes.find(d, 0, d.len(), key)
+    if at == d.len() { return THOUSANDTH }
+    let v: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let w = next_word(d, at + key.len())
+    for i in 0..v.len() {
+        v[i] = number_at(d, w.end)
+        w = next_word(d, w.end)
+    }
+    if v[0] == 0.0 { THOUSANDTH } else { Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] } }
+}
+
+/// The font's own encoding: lines of `dup 65 /A put`.
+fn read_names(d: [u8]) -> Vec<str> {
+    let key = "/Encoding"
+    let w = next_word(d, std.bytes.find(d, 0, d.len(), key) + key.len())
+    if d[w.start..w.end].eq("StandardEncoding") { return [] }
+    let names: Vec<str> = Vec.filled(256, "")
+    while w.start < d.len() && !d[w.start..w.end].eq("def") {
+        if d[w.start..w.end].eq("dup") {
+            let code = number_at(d, w.end)
+            let name = next_word(d, next_word(d, w.end).end)
+            if code >= 0.0 && code < 256.0 && name.start < d.len() && d[name.start] == '/' {
+                names[code.to_u64()] = std.text.from_utf8_lossy(d[(name.start + 1)..name.end])
+            }
+            w = name
+        }
+        w = next_word(d, w.end)
+    }
+    names
+}
+
+/// Find the outlines and decrypt them where they are.
+fn Type1.read_programs(mut f: Type1, mut d: Vec<u8>) {
+    // Bytes of noise before each program, `.None` for programs that lie open.
+    let noise: Option<u64> = .Some(4)
+    let in_glyphs = false
+    let w = next_word(d, 0)
+    while w.start < d.len() {
+        let word = d.view_of()[w.start..w.end]
+        let is_glyph = in_glyphs && word[0] == '/'
+        if word.eq("/lenIV") {
+            let n = number_at(d, w.end)
+            noise = if n < 0.0 { Option<u64>.None } else { .Some(whole(n)) }
+        } else if word.eq("/CharStrings") {
+            in_glyphs = true
+            // Its size is a number too, and no glyph.
+            w = next_word(d, w.end)
+        } else if in_glyphs && word.eq("end") {
+            return
+        } else if is_glyph || (!in_glyphs && word.eq("dup")) {
+            let number = if is_glyph { w } else { next_word(d, w.end) }
+            let size = next_word(d, number.end)
+            let bytes = whole(number_at(d, number.end))
+            // One space stands between the word after the size and the program.
+            let start = next_word(d, size.end).end + 1
+            let end = start + bytes
+            if bytes > 0 && end <= d.len() {
+                let code = Range { start, end }
+                if noise is .Some(skip) {
+                    decrypt(mut d, code, 4330)
+                    code.start = std.num.min(start + skip, end)
+                }
+                if is_glyph {
+                    f.glyphs.push(NamedGlyph { name: Range { start: w.start + 1, end: w.end }, code })
+                } else {
+                    f.set_subr(number_at(d, w.end), code)
+                }
+                w = Range { start: end, end }
+            }
+        }
+        w = next_word(d, w.end)
+    }
+}
+
+fn Type1.set_subr(mut f: Type1, number: f64, code: Range) {
+    if number < 0.0 || number >= MAX_SUBRS.to_f64() { return }
+    while f.subrs.len() <= number.to_u64() { f.subrs.push(EMPTY) }
+    f.subrs[number.to_u64()] = code
+}
+
+/// The glyph with a name, by its place in the font.
+pub fn Type1.glyph_named(f: Type1, name: [u8]) -> Option<u32> {
+    let d = f.data.view_of()
+    for i in 0..f.glyphs.len() {
+        let r = f.glyphs[i].name
+        if d[r.start..r.end].eq(name) { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// The name of the glyph that the font itself has for a code.
+pub fn Type1.name_of(f: Type1, code: u8) -> str {
+    let i = code.to_u64()
+    if f.names.is_empty() { STANDARD_NAMES[i].clone() } else { f.names[i].clone() }
+}
+
+/// Add the outline of a glyph to `path`, and tell how many steps that took.
+/// `m` maps an em of size 1.
+pub fn Type1.outline(f: Type1, glyph: u32, m: Matrix, mut path: Path) -> u64 {
+    if glyph.to_u64() >= f.glyphs.len() { return 0 }
+    let o = Outliner.new(f.to_em.then(m))
+    let run = Type1Run { left: 0.0, up: 0.0, bearing: 0.0, flex: false, bends: [], passed: [] }
+    let _ = run.play(f, f.glyphs[glyph.to_u64()].code, 0, mut o, mut path)
+    o.close(mut path)
+    o.steps
+}
+
+struct Type1Run {
+    /// Where the glyph starts: an accent stands beside its letter.
+    left: f64
+    up: f64
+    bearing: f64
+    /// Moves inside a flex are the points of its curves.
+    flex: bool
+    bends: Vec<(f64, f64)>
+    /// Values that a PostScript part hands back.
+    passed: Vec<f64>
+}
+
+/// Run a glyph's program. True when it reached the end of the glyph.
+fn Type1Run.play(mut t: Type1Run, f: Type1, code: Range, depth: u64, mut o: Outliner, mut path: Path) -> bool {
+    let d = f.data.view_of()
+    let i = code.start
+    while i < code.end {
+        o.steps += 1
+        if o.steps > MAX_STEPS { return true }
+        let b = d[i].to_u64()
+        i += 1
+        if b >= 32 {
+            if b <= 246 {
+                o.push(b.to_f64() - 139.0)
+            } else if b <= 254 {
+                o.push(two_byte_number(b, be_of(d, i, 1)))
+                i += 1
+            } else {
+                o.push(signed32(d, i))
+                i += 4
+            }
+            continue
+        }
+        match b {
+            10 => {
+                let number = o.pop()
+                if number >= 0.0 && number < f.subrs.len().to_f64() && depth < MAX_CALL_DEPTH {
+                    if t.play(f, f.subrs[number.to_u64()], depth + 1, mut o, mut path) { return true }
+                }
+                continue
+            }
+            11 => return false
+            12 => {
+                let more = be_of(d, i, 1)
+                i += 1
+                match more {
+                    6 => {
+                        t.add_accented(f, depth, mut o, mut path)
+                        return true
+                    }
+                    7 => t.start(o.arg(0), o.arg(1), mut o)
+                    12 => {
+                        let _ = o.compute(12)
+                        continue
+                    }
+                    16 => {
+                        t.call_other(mut o, mut path)
+                        continue
+                    }
+                    17 => {
+                        o.push(t.passed.try_pop() ?? 0.0)
+                        continue
+                    }
+                    _ => {}
+                }
+            }
+            13 => t.start(o.arg(0), 0.0, mut o)
+            14 => return true
+            9 => o.close(mut path)
+            4 | 21 | 22 if t.flex => {
+                o.x += if b == 4 { 0.0 } else if b == 22 { o.top(0) } else { o.top(1) }
+                o.y += if b == 22 { 0.0 } else { o.top(0) }
+                t.bends.push((o.x, o.y))
+            }
+            1 | 3 => {}
+            _ => o.draw(b, mut path)
+        }
+        o.stack.clear()
+    }
+    false
+}
+
+fn Type1Run.start(mut t: Type1Run, bearing: f64, up: f64, mut o: Outliner) {
+    t.bearing = bearing
+    o.x = t.left + bearing
+    o.y = t.up + up
+}
+
+/// The PostScript parts that every Type 1 font has: 0 to 2 are for flex, and
+/// any other one gives its values back.
+fn Type1Run.call_other(mut t: Type1Run, mut o: Outliner, mut path: Path) {
+    let number = o.pop()
+    let count = o.pop().max(0.0).to_u64()
+    t.passed.clear()
+    for _ in 0..std.num.min(count, o.stack.len()) { t.passed.push(o.pop()) }
+    if number == 1.0 {
+        t.flex = true
+        t.bends.clear()
+    } else if number == 0.0 {
+        t.flex = false
+        if t.bends.len() < 7 { return }
+        // The first point only says where the flex is level.
+        for at in [1u64, 4] {
+            let p = [t.bends[at], t.bends[at + 1], t.bends[at + 2]]
+            path.cubic_to(o.to_px.apply(p[0].0, p[0].1), o.to_px.apply(p[1].0, p[1].1), o.to_px.apply(p[2].0, p[2].1))
+        }
+    }
+}
+
+/// A letter with an accent, both by their place in the standard encoding.
+fn Type1Run.add_accented(mut t: Type1Run, f: Type1, depth: u64, mut o: Outliner, mut path: Path) {
+    if depth >= MAX_CALL_DEPTH { return }
+    let (left, up, bearing) = (t.left, t.up, t.bearing)
+    let shift = left + bearing - o.arg(0) + o.arg(1)
+    let lift = up + o.arg(2)
+    for (code, x, y) in [(o.arg(3), left, up), (o.arg(4), shift, lift)] {
+        if code < 0.0 || code > 255.0 { continue }
+        let .Some(glyph) = f.glyph_named(STANDARD_NAMES[code.to_u64()]) else { continue }
+        o.close(mut path)
+        o.stack.clear()
+        t.left = x
+        t.up = y
+        let _ = t.play(f, f.glyphs[glyph.to_u64()].code, depth + 1, mut o, mut path)
+    }
+}

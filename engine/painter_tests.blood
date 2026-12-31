@@ -13,7 +13,7 @@ fn drawn(page: str, content: str, more: [str]) -> Bitmap fails { Unreadable } {
     ]
     for m in more { bodies.push(m.clone()) }
     let d = Document.open(pdf_of(bodies))?
-    d.render(0, 1.0)
+    provide { SystemFonts.None } { d.render(0, 1.0) }
 }
 
 fn stream_of(entries: str, content: str) -> str {
@@ -83,11 +83,12 @@ test "broken content is skipped, not fatal" {
 
 test "clips and dashes that a state replaced are freed" {
     let once = "0 0 m 19 0 l 0 9 l h W n [3 2] 0 d "
-    let p = Painter.new(20, 10, IDENTITY)
+    let p = Painter.new()
+    p.start(20, 10, IDENTITY)
     let file = File.open(pdf_of(["<< /Type /Catalog >>"]))?
-    p.run(mut file, .None, once.repeat(500))
+    provide { SystemFonts.None } { p.run(mut file, .None, once.repeat(500)) }
     assert p.canvas.masks.len() == 1 && p.dashes.len() == 2
-    p.run(mut file, .None, "q $once".repeat(500))
+    provide { SystemFonts.None } { p.run(mut file, .None, "q $once".repeat(500)) }
     assert p.canvas.masks.len() == 1 && p.dashes.len() == 2
 }
 

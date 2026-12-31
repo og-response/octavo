@@ -1,0 +1,91 @@
+/// Glyph names: which one a code has, and which character it means.
+namespace octavo
+
+@derive(Copy)
+pub enum BaseEncoding {
+    Standard
+    WinAnsi
+    MacRoman
+}
+
+pub fn BaseEncoding.name(e: BaseEncoding, code: u8) -> str {
+    let i = code.to_u64()
+    match e {
+        .Standard => STANDARD_NAMES[i].clone()
+        .WinAnsi => WIN_ANSI_NAMES[i].clone()
+        .MacRoman => MAC_ROMAN_NAMES[i].clone()
+    }
+}
+
+/// The Unicode value of a glyph name, 0 when it says none. Reads "uni20AC"
+/// and "u1F600" too, and leaves out a suffix as in "a.alt".
+pub fn unicode_of(name: str) -> u32 {
+    let full: [u8] = name
+    let base = full[..full.find_byte(0, full.len(), '.')]
+    let lo: u64 = 0
+    let hi = GLYPH_NAMES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match std.bytes.cmp(GLYPH_NAMES[mid], base) {
+            .Equal => return GLYPH_CODES[mid].to_u32()
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+        }
+    }
+    if base.len() == 7 && base.starts_with("uni") { return hex_number(base[3..]) }
+    if base.len() >= 5 && base.len() <= 7 && base[0] == 'u' { return hex_number(base[1..]) }
+    0
+}
+
+/// The code that the Symbol font has for a name.
+fn symbol_code(name: str) -> Option<u8> {
+    for i in 0..SYMBOL_NAMES.len() { if SYMBOL_NAMES[i] == name { return .Some(i.to_u8()) } }
+    .None
+}
+
+/// The Unicode value of a code of ZapfDingbats. Unicode took over its signs in
+/// their order, all but the ones that it had before.
+fn dingbat_of(code: u8) -> u32 {
+    match code {
+        0x25 => 0x260E
+        0x2A => 0x261B
+        0x2B => 0x261E
+        0x48 => 0x2605
+        0x6C => 0x25CF
+        0x6E => 0x25A0
+        0x73 => 0x25B2
+        0x74 => 0x25BC
+        0x75 => 0x25C6
+        0x77 => 0x25D7
+        0xA8 => 0x2663
+        0xA9 => 0x2666
+        0xAA => 0x2665
+        0xAB => 0x2660
+        0xD5 => 0x2192
+        0xD6 => 0x2194
+        0xD7 => 0x2195
+        _ => {
+            if code >= 0xAC && code <= 0xB5 {
+                0x2460 + (code - 0xAC).to_u32()
+            } else if code >= 0xA1 {
+                0x2761 + (code - 0xA1).to_u32()
+            } else if code >= 0x80 && code <= 0x8D {
+                0x2768 + (code - 0x80).to_u32()
+            } else if code > 0x20 && code < 0x7F {
+                0x2701 + (code - 0x21).to_u32()
+            } else {
+                0x20
+            }
+        }
+    }
+}
+
+/// A number in hexadecimal, 0 when a digit is wrong.
+fn hex_number(digits: [u8]) -> u32 {
+    let n: u32 = 0
+    for d in digits {
+        let .Some(v) = hex_value(d) else { return 0 }
+        n = n << 4 | v.to_u32()
+    }
+    n
+}
