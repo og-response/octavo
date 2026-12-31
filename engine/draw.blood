@@ -120,7 +120,11 @@ fn open_states(data: [u8]) -> (u64, u64, bool) {
 fn Editor.free_name(mut e: Editor, i: u64, kind: str, prefix: str, num: u32) -> str {
     let dict = e.page_dict(i)
     let all = entries_of(e.lookup(dict, "Resources"))
-    let part = entries_of(e.lookup(all, kind))
+    name_in(entries_of(e.lookup(all, kind)), prefix, num)
+}
+
+/// The same among the names in `part`, for one who names many at once.
+fn name_in(part: [Entry], prefix: str, num: u32) -> str {
     let name = "$prefix$num"
     let more: u64 = 1
     while has_key(part, name) && !(value_in(part, name) is .Ref { num: held, .. } && held == num) {
@@ -128,6 +132,33 @@ fn Editor.free_name(mut e: Editor, i: u64, kind: str, prefix: str, num: u32) -> 
         name = "$prefix${num}_$more"
     }
     name
+}
+
+/// Put `resources` into `all`, the resources of a page, as `set_key` would one
+/// by one. Each kind is read once, for a page may get thousands of names.
+fn Editor.name_resources(mut e: Editor, mut all: Vec<Entry>, resources: [Named]) {
+    let done: Set<str> = Set.new()
+    for first in 0..resources.len() {
+        let kind = resources[first].kind.clone()
+        if !done.insert(kind.clone()) { continue }
+        let part = entries_of(e.lookup(all, kind))
+        let places: Map<str, u64> = Map.new()
+        for k in first..resources.len() {
+            if resources[k].kind != kind { continue }
+            let name = resources[k].name.clone()
+            let value = resources[k].value.clone()
+            if places.lookup(name.clone()) is .Some(at) {
+                part[at].value = value
+            } else if index_of(part, name) is .Some(at) {
+                places.insert(name, at)
+                part[at].value = value
+            } else {
+                places.insert(name.clone(), part.len())
+                part.push(entry_of(name, move value))
+            }
+        }
+        set_key(mut all, kind, .Dict(part))
+    }
 }
 
 /// The streams of the content of a page.
@@ -207,11 +238,7 @@ fn Editor.append_stream(mut e: Editor, i: u64, body: [u8], move resources: Vec<N
     if lost { fail refused("a part of page ${i + 1} cannot be read") }
     if !resources.is_empty() {
         let all = entries_of(e.lookup(dict, "Resources"))
-        for named in resources {
-            let part = entries_of(e.lookup(all, named.kind))
-            set_key(mut part, named.name, named.value.clone())
-            set_key(mut all, named.kind, .Dict(part))
-        }
+        e.name_resources(mut all, resources)
         set_key(mut dict, "Resources", .Dict(all))
     }
     let items = e.closed_content(i, dict)

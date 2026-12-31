@@ -345,15 +345,25 @@ pub fn Editor.move_page(mut e: Editor, from: u64, to: u64) fails { EditError } {
 
 /// Take page `i` out. A document keeps at least one. `save` leaves its content
 /// in the file, where it can be found: `save_compact` does not.
-pub fn Editor.delete(mut e: Editor, i: u64) fails { EditError } {
-    e.check_page(i)?
-    if e.pages.len() == 1 { fail refused("the only page cannot be deleted") }
+pub fn Editor.delete(mut e: Editor, i: u64) fails { EditError } { e.delete_pages([i])? }
+
+/// The same for several pages at once, each named by its present place. All go
+/// or none, and the work does not grow with their number times that of pages.
+pub fn Editor.delete_pages(mut e: Editor, indices: [u64]) fails { EditError } {
+    let going: Set<u64> = Set.new()
+    for i in indices {
+        e.check_page(i)?
+        going.insert(i)
+    }
+    if going.len() == 0 { return }
+    if going.len() >= e.pages.len() { fail refused("the only page cannot be deleted") }
     e.begin_change()
-    e.forget_boxes(i)
+    e.forget_boxes(going)
     e.end_change(.Ok(()))?
-    e.removed.insert(e.pages[i].num)
     let pages: Vec<PageRef> = []
-    for k in 0..e.pages.len() { if k != i { pages.push(e.copy_of_page(k)) } }
+    for k in 0..e.pages.len() {
+        if going.contains(k) { e.removed.insert(e.pages[k].num) } else { pages.push(e.copy_of_page(k)) }
+    }
     e.pages = pages
     e.rebuilt = true
 }

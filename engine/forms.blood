@@ -220,11 +220,13 @@ fn Editor.read_fields(mut e: Editor) -> Vec<Node> {
     for key in ["DA", "Q"] { if has_key(form, key) { base.push(entry_of(key, value_in(form, key))) } }
     let seen: Set<u32> = Set.new()
     let places = e.annotation_pages()
-    for item in top { e.read_field(item.clone(), base, "", places, mut seen, mut out, 0) }
+    // Each page is measured once, however many boxes it has.
+    let shapes: Map<u32, (Rect, i64)> = Map.new()
+    for item in top { e.read_field(item.clone(), base, "", places, mut shapes, mut seen, mut out, 0) }
     out
 }
 
-fn Editor.read_field(mut e: Editor, move item: Value, above: [Entry], prefix: str, places: Map<u32, u64>, mut seen: Set<u32>, mut out: Vec<Node>, depth: u64) {
+fn Editor.read_field(mut e: Editor, move item: Value, above: [Entry], prefix: str, places: Map<u32, u64>, mut shapes: Map<u32, (Rect, i64)>, mut seen: Set<u32>, mut out: Vec<Node>, depth: u64) {
     let .Ref { num, gen } = item else { return }
     if depth > MAX_FIELD_DEPTH || out.len() >= MAX_FIELDS || !seen.insert(num) { return }
     let dict = entries_of(e.load(num))
@@ -247,14 +249,14 @@ fn Editor.read_field(mut e: Editor, move item: Value, above: [Entry], prefix: st
         if has_key(entries_of(e.load(kid)), "T") { fields.push(kids[k].clone()) } else { boxes.push(kid) }
     }
     if !fields.is_empty() {
-        for f in fields { e.read_field(f.clone(), taken, name, places, mut seen, mut out, depth + 1) }
+        for f in fields { e.read_field(f.clone(), taken, name, places, mut shapes, mut seen, mut out, depth + 1) }
         return
     }
     if kids.is_empty() && has_key(dict, "Rect") { boxes.push(num) }
-    out.push(e.node(num, gen, move name, taken, move boxes, places))
+    out.push(e.node(num, gen, move name, taken, move boxes, places, mut shapes))
 }
 
-fn Editor.node(mut e: Editor, num: u32, gen: u16, move name: str, taken: [Entry], move boxes: Vec<u32>, places: Map<u32, u64>) -> Node {
+fn Editor.node(mut e: Editor, num: u32, gen: u16, move name: str, taken: [Entry], move boxes: Vec<u32>, places: Map<u32, u64>, mut shapes: Map<u32, (Rect, i64)>) -> Node {
     let flags = (e.number_of(value_in(taken, "Ff")) ?? 0.0).max(0.0).min(4.0e9).to_i64()
     let type_name = e.lookup(taken, "FT")
     let kind = if is_name_value(type_name, "Tx") {
@@ -292,7 +294,9 @@ fn Editor.node(mut e: Editor, num: u32, gen: u16, move name: str, taken: [Entry]
         let on = if !button { "" } else if k < choices.len() { choices[k].value.clone() } else { shown_name(states[k]) }
         let .Some(page) = places.lookup(boxes[k]) else { continue }
         let .Some(r) = e.rect_of(value_in(box, "Rect")) else { continue }
-        let (shown, turn) = e.geometry(page)
+        let key = page.to_u32()
+        if !shapes.contains(key) { shapes.insert(key, e.geometry(page)) }
+        let .Some((shown, turn)) = shapes.lookup(key) else { continue }
         widgets.push(Widget { page, rect: mapped(view_matrix(shown, turn, 1.0), r), on })
     }
     if button {
@@ -456,7 +460,7 @@ fn Editor.set_text_now(mut e: Editor, name: str, value: str) needs { SystemFonts
         if n.field.max_length > 0 && count > n.field.max_length { fail refused("the field takes at most ${n.field.max_length} characters") }
         let secret = n.flags & PASSWORD != 0
         let shown = if secret { stars(count) } else { value.clone() }
-        e.draw_text_boxes(n, [shown], .Stand)?
+        e.draw_text_boxes(n, [shown], e.form_fonts(), .Stand)?
         // Held only once a picture of it is there.
         e.hold(n, if secret { Value.Null } else { text_value(value) })
     }
@@ -508,9 +512,9 @@ fn Editor.set_choice_now(mut e: Editor, name: str, values: [str]) needs { System
             Value.Array([text_value(h) for h in held])
         }
         if n.field.kind is .Combo {
-            e.draw_text_boxes(n, labels, .Stand)?
+            e.draw_text_boxes(n, labels, e.form_fonts(), .Stand)?
         } else {
-            e.draw_list_boxes(n, places, .Stand)?
+            e.draw_list_boxes(n, places, e.form_fonts(), .Stand)?
         }
         e.hold(n, move value)
         if known && !places.is_empty() {
@@ -717,6 +721,9 @@ fn Editor.check_choice(mut e: Editor, n: Node) fails { EditError } {
 /// value would not show.
 fn Editor.draw_missing(mut e: Editor, skip: Option<str>, redraw: Redraw, must: Must) -> bool needs { SystemFonts } fails { EditError } {
     let left = false
+    // Read once, for the first field that is drawn: a damaged font that no
+    // field needs must not stop the change.
+    let fonts: Option<Vec<Entry>> = .None
     for n in move e.read_fields() {
         if !(n.field.kind is .Text | .Combo | .List) {
             if n.field.kind is .Checkbox | .Radio {
@@ -741,7 +748,8 @@ fn Editor.draw_missing(mut e: Editor, skip: Option<str>, redraw: Redraw, must: M
         // A picture that lacks signs is drawn again where a font now has them.
         let lacking = !n.field.unshown.is_empty()
         if !missing && !lacking && redraw is .Missing { continue }
-        let drawn = try e.draw_value(n)
+        if fonts is .None { fonts = .Some(e.form_fonts()) }
+        let drawn: Result<(), EditError> = if fonts is .Some(named) { try e.draw_value(n, named) } else { .Ok(()) }
         if drawn is .Err(why) && (missing || lacking) {
             if must.holds(n.field) { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
             // One that lacks signs has its picture.
@@ -752,13 +760,13 @@ fn Editor.draw_missing(mut e: Editor, skip: Option<str>, redraw: Redraw, must: M
 }
 
 /// Draw the value that a text field or list holds.
-fn Editor.draw_value(mut e: Editor, n: Node) needs { SystemFonts } fails { EditError } {
+fn Editor.draw_value(mut e: Editor, n: Node, fonts: [Entry]) needs { SystemFonts } fails { EditError } {
     if n.field.kind is .List {
         let places: Vec<u64> = []
         for k in 0..n.field.choices.len() {
             if n.field.values.contains(n.field.choices[k].value) { places.push(k) }
         }
-        e.draw_list_boxes(n, places, .Refuse)?
+        e.draw_list_boxes(n, places, fonts, .Refuse)?
         return
     }
     let shown: Vec<str> = []
@@ -772,7 +780,7 @@ fn Editor.draw_value(mut e: Editor, n: Node) needs { SystemFonts } fails { EditE
         }
         shown.push(label)
     }
-    e.draw_text_boxes(n, shown, .Refuse)?
+    e.draw_text_boxes(n, shown, fonts, .Refuse)?
 }
 
 /// What a box of a field looks like.
@@ -912,7 +920,15 @@ struct FieldStyle {
     color: Vec<u8>
 }
 
-fn Editor.field_style(mut e: Editor, look: [u8]) -> FieldStyle {
+/// The fonts that the form names. Drawing does not change them, and reading the
+/// form takes as long as it has fields.
+fn Editor.form_fonts(mut e: Editor) -> Vec<Entry> {
+    let form = e.form()
+    let resources = entries_of(e.lookup(form, "DR"))
+    entries_of(e.lookup(resources, "Font"))
+}
+
+fn Editor.field_style(mut e: Editor, look: [u8], named: [Entry]) -> FieldStyle {
     let size = 0.0f64
     let font: Vec<u8> = []
     let color = std.bytes.of_str("0 g\n")
@@ -939,10 +955,7 @@ fn Editor.field_style(mut e: Editor, look: [u8]) -> FieldStyle {
         }
     }
     // The resources of the form tell which font the name stands for.
-    let form = e.form()
-    let resources = entries_of(e.lookup(form, "DR"))
-    let fonts = entries_of(e.lookup(resources, "Font"))
-    let entry = entries_of(e.lookup(fonts, font))
+    let entry = entries_of(e.lookup(named, font))
     let base = e.lookup(entry, "BaseFont")
     let known = if base is .Name(b) { b.clone() } else { font }
     let face = face_of(known, 0)
@@ -1026,8 +1039,8 @@ fn Editor.drawable(mut e: Editor, lines: [str], face: Face, lacking: Lacking) ->
 }
 
 /// Draw `lines` into the boxes of a text field.
-fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str], lacking: Lacking) needs { SystemFonts } fails { EditError } {
-    let style = e.field_style(n.look)
+fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str], named: [Entry], lacking: Lacking) needs { SystemFonts } fails { EditError } {
+    let style = e.field_style(n.look, named)
     let text = ""
     for k in 0..lines.len() {
         if k > 0 { text.push("\n") }
@@ -1120,8 +1133,8 @@ fn has_place(places: [u64], at: u64) -> bool {
 }
 
 /// Draw the lines of a list into its boxes, with the chosen ones marked.
-fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64], lacking: Lacking) needs { SystemFonts } fails { EditError } {
-    let style = e.field_style(n.look)
+fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64], named: [Entry], lacking: Lacking) needs { SystemFonts } fails { EditError } {
+    let style = e.field_style(n.look, named)
     let labels: Vec<str> = []
     for c in n.field.choices { labels.push(c.label.clone()) }
     // Only the lines that some box shows are written.
@@ -1258,14 +1271,14 @@ fn Editor.shrunk(mut e: Editor, listed: Set<u32>) -> bool {
     any
 }
 
-/// Take the annotations of page `i`, which is about to go, out of the document
-/// with the fields that are only there.
-fn Editor.forget_boxes(mut e: Editor, i: u64) {
+/// Take the annotations of the pages in `going`, which are about to go, out of
+/// the document with the fields that are only there.
+fn Editor.forget_boxes(mut e: Editor, going: Set<u64>) {
     let gone: Set<u32> = Set.new()
-    e.annotations_of(i, mut gone)
+    for i in 0..e.pages.len() { if going.contains(i) { e.annotations_of(i, mut gone) } }
     if gone.len() == 0 { return }
     for k in 0..e.pages.len() {
-        if k == i { continue }
+        if going.contains(k) { continue }
         let dict = entries_of(e.load(e.pages[k].num))
         for item in items_of(e.lookup(dict, "Annots")) {
             if item is .Ref { num, .. } { let _ = gone.remove(num) }

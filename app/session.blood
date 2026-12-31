@@ -275,10 +275,9 @@ fn change_document(mut e: octavo.Editor, change: Change) -> u64 needs { octavo.S
         }
         .Delete(pages) => {
             if pages.len() >= e.page_count() { fail octavo.EditError { reason: "A document keeps at least one page" } }
-            // From the last one, so that the others keep their places.
             let order = [p for p in pages]
             order.sort()
-            for k in 0..order.len() { e.delete(order[order.len() - 1 - k])? }
+            e.delete_pages(order)?
             std.num.min(if order.is_empty() { 0 } else { order[0] }, e.page_count() - 1)
         }
         .InsertBlank(at) => {

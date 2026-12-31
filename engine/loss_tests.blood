@@ -320,6 +320,66 @@ test "an entry that leads to the start of the file is a free number" {
     let _ = e.save_compact()?
 }
 
+test "pages deleted together take the fields that are only on them" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 9 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [9 0 R] >>",
+        "<< /FT /Tx /T (both) /V (SECRET) /Kids [7 0 R 8 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [10 70 90 90] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [10 70 90 90] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (s) /V (PLAIN) /Rect [10 70 90 90] >>",
+        "<< /Title (Loss) >>",
+    ])
+    let e = Editor.open(file)?
+    assert (try e.delete_pages([0, 1, 2])).is_err()
+    assert (try e.delete_pages([0, 3])).is_err()
+    assert !e.is_changed()
+    e.delete_pages([1, 0, 1])?
+    assert e.page_count() == 1
+    assert e.fields().len() == 1
+    let out = e.save_compact()?
+    assert !holds(out, "SECRET") && holds(out, "PLAIN")
+}
+
+test "flattened annotations take names that the page does not have" {
+    let square = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /AP << /N 4 0 R >> >>"
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [$square $square] /Resources << /XObject << /OcX4 5 0 R >> >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 2 2] /Length 0 >>\nstream\n\nendstream",
+    ])
+    provide { SystemFonts.None } {
+        let e = Editor.open(file)?
+        e.flatten()?
+        let out = e.save_compact()?
+        assert holds(out, "/OcX4 ") && holds(out, "/OcX4_2 ")
+        assert !holds(out, "/OcX4_3 ") && !holds(out, "/Annots")
+    }
+}
+
+test "flattening reads no names and no fonts when it draws nothing" {
+    // Object 5 is both the XObjects of the page and the fonts of the form.
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font 5 0 R >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /Resources << /XObject 5 0 R >> >>",
+        "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] >>",
+        "<< >>",
+        "<< /Title (Loss) >>",
+    ])
+    lose(mut file, "5 0 obj")
+    provide { SystemFonts.None } {
+        let e = Editor.open(file)?
+        e.flatten()?
+        let _ = e.save()?
+    }
+}
+
 test "flattening keeps attached files, listed and pinned to a page" {
     provide { SystemFonts.None } {
         let picture = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\nstream\n0 0 20 20 re f\nendstream"
