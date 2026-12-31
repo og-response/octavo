@@ -269,6 +269,14 @@ fn Reader.write_block(mut r: Reader, mut host: ovel.host.HeadlessHost, part: Par
 /// it. A save that waits behind it would say the text is in the file, so it is
 /// not made.
 fn Reader.take_back(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
+    if refused is .Some(.Fill { name, value }) {
+        r.hold_save()
+        return r.fill_again(mut host, name, value, reason)
+    }
+    if refused is .Some(.Watermark { .. } | .Running { .. }) {
+        r.hold_save()
+        return r.ask_again(mut host, refused, reason)
+    }
     if refused is .Some(.Update(_) | .Erase(_)) {
         r.items = r.told_items.clone()
         for wish in std.mem.take(mut r.queue) {
@@ -298,6 +306,49 @@ fn Reader.take_back(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Op
     r.start_writing(mut host, Writing { page: i.page, x: i.x0, y: i.y0, id: i.id, field: "" }, text)
     // An open question keeps the keys.
     if r.asks_now() { host.input.focus(held) }
+}
+
+/// Give back the box of a text field whose value was refused, with the value.
+fn Reader.fill_again(mut r: Reader, mut host: ovel.host.HeadlessHost, name: str, value: str, reason: str) {
+    let slot: Option<BoxAt> = .None
+    for i in 0..r.fields.len() {
+        if r.fields[i].name == name && r.fields[i].kind is .Text && !r.fields[i].widgets.is_empty() { slot = .Some(BoxAt { field: i, widget: 0 }) }
+    }
+    // A choice is made again from its list, and needs no words.
+    let .Some(first) = slot else { return }
+    if r.writing is .Some(_) || !r.has_pages() { return r.say(.Bad, "Not changed: $value. $reason", .None) }
+    let at = if r.field_at is .Some(here) && here.field == first.field { here } else { first }
+    let w = r.fields[at.field].widgets[at.widget]
+    r.field_at = .Some(at)
+    let held = host.input.focused
+    r.start_writing(mut host, Writing { page: w.page, x: w.rect.x0, y: w.rect.y0, id: 0, field: name.clone() }, value)
+    // An open question keeps the keys.
+    if r.confirm is .Some(_) { host.input.focus(held) }
+}
+
+/// Open the dialog of a refused watermark, header or footer again, with what
+/// was typed in it.
+fn Reader.ask_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
+    let (dialog, said, words): (Dialog, Vec<str>, str) = match refused {
+        .Some(.Watermark { pages, text, size, percent, angle }) => (.Watermark, [text.clone(), "$size", "$percent", "$angle", r.pages_said(pages)], text.clone())
+        .Some(.Running { pages, footer, left, center, right, size }) => (.Running { footer }, [left.clone(), center.clone(), right.clone(), "$size", r.pages_said(pages)], "$left $center $right")
+        _ => return
+    }
+    if r.dialog is .Some(_) || r.writing is .Some(_) || r.confirm is .Some(_) || !r.has_pages() { return r.say(.Bad, "Not added: $words. $reason", .None) }
+    r.open_dialog(mut host, move dialog)
+    for i in 0..said.len() { r.n.dialog.fields[i].set_content(mut host.tree, said[i]) }
+    r.focus_field(mut host, 0)
+}
+
+/// Pages as a dialog names them.
+fn Reader.pages_said(r: Reader, pages: [u64]) -> str {
+    if pages.len() == r.sheets.sizes.len() { return "all" }
+    let out = ""
+    for k in 0..pages.len() {
+        if k > 0 { out.push(",") }
+        out.push("${pages[k] + 1}")
+    }
+    out
 }
 
 /// Drop the saves that wait, and the dialog that would ask for one.

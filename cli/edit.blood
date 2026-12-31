@@ -2,7 +2,7 @@
 /// not at all.
 namespace octavo_cli
 
-fn edit(given: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage, Signed } {
+fn edit(given: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage, Signed } {
     let allowed = given.len() > 0 && given[given.len() - 1] == BREAK_SIGNATURE
     let words = if allowed { given.len() - 1 } else { given.len() }
     let args: Vec<str> = [given[i].clone() for i in 0..words]
@@ -28,6 +28,15 @@ fn edit(given: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sy
         if loses_signature(args[2], out)? { fail Signed { path: args[2].clone(), how: "is a signed file that this would replace" } }
     }
     std.sys.Fs.write_atomic(args[2], out)?
+    if command == "fill" {
+        for f in move e.fields() {
+            if !f.unshown.is_empty() { std.sys.Stdio.eprintln(unshown_line(f)) }
+        }
+    }
+}
+
+fn unshown_line(f: octavo.Field) -> str {
+    "octavo: the box '${printable(f.name)}' keeps its value, but cannot show ${printable(f.unshown)}"
 }
 
 fn begins_with(bytes: [u8], start: [u8]) -> bool {
