@@ -160,6 +160,7 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     host.tree.set_fonts(move ui, move mono)
     let n = build(mut host.tree, theme_of(dark))
     let grid_at = r.n.grid.bar.aim
+    let (tool, tool_at) = (r.n.tools.open, r.n.tools.scroll)
     let chosen = r.n.grid.chosen
     let folds = r.n.toc.open.clone()
     let (entry, toc_at) = (r.n.toc.selected, r.n.toc.list.scroll_px)
@@ -172,6 +173,8 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
         n.slots[i].shows = s.shows
     }
     n.query.set_content(mut host.tree, r.n.query.content())
+    n.tools.open = tool
+    n.tools.scroll = tool_at
     r.n = n
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
@@ -296,7 +299,7 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
 /// The size of the view of the pages, in units.
 fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
     let (_, h) = host.size()
-    (r.view_end(host).to_f64(), (h - BAR).max(1.0).to_f64())
+    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (h - BAR).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }

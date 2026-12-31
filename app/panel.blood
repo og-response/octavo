@@ -42,7 +42,7 @@ fn Reader.side_shows(r: Reader) -> bool { r.side && r.has_pages() }
 fn Reader.side_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     if !r.side_shows() { return 0.0 }
     let (w, _) = host.size()
-    SIDE.min(w - RAIL - LEAST_VIEW).max(1.0)
+    SIDE.min(w - RAIL - r.tools_w(host) - LEAST_VIEW).max(1.0)
 }
 
 /// Where the view of the pages ends: at the panel, or at the rail.
@@ -50,6 +50,9 @@ fn Reader.view_end(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let (w, _) = host.size()
     if r.has_pages() { (w - RAIL - r.side_w(host)).max(1.0) } else { w }
 }
+
+/// Where the view of the pages begins: after the tools.
+fn Reader.view_start(r: Reader, host: ovel.host.HeadlessHost) -> f32 { r.tools_w(host) }
 
 /// Open the panel with `tab`, or close it when that is what it shows.
 fn Reader.pick_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, tab: u64) {
@@ -59,13 +62,17 @@ fn Reader.pick_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, tab: u64) {
     r.tab = tab
     r.side = true
     r.side_page = NO_PAGE
-    if !was { r.refit(host) }
+    if !was {
+        if r.n.tools.open is .Some(_) && !r.room_for_both(host) { r.n.tools.open = .None }
+        r.refit(host)
+    }
 }
 
 fn Reader.toggle_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !r.has_pages() { return }
     r.side = !r.side
     if !r.side { r.drop_thumbs(mut host) }
+    if r.side && r.n.tools.open is .Some(_) && !r.room_for_both(host) { r.n.tools.open = .None }
     r.refit(host)
 }
 

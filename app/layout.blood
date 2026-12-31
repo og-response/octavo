@@ -9,6 +9,11 @@ const SLOW_S: f32 = 0.3
 
 /// Put every node where it belongs now, and ask for the pictures that are missing.
 fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    // Both panels may not stay when the window got narrow.
+    if r.side && r.n.tools.open is .Some(_) && !r.room_for_both(host) {
+        r.drop_thumbs(mut host)
+        r.side = false
+    }
     r.place_bar(mut host)
     r.place_rail(mut host)
     r.place_message(mut host)
@@ -19,6 +24,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_marks(mut host)
     r.place_thumb(mut host)
     r.place_side(mut host)
+    r.place_tools(mut host)
     r.place_find(mut host)
     // A field that went away gives the keys back.
     if host.input.focused != NONE && !host.tree.shown(host.input.focused) { host.input.focus(NONE) }
@@ -33,16 +39,23 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let y = (BAR - BUTTON) / 2.0
     let line_y = (BAR - ovel.widgets.text_height(host.tree, 1)) / 2.0
-    let _ = host.tree.set_rect(r.n.view, 0.0, BAR, r.view_end(host), (h - BAR).max(1.0))
+    let start = r.view_start(host)
+    let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (h - BAR).max(1.0))
     let _ = host.tree.set_rect(r.n.shade, -BAR_SHADE, BAR - BAR_SHADE, w + 2.0 * BAR_SHADE, BAR_SHADE * 2.0)
     let _ = host.tree.set_rect(r.n.bar, 0.0, 0.0, w, BAR)
     let _ = host.tree.set_rect(r.n.line, 0.0, BAR - 0.5, w, 0.5)
     let on = r.has_pages()
     r.n.open.move_to(mut host.tree, EDGE, y)
+    host.tree.set_visible(r.n.tools.toggle.node, on)
+    host.tree.set_visible(r.n.tools.toggle.icon, on)
+    r.n.tools.toggle.move_to(mut host.tree, EDGE + BUTTON + 2.0, y)
+    let lit = r.n.tools.open is .Some(_)
+    host.tree.set_bg(r.n.tools.toggle.node, if lit { theme_of(r.dark).surface_alt } else { 0 })
+    host.tree.set_fg(r.n.tools.toggle.icon, if lit { theme_of(r.dark).accent } else { theme_of(r.dark).text })
     let right = w - EDGE - BUTTON
     r.n.light.move_to(mut host.tree, right, y)
     for id in [r.n.search.node, r.n.search.icon, r.n.find_word] { host.tree.set_visible(id, on) }
-    let title_x = EDGE + BUTTON + 3.0
+    let title_x = if on { EDGE + 2.0 * BUTTON + 6.0 } else { EDGE + BUTTON + 3.0 }
     let name = if r.state is .Empty { "Octavo" } else { r.name.clone() }
     let end = if on { right - 4.0 - FIND_W } else { right }
     let _ = write_note(mut host.tree, r.n.title, name, title_x, line_y, (end - title_x - 6.0).max(1.0))
@@ -192,6 +205,7 @@ fn Reader.place_page(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64,
     let (left, top) = r.corner(host, page)
     let bar = BAR.to_f64()
     let shown = top < h * px && top + height > 0.0
+    let left = left + r.view_start(host).to_f64() * px
     host.tree.set_visible(s.paper, shown)
     host.tree.set_visible(s.sheet, shown)
     let _ = host.tree.set_rect(s.paper, (left / px).to_f32(), (bar + top / px).to_f32(), (width / px).to_f32(), (height / px).to_f32())
@@ -210,7 +224,8 @@ fn Reader.place_page(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64,
     if whole.width.to_u64() * whole.height.to_u64() > MOST_PIXELS || whole.width > ovel.image.MAX_SIDE || whole.height > ovel.image.MAX_SIDE {
         if !shown { return }
         // Only what shows, and half a view around it for the next scroll.
-        let seen = Span { from: -left, to: w * px - left }.inside(width)
+        let at = left - r.view_start(host).to_f64() * px
+        let seen = Span { from: -at, to: w * px - at }.inside(width)
         let deep = Span { from: -top, to: h * px - top }.inside(height)
         if s.shows.covers(page, scale, seen, deep) { return }
         for a in r.asked {
@@ -264,10 +279,10 @@ const LEAST_THUMB: f64 = 12.0
 fn Reader.thumb_height(r: Reader, h: f64) -> f64 { (h * h / r.sheets.height()).max(LEAST_THUMB).min(h) }
 
 fn Reader.place_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let (w, h) = r.view_size(host)
+    let (_, h) = r.view_size(host)
     let (_, most) = r.most(host)
     host.tree.set_visible(r.n.thumb, r.has_pages() && most > 0.0)
     if !r.has_pages() || most <= 0.0 { return }
     let height = r.thumb_height(h)
-    let _ = host.tree.set_rect(r.n.thumb, (w - 5.0).to_f32(), (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 3.0, height.to_f32())
+    let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 5.0, (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 3.0, height.to_f32())
 }

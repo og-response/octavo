@@ -1,0 +1,283 @@
+/// The panel of tools at the left: a list of three tools, and for each of them
+/// its own list of actions. It is one list of rows that is written anew from
+/// what the reader is at.
+namespace octavo_app
+
+/// The panel, and the least that is left of the view beside both panels before
+/// one of them gives way.
+const TOOLS: f32 = 112.0
+const LEAST_SIDE: f32 = 80.0
+/// A row, and the gap between groups of them.
+const TOOL_ROW: f32 = 17.0
+const TOOL_GAP: f32 = 5.0
+/// More rows than any tool has.
+const TOOL_ROWS: u64 = 24
+
+@derive(Copy, Eq, Show)
+enum Tool {
+    Menu
+    Export
+    Fill
+    Edit
+}
+
+/// What a row does.
+@derive(Copy, Eq, Show)
+enum Deed {
+    /// A line between groups.
+    Gap
+    Show(Tool)
+}
+
+/// A row as it is now.
+struct Entry {
+    deed: Deed
+    sign: Sign
+    label: str
+    /// What stands at its right, such as its keys.
+    tail: str
+    enabled: bool
+    /// It is what one does now.
+    lit: bool
+}
+
+fn entry(deed: Deed, sign: Sign, label: str) -> Entry { Entry { deed, sign, label: label.clone(), tail: "", enabled: true, lit: false } }
+
+fn gap() -> Entry { entry(.Gap, .Blank, "") }
+
+/// The pictures of the rows, drawn on a square of 24.
+@derive(Copy, Eq, Show)
+enum Sign {
+    Blank
+    Export
+    Sign
+    Edit
+}
+
+fn sign_lines(s: Sign) -> str {
+    match s {
+        .Blank => ""
+        .Export => "M12 15V3M7.500 7.500L12 3l4.500 4.500M5 12v8.500h14V12"
+        .Sign => "M3 20.500h18M4 16.500c3-1 5-10 8-10s-1 9 2 9 3-5 6-5"
+        .Edit => "M4 20l1-4.500L16.500 4 20 7.500 8.500 19zM14 6.500l3.500 3.500"
+    }
+}
+
+fn sign_path(s: Sign) -> ovel.path.Path {
+    let p = ovel.path.Path.new()
+    let lines = sign_lines(s)
+    if !lines.is_empty() { p.svg(lines, 24.0, 24.0, ICON, ICON, 2.0) }
+    p
+}
+
+@derive(Copy)
+struct Row {
+    node: u32
+    icon: u32
+    label: u32
+    tail: u32
+}
+
+struct Tools {
+    back_box: u32
+    line: u32
+    heading: u32
+    back: Key
+    shut: Key
+    view: u32
+    rows: Vec<Row>
+    /// The button of the bar that opens and closes the panel.
+    toggle: Key
+    /// The tool that is open, or none while the panel is closed.
+    open: Option<Tool>
+    /// What the rows say now.
+    entries: Vec<Entry>
+    scroll: f32
+}
+
+fn tools(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Tools {
+    let back_box = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, TOOLS, 1.0, theme.surface, 0)
+    let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 0.5, 1.0, theme.border, 0)
+    let heading = note(mut t, theme.text)
+    let back = key(mut t, theme, ovel.icons.CHEVRON_LEFT, "All tools")
+    let shut = key(mut t, theme, ovel.icons.CLOSE, "Close the tools (Ctrl+E)")
+    let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, BELOW, TOOLS, 1.0, theme.surface, theme.text)
+    t.set_focusable(view, false)
+    let layer = t.add_scroll_layer(view)
+    let rows: Vec<Row> = []
+    let height = ovel.widgets.text_height(t, 1)
+    for _ in 0..TOOL_ROWS {
+        let node = t.add_node(view, ovel.core.KIND_BUTTON, layer, 0.0, 0.0, TOOLS, TOOL_ROW, 0, theme.text)
+        t.set_radius(node, theme.radius)
+        let icon = ovel.display.smooth_icon(mut t, node, layer, ovel.icons.DOT, 0.0, 0.0, ICON, theme.text)
+        let label = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text)
+        let tail = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text_muted)
+        t.set_visible(node, false)
+        rows.push(Row { node, icon, label, tail })
+    }
+    let toggle = key(mut t, theme, ovel.icons.GRID, "Tools (Ctrl+E)")
+    t.set_path(toggle.icon, sign_path(.Edit))
+    Tools { back_box, line, heading, back, shut, view, rows, toggle, open: .None, entries: [], scroll: 0.0 }
+}
+
+/// How wide the panel is, and 0 while it does not show.
+fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
+    if r.n.tools.open is .None || !r.has_pages() { return 0.0 }
+    let (w, _) = host.size()
+    TOOLS.min(w - RAIL - LEAST_VIEW).max(1.0)
+}
+
+/// Whether the window has room for both panels and a view between them.
+fn Reader.room_for_both(r: Reader, host: ovel.host.HeadlessHost) -> bool {
+    let (w, _) = host.size()
+    w - RAIL - TOOLS - LEAST_SIDE >= LEAST_VIEW
+}
+
+/// Open the panel with `tool`, or close it.
+fn Reader.show_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Option<Tool>) {
+    if !r.has_pages() { return }
+    let was = r.n.tools.open
+    r.n.tools.open = tool
+    if tool != was { r.n.tools.scroll = 0.0 }
+    if tool is .Some(_) && r.side && !r.room_for_both(host) { r.toggle_side(mut host) }
+    if (was is .None) != (tool is .None) { r.refit(host) }
+}
+
+fn Reader.toggle_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.show_tool(mut host, if r.n.tools.open is .None { .Some(.Menu) } else { .None })
+}
+
+fn tool_title(t: Tool) -> str {
+    match t {
+        .Menu => "Tools"
+        .Export => "Export PDF"
+        .Fill => "Fill and sign"
+        .Edit => "Edit PDF"
+    }
+}
+
+/// The rows of the tool that is open.
+fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
+    match tool {
+        .Menu => [
+            entry(.Show(.Export), .Export, "Export PDF"),
+            entry(.Show(.Fill), .Sign, "Fill and sign"),
+            entry(.Show(.Edit), .Edit, "Edit PDF"),
+        ]
+        .Export => []
+        .Fill => []
+        .Edit => []
+    }
+}
+
+fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let wide = r.tools_w(host)
+    let on = wide > 0.0
+    for id in [r.n.tools.back_box, r.n.tools.line, r.n.tools.heading, r.n.tools.shut.node, r.n.tools.shut.icon, r.n.tools.view] { host.tree.set_visible(id, on) }
+    let under = if on { r.n.tools.open ?? .Menu } else { Tool.Menu }
+    let deeper = on && under != .Menu
+    host.tree.set_visible(r.n.tools.back.node, deeper)
+    host.tree.set_visible(r.n.tools.back.icon, deeper)
+    r.n.tools.entries = if on { r.entries(under) } else { [] }
+    let (_, h) = host.size()
+    let theme = theme_of(r.dark)
+    if on {
+        let _ = host.tree.set_rect(r.n.tools.back_box, 0.0, BAR, wide, (h - BAR).max(1.0))
+        let _ = host.tree.set_rect(r.n.tools.line, wide - 0.5, BAR, 0.5, (h - BAR).max(1.0))
+        let top = BAR + (HEAD - BUTTON) / 2.0
+        r.n.tools.back.move_to(mut host.tree, 3.0, top)
+        r.n.tools.shut.move_to(mut host.tree, wide - BUTTON - 3.0, top)
+        let x = if deeper { BUTTON + 6.0 } else { 7.0 }
+        let _ = write_note(mut host.tree, r.n.tools.heading, tool_title(under), x, BAR + (HEAD - ovel.widgets.text_height(host.tree, 1)) / 2.0, wide - x - BUTTON - 5.0)
+    }
+    let view_h = (h - BELOW).max(1.0)
+    let _ = host.tree.set_rect(r.n.tools.view, 0.0, BELOW, (wide - 0.5).max(1.0), view_h)
+    r.n.tools.scroll = r.n.tools.scroll.min(rows_height(r.n.tools.entries) - view_h).max(0.0)
+    let y = BELOW + 2.0 - r.n.tools.scroll
+    let line = ovel.widgets.text_height(host.tree, 1)
+    for i in 0..TOOL_ROWS {
+        let row = r.n.tools.rows[i].node
+        let shows = i < r.n.tools.entries.len() && !(r.n.tools.entries[i].deed is .Gap)
+        host.tree.set_visible(row, shows)
+        if i >= r.n.tools.entries.len() { continue }
+        if !shows {
+            y += TOOL_GAP
+            continue
+        }
+        let parts = (r.n.tools.rows[i].icon, r.n.tools.rows[i].label, r.n.tools.rows[i].tail)
+        let (icon, label, tail) = parts
+        let item = r.n.tools.entries[i].sign
+        let _ = host.tree.set_rect(row, 3.0, y, wide - 6.0, TOOL_ROW)
+        host.tree.set_path(icon, sign_path(item))
+        host.tree.move_to(icon, 7.0, y + (TOOL_ROW - ICON) / 2.0)
+        let enabled = r.n.tools.entries[i].enabled
+        let lit = r.n.tools.entries[i].lit
+        let ink = if !enabled { (theme.text & 0xFFFFFF00) | 0x50 } else if lit { theme.accent } else { theme.text }
+        host.tree.set_fg(icon, ink)
+        host.tree.set_fg(label, ink)
+        host.tree.set_bg(row, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_focusable(row, enabled)
+        let keys = r.n.tools.entries[i].tail.clone()
+        let line_y = y + (TOOL_ROW - line) / 2.0
+        let keys_w = if keys.is_empty() { 0.0 } else { ovel.widgets.text_width(host.tree, keys) }
+        host.tree.set_text(tail, keys)
+        let _ = host.tree.set_rect(tail, wide - 7.0 - keys_w, line_y, keys_w, line)
+        let _ = write_note(mut host.tree, label, r.n.tools.entries[i].label, 10.0 + ICON, line_y, (wide - 17.0 - ICON - keys_w - if keys.is_empty() { 0.0 } else { 3.0 }).max(1.0))
+        y += TOOL_ROW
+    }
+}
+
+fn rows_height(entries: [Entry]) -> f32 {
+    let h = 4.0f32
+    for e in entries { h += if e.deed is .Gap { TOOL_GAP } else { TOOL_ROW } }
+    h
+}
+
+/// The row that `node` is, or is a part of.
+fn Reader.tool_row(r: Reader, t: ovel.core.Tree, node: u32) -> Option<u64> {
+    if node == NONE || r.n.tools.open is .None { return .None }
+    let up = t.parents[node.to_u64()]
+    for i in 0..r.n.tools.entries.len() {
+        if i >= TOOL_ROWS { break }
+        let row = r.n.tools.rows[i].node
+        if row == node || row == up { return .Some(i) }
+    }
+    .None
+}
+
+/// Do what row `i` is for.
+fn Reader.run_row(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    if !r.n.tools.entries[i].enabled { return }
+    let deed = r.n.tools.entries[i].deed
+    r.run_deed(mut host, deed)
+}
+
+fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) {
+    match deed {
+        .Gap => {}
+        .Show(tool) => r.show_tool(mut host, .Some(tool))
+    }
+}
+
+/// Up and Down go from row to row. False when no row has the focus.
+fn Reader.tools_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) -> bool {
+    let .Some(at) = r.tool_row(host.tree, host.input.focused) else { return false }
+    if key != ovel.input.KEY_DOWN && key != ovel.input.KEY_UP { return false }
+    let step = if key == ovel.input.KEY_DOWN { 1 } else { r.n.tools.entries.len() - 1 }
+    let to = at
+    for _ in 0..r.n.tools.entries.len() {
+        to = (to + step) % r.n.tools.entries.len()
+        if !(r.n.tools.entries[to].deed is .Gap) && r.n.tools.entries[to].enabled { break }
+    }
+    host.input.focus(r.n.tools.rows[to].node)
+    r.reveal_row(host, to)
+    true
+}
+
+/// Scroll the list as little as shows row `i`.
+fn Reader.reveal_row(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
+    let top = 2.0
+    for k in 0..i { top += if r.n.tools.entries[k].deed is .Gap { TOOL_GAP } else { TOOL_ROW } }
+    let view_h = host.tree.h[r.n.tools.view.to_u64()]
+    if top < r.n.tools.scroll { r.n.tools.scroll = top - 2.0 } else if top + TOOL_ROW > r.n.tools.scroll + view_h { r.n.tools.scroll = top + TOOL_ROW + 2.0 - view_h }
+}

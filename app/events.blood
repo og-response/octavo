@@ -51,11 +51,13 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             if r.button_of(host.tree, host.input.focused) != NONE || r.in_side(host.input.focused) { host.input.focus(NONE) }
         }
         .Wheel { x, y, dx, dy, mods } => {
-            if x >= r.view_end(host) && y >= BAR {
+            if x < r.view_start(host) && y >= BAR {
+                r.n.tools.scroll += dy
+            } else if x >= r.view_end(host) && y >= BAR {
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) == 0 { r.wheel_side(mut host, x, y, dy) }
             } else if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
                 r.fit = .Free
-                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.005), x.to_f64(), (y - BAR).to_f64())
+                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.005), (x - r.view_start(host)).to_f64(), (y - BAR).to_f64())
             } else if (mods & ovel.input.MOD_SHIFT) != 0 && dx == 0.0 {
                 r.scroll_to(host, r.x + dy.to_f64(), r.y)
             } else {
@@ -79,17 +81,28 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
     r.settle(mut host)
 }
 
+/// The row of the tools that `node` is in, when it answers a click.
+fn let_row(r: Reader, t: ovel.core.Tree, node: u32) -> Option<u32> {
+    let i = r.tool_row(t, node)?
+    let row = r.n.tools.rows[i].node
+    if t.can_focus(row) { .Some(row) } else { .None }
+}
+
 /// The button that `node` is, or is a part of.
 fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if node == NONE { return NONE }
     let id = if t.parents[node.to_u64()] != NONE { t.parents[node.to_u64()] } else { node }
-    for k in [r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose] { if k == id && t.can_focus(k) { return k } }
+    if let_row(r, t, node) is .Some(row) { return row }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
 fn Reader.name_of_button(r: Reader, id: u32) -> str {
     let n = r.n
     if id == n.open.node { n.open.name.clone() }
+    else if id == n.tools.toggle.node { n.tools.toggle.name.clone() }
+    else if id == n.tools.back.node { n.tools.back.name.clone() }
+    else if id == n.tools.shut.node { n.tools.shut.name.clone() }
     else if id == n.bookmarks.node { n.bookmarks.name.clone() }
     else if id == n.thumbnails.node { n.thumbnails.name.clone() }
     else if id == n.fit.node { n.fit.name.clone() }
@@ -220,6 +233,10 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
 
 /// Do what button `id` is for.
 fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
+    if r.tool_row(host.tree, id) is .Some(i) { return r.run_row(mut host, i) }
+    if id == r.n.tools.toggle.node { r.toggle_tools(mut host) }
+    if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
+    if id == r.n.tools.shut.node { r.show_tool(mut host, .None) }
     if id == r.n.open.node || id == r.n.choose { r.wishes.push(.Choose) }
     if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }
     if id == r.n.thumbnails.node { r.pick_tab(mut host, PAGES_TAB) }
@@ -284,6 +301,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }
     if key == KEY_F4 && mods == 0 { return r.toggle_side(mut host) }
     if !ctrl && r.side_key(mut host, key) { return }
+    if !ctrl && r.tools_key(mut host, key) { return }
     let button = r.button_of(host.tree, focused)
     if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) { return r.run(mut host, button) }
     if ctrl { return r.shortcut(mut host, key) }
@@ -354,6 +372,7 @@ fn Reader.leave(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) {
     match key {
         'o' => r.wishes.push(.Choose)
+        'e' => r.toggle_tools(mut host)
         'f' => r.open_find(mut host)
         'c' => r.copy_selection()
         SELECT_ALL => r.select_all()
