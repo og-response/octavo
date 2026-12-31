@@ -1,0 +1,10 @@
+/// The PDF engine: opens a file and reads its pages. It touches no files,
+/// clock or window of its own, so every program hands it bytes.
+Package {
+    name: "octavo"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "pdf", source: .Blood }
+    ]
+}

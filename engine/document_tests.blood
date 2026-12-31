@@ -1,0 +1,77 @@
+namespace octavo
+
+/// A PDF of `bodies`: object 1, the catalog, comes first, and the last one is also the document information.
+pub fn pdf_of(bodies: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.7\n")
+    let offsets: Vec<u64> = []
+    for i in 0..bodies.len() {
+        offsets.push(out.len())
+        out.push_str("${i + 1} 0 obj\n")
+        out.push_str(bodies[i])
+        out.push_str("\nendobj\n")
+    }
+    let xref = out.len()
+    let size = bodies.len() + 1
+    out.push_str("xref\n0 $size\n0000000000 65535 f \n")
+    for at in offsets {
+        let digits = "$at"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str(digits)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size $size /Root 1 0 R /Info ${bodies.len()} 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    out.into_vec()
+}
+
+test "a document gives its pages with their size" {
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
+    ]))?
+    assert d.page_count() == 2
+    assert d.page_size(0) == PageSize { width: 200.0, height: 100.0 }
+    assert d.page_size(1) == PageSize { width: 100.0, height: 200.0 }
+    assert d.title() == .None
+}
+
+test "a page without a box is US Letter" {
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ]))?
+    assert d.page_size(0) == PageSize { width: 612.0, height: 792.0 }
+}
+
+test "a crop box cuts the page, and an empty one is ignored" {
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [150.5 90 10 -5] >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [5 5 5 5] >>",
+    ]))?
+    assert d.page_size(0) == PageSize { width: 140.5, height: 90.0 }
+    assert d.page_size(1) == PageSize { width: 200.0, height: 100.0 }
+}
+
+test "a title reads as UTF-16 and as plain bytes" {
+    let title_of = ["(Report \\351t\\351)", "<FEFF041F0440D83DDE00>", "<1B5D303B6F0A>"]
+    let want = ["Report \u{e9}t\u{e9}", "\u{41f}\u{440}\u{1f600}", " ]0;o "]
+    for i in 0..title_of.len() {
+        let d = Document.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Title ${title_of[i]} >>",
+        ]))?
+        assert (d.title() ?? "") == want[i]
+    }
+}
+
+test "bytes that are no PDF are refused" {
+    let refused = try Document.open(b"hello")
+    assert refused.is_err()
+}

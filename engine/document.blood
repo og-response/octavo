@@ -1,0 +1,82 @@
+/// An open PDF and its pages.
+namespace octavo
+
+pub struct Document {
+    priv file: File
+    priv pages: Vec<pdf.PageInfo>
+}
+
+/// A page as a reader sees it: its crop box in points, already turned.
+@derive(Copy, Eq, Show)
+pub struct PageSize {
+    pub width: f64
+    pub height: f64
+}
+
+/// A file that no page can be read from, with the reason for the user.
+@derive(Eq, Show)
+pub struct Unreadable {
+    pub reason: str
+}
+
+/// US Letter, for a page without a usable box.
+const DEFAULT_BOX: Rect = Rect { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }
+
+/// Read the structure of a PDF. Pages are found now and drawn on demand.
+pub fn Document.open(move data: Vec<u8>) -> Document fails { Unreadable } {
+    try {
+        let file = File.open(move data)?
+        let pages = pdf.collect_pages(file.data, mut file.doc)?
+        Document { file, pages }
+    } catch {
+        e => fail Unreadable { reason: pdf.format_pdf_error(e) }
+    }
+}
+
+pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
+
+/// The version of the format, such as "1.7".
+pub fn Document.version(d: Document) -> str {
+    let v = d.file.doc.version
+    "${v.major}.${v.minor}"
+}
+
+/// The part of the page that shows: the crop box inside the media box.
+fn Document.page_box(mut d: Document, index: u64) -> Rect {
+    let page = d.pages[index]
+    let media = d.box_of(page.inh_mediabox) ?? DEFAULT_BOX
+    let shown = media.intersect(d.box_of(page.inh_cropbox) ?? media)
+    if shown.width() > 0.0 && shown.height() > 0.0 { shown } else { media }
+}
+
+fn Document.box_of(mut d: Document, id: Option<pdf.ObjId>) -> Option<Rect> {
+    let .Some(raw) = id else { return .None }
+    let .Some(array) = d.file.resolve(raw) else { return .None }
+    let .Some(r) = d.file.rect(array) else { return .None }
+    if r.width() > 0.0 && r.height() > 0.0 { .Some(r) } else { .None }
+}
+
+/// How far page `index` is turned clockwise: 0, 90, 180 or 270.
+fn Document.rotation(d: Document, index: u64) -> i64 {
+    let turn = d.pages[index].inh_rotate ?? 0
+    if turn % 90 != 0 { return 0 }
+    (turn % 360 + 360) % 360
+}
+
+/// The size of page `index`, counted from 0. Traps past the last page.
+pub fn Document.page_size(mut d: Document, index: u64) -> PageSize {
+    let r = d.page_box(index)
+    if d.rotation(index) % 180 == 0 {
+        PageSize { width: r.width(), height: r.height() }
+    } else {
+        PageSize { width: r.height(), height: r.width() }
+    }
+}
+
+/// The document's own title, when it has one.
+pub fn Document.title(mut d: Document) -> Option<str> {
+    let .Some((num, _)) = d.file.doc.info_ref else { return .None }
+    let .Some(info) = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok() else { return .None }
+    let .Some(id) = d.file.get(info, "Title") else { return .None }
+    d.file.text(id)
+}

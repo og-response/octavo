@@ -1,0 +1,9 @@
+Package {
+    name: "octavo_cli"
+    version: "0.1.0"
+    entry: "octavo_cli.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "octavo" }
+    ]
+}
