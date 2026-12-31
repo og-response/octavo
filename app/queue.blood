@@ -6,6 +6,11 @@ namespace octavo_app
 
 /// Ask for `wish` now, or once the change that is on its way is answered.
 fn Reader.ask_worker(mut r: Reader, move wish: Wish) {
+    // What was not to be saved was what there was then: a new change is asked about again.
+    if r.discard && (wish is .Change(_) | .Undo | .Redo) {
+        r.discard = false
+        r.after = .None
+    }
     if r.changing || !r.queue.is_empty() { r.queue.push(wish) } else { r.dispatch(wish) }
 }
 
@@ -85,11 +90,27 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
                 .Move { from, to } => {
                     let moved = pages_after([from], by)
                     if moved.is_empty() { return .None }
-                    .Move { from: moved[0], to: kept_page(to, by, last) }
+                    // One place up or down stays a step from where the page is now.
+                    let at = moved[0]
+                    let next = if to == from + 1 {
+                        std.num.min(at + 1, last)
+                    } else if from == to + 1 {
+                        at.saturating_sub(1)
+                    } else {
+                        kept_page(to, by, last)
+                    }
+                    if next == at { return .None }
+                    .Move { from: at, to: next }
                 }
                 .Place { item, asset } => {
+                    // Where it was put is gone with its page, or has turned under it.
+                    if by is .Some(.Rotate { pages, .. }) && pages.contains(item.page) { return .None }
                     let i = item.clone()
-                    i.page = kept_page(i.page, by, last)
+                    if by is .Some(change) {
+                        let .Some(page) = page_after(i.page, change) else { return .None }
+                        i.page = page
+                    }
+                    i.page = std.num.min(i.page, last)
                     .Place { item: i, asset: asset.clone() }
                 }
                 .Update(item) => {
@@ -177,6 +198,11 @@ fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         return
     }
     if r.saving || r.exporting { return }
+    // A text typed since "Don't save" is a change too, and calls off what waited.
+    if r.discard {
+        r.end_writing(mut host, true)
+        if r.after is .None { return }
+    }
     if !r.discard {
         r.end_writing(mut host, true)
         if r.changing || !r.queue.is_empty() { return }
