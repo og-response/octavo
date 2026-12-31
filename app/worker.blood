@@ -33,6 +33,8 @@ enum Ask {
     Redo
     /// Whether a signed file may lose its signature to the next save.
     Erase(bool)
+    /// The extraction to this path may leave a signature behind.
+    LoseSignature(str)
     Save { path: str, fresh: bool, flatten: bool }
     /// The next save may write over what another program saved there.
     Overwrite(str)
@@ -64,6 +66,10 @@ enum Told {
     SavedWithRemains { path: str, why: str }
     /// Nothing is written yet: erasing what was removed breaks the signature.
     AskErase { path: str, fresh: bool }
+    /// Nothing is written yet: fixing into the page breaks the signature.
+    AskFix { path: str, fresh: bool }
+    /// Nothing is written yet: extracted pages are not signed.
+    AskPart { path: str, pages: Vec<u64>, fresh: bool, source: str }
     Saved(str)
     /// Nothing is written: the file is not the one that was opened.
     AskOverwrite { path: str }
@@ -113,6 +119,8 @@ struct Worker {
     stamp: u64
     /// The answer to `AskErase`, for the next save.
     erase: Option<bool> = .None
+    /// The answer to `AskPart`, for the extraction to this path.
+    unsigned: Option<str> = .None
     /// Pages of which text blocks or links are to be listed.
     wanted: Vec<Listed>
 }
@@ -199,6 +207,10 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         }
         .Erase(erase) => {
             w.erase = .Some(erase)
+            .None
+        }
+        .LoseSignature(path) => {
+            w.unsigned = .Some(path.clone())
             .None
         }
         .Extract { path, pages, fresh, source } => .Some(w.extract(path, pages, ExtractHow { fresh, source }))

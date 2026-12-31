@@ -141,7 +141,7 @@ fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // The question about the signature is answered first.
-    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
+    if r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_) { return }
     // A text that is still being typed counts, once it is on its page.
     r.end_writing(mut host, true)
     if r.after == .Some(.Quit) {

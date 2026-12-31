@@ -47,6 +47,7 @@ fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to ${r.name}?", ["Otherwise they are lost.", ""])
     place_question(mut host, r.n.over, r.over_ask is .Some(_), "The file changed on disk", ["Another program saved it since.", "Replacing it loses those changes."])
     place_question(mut host, r.n.erase, r.erase_ask is .Some(_), "Erase removed content?", ["Erasing breaks the signature.", "Keeping leaves it in the file."])
+    r.place_unsigned(mut host)
 }
 
 fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str, body: [str; 2]) {
@@ -78,8 +79,13 @@ fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str
 fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     let erases = r.erase_ask is .Some(_)
     let over = r.over_ask is .Some(_)
-    let a = if erases { r.n.erase } else if over { r.n.over } else { r.n.ask }
-    let buttons = [a.save, a.drop, a.cancel]
+    let signs = r.sign_ask is .Some(_)
+    let part = r.sign_ask is .Some(.Part { .. })
+    let a = if part { r.n.part } else if signs { r.n.fix } else if erases { r.n.erase } else if over { r.n.over } else { r.n.ask }
+    // Extracting has no third way.
+    let buttons: Vec<u32> = [a.save, a.drop, a.cancel]
+    if part { buttons = [a.save, a.cancel] }
+    let n_buttons = buttons.len()
     let chosen: Option<u64> = .None
     if e is .KeyDown { .. } { r.by_key = true }
     if e is .PointerDown { .. } { r.by_key = false }
@@ -95,19 +101,20 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
             }
         }
         .KeyDown { key, mods, .. } => {
-            if key == ovel.input.KEY_ESCAPE { chosen = .Some(2) }
+            if key == ovel.input.KEY_ESCAPE { chosen = .Some(n_buttons - 1) }
             let at: u64 = 0
             for i in 0..buttons.len() { if host.input.focused == buttons[i] { at = i } }
             if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE { chosen = .Some(at) }
             let back = key == ovel.input.KEY_LEFT || key == ovel.input.KEY_TAB && (mods & ovel.input.MOD_SHIFT) != 0
             if key == ovel.input.KEY_TAB || key == ovel.input.KEY_LEFT || key == ovel.input.KEY_RIGHT {
-                host.input.focus(buttons[(at + if back { 2 } else { 1 }) % 3])
+                host.input.focus(buttons[(at + if back { n_buttons - 1 } else { 1 }) % n_buttons])
             }
         }
         _ => {}
     }
-    let .Some(which) = chosen else { return }
-    if erases { r.answer_erase(mut host, which) } else if over { r.answer_overwrite(mut host, which) } else { r.answer_confirm(mut host, which) }
+    let .Some(picked) = chosen else { return }
+    let which: u64 = if buttons[picked] == a.save { 0 } else if buttons[picked] == a.drop { 1 } else { 2 }
+    if signs { r.answer_unsigned(mut host, which) } else if erases { r.answer_erase(mut host, which) } else if over { r.answer_overwrite(mut host, which) } else { r.answer_confirm(mut host, which) }
 }
 
 /// Another program saved the file: the save waits for an answer.

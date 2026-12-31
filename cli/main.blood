@@ -2,6 +2,9 @@
 /// `octavo export` writes pages in another format, and the other commands change a PDF.
 namespace octavo_cli
 
+/// Lets a command go on that loses a signature; it stands last.
+const BREAK_SIGNATURE: str = "--break-signature"
+
 const USAGE: str = """
     usage: octavo info FILE
            octavo text FILE [PAGE]
@@ -35,10 +38,15 @@ const USAGE: str = """
            octavo export FILE OUT [--pages FIRST[-LAST]] [--dpi N]
     PAGES are such as 1,4-6, or all for the marks. X and Y are points from the top left corner.
     OUT ends in .png, .txt, .html, .rtf, .docx or .pptx, which names the format.
+    A command that would break a digital signature, or replace a signed file, is
+    refused unless --break-signature stands at its end.
     """
 
 @derive(Copy)
 struct Usage {}
+
+/// Not done: a signature would be lost.
+struct Signed { path: str, how: str }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
@@ -62,6 +70,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         std.sys.IoError { path, kind } => {
             std.sys.Stdio.eprintln("octavo: $path: $kind")
+            1
+        }
+        Signed { path, how } => {
+            std.sys.Stdio.eprintln("octavo: $path $how; add $BREAK_SIGNATURE to go on")
             1
         }
         octavo_export.Failed { reason } => {

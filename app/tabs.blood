@@ -201,7 +201,7 @@ fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.E
         t.furnish()
     }
     let at = t.at
-    let asks = t.list[at].reader.confirm is .Some(_) || t.list[at].reader.erase_ask is .Some(_) || t.list[at].reader.over_ask is .Some(_)
+    let asks = t.list[at].reader.confirm is .Some(_) || t.list[at].reader.erase_ask is .Some(_) || t.list[at].reader.over_ask is .Some(_) || t.list[at].reader.sign_ask is .Some(_)
     if e is .File(path) {
         // The answer of a dialog goes to the tab that asked for it.
         if path.lower().ends_with(".pdf") && t.index_of(t.asked_insert) is .Some(i) && t.list[i].reader.inserting {

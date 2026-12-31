@@ -47,3 +47,60 @@ test "a check box takes the value that the list of fields shows for it" {
 test "text of a file is printed with nothing that steers a terminal" {
     assert printable("a\u{1B}[2J\u{9B}b\tc\nd") == "a [2J b c d"
 }
+
+/// Two pages, and a signature in the form.
+fn signed_file() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /FT /Sig /T (s) /V 6 0 R >>",
+        "<< /Type /Sig >>",
+    ])
+}
+
+fn run(args: [str]) -> bool needs { octavo.SystemFonts, std.sys.Fs } {
+    let owned: Vec<str> = []
+    for a in args { owned.push(a.clone()) }
+    let done: Option<()> = try edit(owned)
+    done is .Some(_)
+}
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read(path)?.len() }
+
+test "a command that breaks a signature is refused unless it is asked for" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", signed_file())?
+        let tried: [[str; 4]; 3] = [["compact", "a.pdf", "b.pdf", ""], ["flatten", "a.pdf", "b.pdf", ""], ["extract", "a.pdf", "b.pdf", "1"]]
+        for k in 0..tried.len() {
+            let args: Vec<str> = [w.clone() for w in tried[k] if !w.is_empty()]
+            let done: Option<()> = try edit(args)
+            assert done is .None
+            assert !std.sys.Fs.exists("b.pdf")?
+        }
+        assert !run(["compact", "a.pdf", "a.pdf"])
+        assert size_of("a.pdf")? == signed_file().len()
+        assert run(["compact", "a.pdf", "b.pdf", "--break-signature"])
+        assert run(["flatten", "a.pdf", "b.pdf", "--break-signature"])
+        assert run(["extract", "a.pdf", "b.pdf", "1", "--break-signature"])
+    }
+}
+
+test "a change that keeps a signature needs no asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", signed_file())?
+        assert run(["rotate", "a.pdf", "a.pdf", "1", "90"])
+        assert size_of("a.pdf")? > signed_file().len()
+    }
+}
+
+test "a signed file is not replaced by another one without asking" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("signed.pdf", signed_file())?
+        std.sys.Fs.write("plain.pdf", check_box_file())?
+        assert !run(["rotate", "plain.pdf", "signed.pdf", "1", "90"])
+        assert size_of("signed.pdf")? == signed_file().len()
+        assert run(["rotate", "plain.pdf", "signed.pdf", "1", "90", "--break-signature"])
+    }
+}

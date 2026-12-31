@@ -44,6 +44,8 @@ enum Wish {
     Blocks(u64)
     /// The answer about the signature, for the save that follows.
     Erase(bool)
+    /// The answer to the question before an extraction.
+    LoseSignature(str)
     Overwrite(str)
     Links(u64)
     /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
@@ -164,6 +166,8 @@ struct Reader {
     erase_ask: Option<(str, bool)> = .None
     /// The save that waits to hear whether another program's one may go.
     over_ask: Option<str> = .None
+    /// What waits to hear whether a signature may be lost.
+    sign_ask: Option<SignAsk> = .None
     /// The items as the worker last told them.
     told_items: Vec<Item> = []
     /// Where the link under the pointer leads, empty over none.
@@ -461,6 +465,7 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.confirm = .None
     r.erase_ask = .None
     r.over_ask = .None
+    r.sign_ask = .None
     r.told_items.clear()
     r.over_link = ""
     r.after = .None
@@ -619,6 +624,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
         .AskOverwrite { path } => r.ask_overwrite(mut host, path)
+        .AskFix { path, fresh } => r.ask_fix(mut host, path, fresh)
+        .AskPart { path, pages, fresh, source } => r.ask_part(mut host, SignAsk.Part { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() })
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

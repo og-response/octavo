@@ -178,6 +178,12 @@ fn Reader.follow_pages(mut r: Reader, by: Option<Change>) {
             r.say(.Bad, "Not done: the pages changed first.", .None)
         }
     }
+    if std.mem.replace(mut r.sign_ask, .None) is .Some(asked) {
+        r.sign_ask = .Some(match asked {
+            .Part { path, pages, fresh, source } => SignAsk.Part { path: path.clone(), pages: pages_after(pages, by), fresh, source: source.clone() }
+            .Fix { path, fresh } => SignAsk.Fix { path: path.clone(), fresh }
+        })
+    }
     if std.mem.replace(mut r.asking, .None) is .Some(purpose) {
         r.asking = .Some(match purpose {
             .Extract(pages) => Purpose.Extract(pages_after(pages, by))
@@ -209,7 +215,7 @@ fn Reader.apply_here(mut r: Reader, change: Change) {
 /// the user asked to be saved is saved first, and saved again when it changed
 /// meanwhile.
 fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    if r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
+    if r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_) { return }
     let .Some(after) = r.after.clone() else {
         if r.save_again && !r.saving && !r.changing && r.queue.is_empty() {
             r.save_again = false

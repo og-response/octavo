@@ -35,6 +35,8 @@ fn pump(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Wish
                 .Undo => .Some(.Undo)
                 .Redo => .Some(.Redo)
                 .Erase(erase) => .Some(.Erase(erase))
+                .LoseSignature(path) => .Some(.LoseSignature(path.clone()))
+                .Extract { path, pages, fresh, source } => .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() })
                 .Overwrite(path) => .Some(.Overwrite(path.clone()))
                 .Save { path, fresh, flatten } => .Some(.Save { path: path.clone(), fresh, flatten })
                 .Draw { .. } | .Title(_) | .Read(_) | .Thumbs(_) => .None

@@ -191,10 +191,13 @@ fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.Sy
 fn write_shown(mut s: Session, path: str, how: SaveHow, choice: Option<bool>) -> Told needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError } {
     let (bytes, _) = s.display()?
     let removed = s.removed()
-    if removed && choice is .None {
+    if how.flatten && choice != .Some(true) || removed && choice is .None {
         // The page that shows the signature may be gone by now.
         let e = octavo.Editor.open(s.original())?
-        if e.is_signed() { return .AskErase { path: path.clone(), fresh: how.fresh } }
+        if e.is_signed() {
+            if how.flatten { return .AskFix { path: path.clone(), fresh: how.fresh } }
+            return .AskErase { path: path.clone(), fresh: how.fresh }
+        }
     }
     let keep = removed && choice == .Some(false)
     if !how.flatten && (!removed || keep) {
@@ -256,12 +259,19 @@ fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> To
     let ExtractHow { fresh, source } = how
     if same_file(path, source) { return .Exported(.Err("${name_of(path)} is the document itself, choose another name.")) }
     if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
+    let allowed = std.mem.replace(mut w.unsigned, .None) == .Some(path.clone())
     let s = w.session()
+    // `false`: nothing is written, the user is asked first.
     let result: Result<bool, str> = try {
-        let (bytes, _) = s.display()?
-        let e = octavo.Editor.open(move bytes)?
-        std.sys.Fs.write_atomic(path, e.extract(pages)?)?
-        .Ok(true)
+        let opened = octavo.Editor.open(s.original())?
+        if !allowed && opened.is_signed() {
+            .Ok(false)
+        } else {
+            let (bytes, _) = s.display()?
+            let e = octavo.Editor.open(move bytes)?
+            std.sys.Fs.write_atomic(path, e.extract(pages)?)?
+            .Ok(true)
+        }
     } catch {
         std.sys.IoError { kind, .. } => .Err("It could not be written: $kind")
         octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
@@ -269,7 +279,10 @@ fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> To
     }
     w.session = .Some(s)
     match result {
-        .Ok(_) => .Exported(.Ok(Exported { path: path.clone(), files: 1, left_out: false }))
+        .Ok(done) => {
+            if !done { return .AskPart { path: path.clone(), pages: pages.to_vec(), fresh, source: source.clone() } }
+            .Exported(.Ok(Exported { path: path.clone(), files: 1, left_out: false }))
+        }
         .Err(reason) => .Exported(.Err(reason))
     }
 }

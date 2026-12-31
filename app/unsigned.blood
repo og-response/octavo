@@ -1,0 +1,86 @@
+/// The questions before a signature is lost by fixing into the page or by
+/// extracting pages.
+namespace octavo_app
+
+enum SignAsk {
+    /// A save that fixes boxes and items into the page.
+    Fix { path: str, fresh: bool }
+    /// Pages that are to be written to a file of their own.
+    Part { path: str, pages: Vec<u64>, fresh: bool, source: str }
+}
+
+fn Reader.place_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let part = r.sign_ask is .Some(.Part { .. })
+    place_question(mut host, r.n.fix, r.sign_ask is .Some(.Fix { .. }), "Fix into page and save?", ["Fixing breaks the signature.", "Without it, the signature holds."])
+    place_question(mut host, r.n.part, part, "Extract from a signed file?", ["The new file is not signed.", "This one stays as it is."])
+    host.tree.set_visible(r.n.part.drop, false)
+    if !part { return }
+    // Its two buttons stand side by side.
+    let a = r.n.part
+    let x = host.tree.x[a.cancel.to_u64()] - 4.0 - host.tree.w[a.save.to_u64()]
+    host.tree.move_to(a.save, x, host.tree.y[a.cancel.to_u64()])
+    ring_round(mut host.tree, a.ring, a.lost)
+}
+
+fn Reader.open_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, move ask: SignAsk) {
+    r.sign_ask = .Some(ask)
+    r.card = .None
+    r.dialog = .None
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_confirm(mut host)
+}
+
+/// The save waits for an answer, so nothing else is written meanwhile.
+fn Reader.ask_fix(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str, fresh: bool) {
+    r.saving = true
+    // Asked to close meanwhile: this question comes first, and saving was meant.
+    if std.mem.replace(mut r.confirm, .None) is .Some(after) {
+        r.after = .Some(after)
+        r.keeping = true
+        r.discard = false
+    }
+    r.open_unsigned(mut host, .Fix { path: path.clone(), fresh })
+    // Enter keeps the signature.
+    host.input.focus(r.n.fix.drop)
+}
+
+fn Reader.ask_part(mut r: Reader, mut host: ovel.host.HeadlessHost, move ask: SignAsk) {
+    // Asked to close meanwhile: that is asked for again after this.
+    if r.confirm is .Some(_) {
+        r.confirm = .None
+        r.after = .None
+    }
+    r.open_unsigned(mut host, ask)
+    // Enter loses nothing.
+    host.input.focus(r.n.part.cancel)
+}
+
+/// Button `which`: 0 goes on, 1 saves without fixing, 2 does nothing.
+fn Reader.answer_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
+    let .Some(ask) = std.mem.replace(mut r.sign_ask, .None) else { return }
+    host.input.focus(NONE)
+    r.place_confirm(mut host)
+    match ask {
+        .Fix { path, fresh } => {
+            if which > 1 {
+                r.saving = false
+                r.save_again = false
+                r.after = .None
+                return r.say(.Done, "Not saved", .None)
+            }
+            if which == 0 { r.ask_worker(.Erase(true)) } else { r.flatten = false }
+            r.ask_worker(.Save { path: path.clone(), fresh, flatten: r.flatten })
+        }
+        .Part { path, pages, fresh, source } => {
+            if which == 0 && !pages.is_empty() {
+                r.ask_worker(.LoseSignature(path.clone()))
+                return r.ask_worker(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() })
+            }
+            r.exporting = false
+            r.say(.Done, "Not extracted", .None)
+            r.proceed(mut host)
+        }
+    }
+}
