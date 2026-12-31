@@ -93,3 +93,28 @@ test "links are added, listed with where they lead, and taken away" {
         assert (try e.add_link(0, area, .Other)).is_err()
     }
 }
+
+test "the pages of another file come in with their links and fields" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        e.insert_pages(1, two_pages("b"), [])?
+        let out = e.save()?
+        assert page_words(out, 0)? == "One" && page_words(out, 1)? == "One" && page_words(out, 2)? == "Two" && page_words(out, 3)? == "Two"
+        let joined = Editor.open(out)?
+        assert joined.page_count() == 4
+        let names = [f.name.clone() for f in move joined.fields()]
+        assert names == ["a", "b"]
+        // The named place of the other file leads to its own page.
+        assert joined.links(1)?[0].target == .Page(2)
+        assert joined.links(0)?[0].target == .Page(3)
+        let small = joined.save_compact()?
+        assert page_words(small, 2)? == "Two"
+        assert (try e.insert_pages(0, two_pages("a"), [1])).is_err()
+        assert (try e.insert_pages(0, two_pages("c"), [5])).is_err()
+        assert (try e.insert_pages(0, std.bytes.of_str("not a pdf"), [])).is_err()
+        assert e.page_count() == 4
+        // One page, without the field that stands on the other.
+        e.insert_pages(4, two_pages("a"), [0])?
+        assert e.page_count() == 5
+    }
+}
