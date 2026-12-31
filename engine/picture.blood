@@ -93,6 +93,8 @@ fn load_picture(mut file: File, id: pdf.ObjId, head: PictureHead, width: u64, he
             if mask_head.space.components() == 1 && load_pixels(mut file, m, mask_head, [], width, height, mut steps) is .Some(cover) {
                 let matte = file.number_list(m, "Matte")
                 if matte.len() == head.space.components() { picture = picture.without_matte(cover, head.space.pixel(matte)) }
+                // Both take the larger size, which a mask may only claim to have.
+                file.unpacked += std.num.max(picture.width, cover.width) * std.num.max(picture.height, cover.height) * 4
                 return .Some(picture.cut(cover, mask_head.stencil))
             }
         }
@@ -107,10 +109,17 @@ fn load_pixels(mut file: File, id: pdf.ObjId, head: PictureHead, key: [f64], wid
     let .Some(data) = file.decode(id) else { return .None }
     match data.coding {
         .Plain => .Some(read_samples(head, data.bytes, key, w, h, mut steps))
+<<<<<<< HEAD
         .Jpeg => read_jpeg(head, data.bytes, key, w, h, mut steps)
         .Fax => {
             let params = FaxParams.load(mut file, data.params)
             .Some(read_fax(head, data.bytes, params, key, w, h, mut steps))
+=======
+        .Jpeg => {
+            // Decoding makes all of it, however few bytes it came from.
+            file.unpacked += head.width * head.height * head.space.components()
+            read_jpeg(head, data.bytes, key, w, h, mut steps)
+>>>>>>> draw-images
         }
         _ => .None
     }

@@ -38,7 +38,7 @@ struct PictureCache {
 
 const MAX_CACHE_BYTES: u64 = 67_108_864
 /// Bytes that the streams of one page unpack to, before its pictures are left out.
-const MAX_UNPACKED: u64 = 1_073_741_824
+pub const MAX_UNPACKED: u64 = 1_073_741_824
 /// Pixels of one picture that is drawn. It gets coarser above that.
 const MAX_SHOWN_PIXELS: u64 = 134_217_728
 

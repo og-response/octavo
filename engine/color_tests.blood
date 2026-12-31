@@ -7,6 +7,12 @@ fn file_with(body: str) -> (File, pdf.ObjId) fails { pdf.Error } {
     (move f, id)
 }
 
+fn file_with_more(body: str, more: str) -> (File, pdf.ObjId) fails { pdf.Error } {
+    let f = File.open(pdf_of(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", body.clone(), more.clone()]))?
+    let id = pdf.get_obj(f.data, mut f.doc, 3)?
+    (move f, id)
+}
+
 /// The first `n` numbers of a function for `input`.
 fn results(body: str, input: [f64], n: u64) -> Vec<f64> fails { pdf.Error, std.NotFound } {
     let (file, id) = file_with(body)?
@@ -50,6 +56,13 @@ test "a program branches, keeps its stack and always ends" {
 
 test "a program of unknown words is no function" {
     let (file, id) = file_with(stream_of("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ 1 while }"))?
+    assert Function.load(mut file, id) is .None
+}
+
+test "parts that unpack the same large stream again and again are no function" {
+    let program = stream_of("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop 0 ${" ".repeat(1_000_000)}}")
+    let parts = "<< /FunctionType 3 /Domain [0 1] /Bounds [${"0 ".repeat(9)}] /Encode [${"0 1 ".repeat(10)}] /Functions [${"4 0 R ".repeat(10)}] >>"
+    let (file, id) = file_with_more(parts, program)?
     assert Function.load(mut file, id) is .None
 }
 
