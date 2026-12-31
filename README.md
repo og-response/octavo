@@ -54,7 +54,8 @@ A wide window opens the tools with a file, and the button beside the folder in t
 
 - **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
-- **Edit PDF** rotates, deletes, inserts, extracts and moves pages, also by dragging their small pictures, and adds text and pictures.
+- **Edit PDF** has a row of buttons that rotate, insert, extract and delete pages, moves pages, and adds text and pictures.
+- **Organize pages**, also in the View menu, shows all pages at once: pick them with a click, Ctrl or Shift, drag one to another place, rotate or delete them. A double click or Enter opens a page.
 
 Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file, so what was deleted is still inside it; extracting the pages to a new file leaves it behind.
 

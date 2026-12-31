@@ -203,6 +203,12 @@ struct Reader {
     size: f64
     /// The pages are shown as a grid to put in order.
     organizing: bool
+    /// How far the grid is scrolled, the page the keys are on, the one that a
+    /// range starts at, and a page that is dragged.
+    org_scroll: f32
+    org_at: u64
+    org_from: u64
+    org_drag: Option<PageDrag>
 }
 
 @derive(Copy)
@@ -298,6 +304,10 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         face: 0
         size: TEXT_SIZE
         organizing: false
+        org_scroll: 0.0
+        org_at: 0
+        org_from: 0
+        org_drag: .None
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -388,6 +398,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.pen.clear()
     r.panning = .None
     r.organizing = false
+    r.org_scroll = 0.0
+    r.org_drag = .None
     r.fields.clear()
     r.flatten = false
     r.queue.clear()
@@ -471,7 +483,9 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
-        .Thumb { want, picture } => r.show_thumb(mut host, want, move picture)
+        .Thumb { want, picture } => {
+            if r.organizing { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
+        }
         .Outline(entries) => r.show_outline(mut host, move entries)
         .Read { page, text } => {
             r.reading = [p for p in r.reading if p != page]

@@ -51,6 +51,7 @@ enum Deed {
     Erase
     NextField
     Find
+    Organize
 }
 
 /// A row as it is now.
@@ -263,6 +264,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             entry(.Show(.Edit), .Edit, "Edit PDF"),
             gap(),
             head("Document"),
+            keyed(.Organize, .Pictures, "Organize pages", "", true),
             keyed(.Find, .Lines, "Find text", "Ctrl+F", true),
             keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
             keyed(.SaveAs, .Document, "Save as…", "", true),
@@ -293,10 +295,23 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let x = if deeper { BUTTON + 6.0 } else { 7.0 }
         let _ = write_note(mut host.tree, r.n.tools.heading, tool_title(under), x, BAR + (HEAD - ovel.widgets.text_height(host.tree, 1)) / 2.0, wide - x - BUTTON - 5.0)
     }
-    let view_h = (h - BELOW).max(1.0)
-    let _ = host.tree.set_rect(r.n.tools.view, 0.0, BELOW, (wide - 0.5).max(1.0), view_h)
+    // The page buttons stand over the rows of the Edit tool.
+    let paged = on && under == .Edit
+    for i in 0..STRIP_DEEDS.len() {
+        let (node, icon) = (r.n.org.strip[i].node, r.n.org.strip[i].icon)
+        host.tree.set_visible(node, paged)
+        host.tree.set_visible(icon, paged)
+        if !paged { continue }
+        let step = ((wide - 8.0) / STRIP_DEEDS.len().to_f32()).min(BUTTON + 4.0)
+        r.n.org.strip[i].move_to(mut host.tree, 4.0 + i.to_f32() * step, BELOW + 2.0)
+        let enabled = r.deed_can(STRIP_DEEDS[i])
+        r.n.org.strip[i].set_enabled(mut host.tree, theme, enabled)
+    }
+    let below = if paged { BELOW + PAGE_STRIP } else { BELOW }
+    let view_h = (h - below).max(1.0)
+    let _ = host.tree.set_rect(r.n.tools.view, 0.0, below, (wide - 0.5).max(1.0), view_h)
     r.n.tools.scroll = r.n.tools.scroll.min(rows_height(r.n.tools.entries) - view_h).max(0.0)
-    let y = BELOW + 2.0 - r.n.tools.scroll
+    let y = below + 2.0 - r.n.tools.scroll
     let line = ovel.widgets.text_height(host.tree, 1)
     for i in 0..TOOL_ROWS {
         let row = r.n.tools.rows[i].node
@@ -362,6 +377,7 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
     match deed {
         .Gap | .Head => {}
         .Find => r.open_find(mut host)
+        .Organize => r.organize(mut host)
         .Show(tool) => r.show_tool(mut host, .Some(tool))
         .Export(x) => r.start_export(host, x)
         .Undo => r.undo()

@@ -1,0 +1,43 @@
+namespace octavo_app
+
+fn moves(wishes: [Wish]) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for w in wishes { if w is .Change(c) { out.push(c.clone()) } }
+    out
+}
+
+test "the grid picks pages, drags one to another place and deletes the picked ones" {
+    let h = small_window()
+    let r = reading(mut h, 500)
+    r.organize(mut h)
+    r.settle(mut h)
+    assert h.tree.shown(r.n.org.back) && h.tree.shown(r.n.org.cells[0].back)
+    let asked = 0u64
+    for w in r.wishes { if w is .Thumbs(list) { asked = list.len() } }
+    // Only what shows is drawn, however long the file is.
+    assert asked > 0 && asked < 40
+    r.wishes.clear()
+    let (first, third) = (r.n.org.cells[0].back.to_u64(), r.n.org.cells[2].back.to_u64())
+    let (x, y) = (h.tree.x[first] + 10.0, h.tree.y[first] + 10.0)
+    r.press_at(mut h, x, y)
+    let to = h.tree.x[third] + h.tree.w[third] - 4.0
+    r.on_event(mut h, .PointerMove { x: to, y })
+    assert h.tree.shown(r.n.org.line)
+    r.on_event(mut h, .PointerUp { x: to, y, button: .Left, mods: 0 })
+    assert moves(r.wishes) == [.Move { from: 0, to: 2 }]
+}
+
+test "the keys of the grid pick, delete and leave it" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, ovel.input.MOD_SHIFT)
+    assert r.marks == [1, 2]
+    r.wishes.clear()
+    r.press_key(mut h, ovel.input.KEY_DELETE, 0)
+    assert moves(r.wishes) == [.Delete([1, 2])]
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert !r.organizing && !h.tree.shown(r.n.org.back)
+}

@@ -12,7 +12,6 @@ enum After {
 fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
     let pages = r.targets()
     let many = pages.len() > 1
-    let one = if many { "${pages.len()} pages" } else { "page" }
     let page = if pages.is_empty() { 0 } else { pages[0] }
     let count = r.sheets.sizes.len()
     let rows: Vec<Entry> = [
@@ -25,11 +24,7 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
         putting(r, .Image, .Picture, "Add image"),
         gap(),
         head("Pages"),
-        keyed(.Turn(false), .TurnLeft, "Rotate left", "", true),
-        keyed(.Turn(true), .TurnRight, "Rotate right", "", true),
-        keyed(.Remove, .Remove, "Delete $one", "", pages.len() < count),
-        keyed(.Blank, .Sheet, "Insert blank page", "", true),
-        keyed(.Extract, .Document, "Extract $one…", "", true),
+        keyed(.Organize, .Pictures, "Organize pages", "", true),
         keyed(.Shift(false), .Up, "Move page up", "", !many && page > 0),
         keyed(.Shift(true), .Down, "Move page down", "", !many && page + 1 < count),
         gap(),
@@ -188,6 +183,8 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     // A drawing is not picked: the next stroke is to start anywhere.
     if c.chosen != 0 && r.picked == 0 && r.placing != .Some(.Draw) { r.picked = c.chosen }
     let Changed { sizes, show, .. } = move c
+    // In the grid the pages that were picked stay picked, where they are now.
+    let picked: Vec<u64> = if !r.organizing { [] } else if by is .Some(.Rotate { pages, .. }) { [p for p in pages] } else if by is .Some(.Move { to, .. }) { [to] } else { [] }
     let same_pages = show is .None && sizes == r.sheets.sizes && !(by is .Some(.Delete(_) | .Move { .. } | .InsertBlank(_)))
     r.sheets = Sheets.new(move sizes)
     r.sheets.zoom = zoom
@@ -212,6 +209,13 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.grasp = .None
     if r.find.open { r.close_find(mut host) }
     if !same_pages { r.drop_outline(mut host) }
+    if r.organizing {
+        // The numbers of the pages may mean other pages now.
+        for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
+        r.thumbs.clear()
+        r.marks = picked
+        r.org_drag = .None
+    }
     r.side_ready = false
     r.refit(host)
     r.scroll_to(host, r.x, r.sheets.top(r.at) + under)

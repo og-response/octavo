@@ -29,6 +29,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.choosing_event(mut host, e)
         return r.settle(mut host)
     }
+    if r.organizing && is_input(e) && r.organize_event(mut host, e) { return r.settle(mut host) }
     match e {
         .PointerMove { x, y } => {
             match host.input.pointer_move(host.tree, x, y) {
@@ -148,6 +149,8 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
+    if r.strip_deed(id) is .Some(_) { return id }
+    if r.strip_deed(node) is .Some(_) { return node }
     for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
@@ -177,6 +180,7 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.undo.node { n.undo.name.clone() }
     else if id == n.redo.node { n.redo.name.clone() }
     else if r.palette_tool(id) is .Some(tool) { palette_name(tool) }
+    else if r.strip_deed(id) is .Some(d) { deed_name(d) }
     else { "" }
 }
 
@@ -338,6 +342,10 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let id = r.button_of(host.tree, node)
     if std.mem.replace(mut r.marking, false) && id == NONE { return }
     if r.palette_tool(id) is .Some(tool) { return r.take_tool(mut host, tool) }
+    if r.strip_deed(id) is .Some(d) {
+        if r.deed_can(d) { r.run_deed(mut host, d) }
+        return
+    }
     if id != NONE { r.run(mut host, id) } else { let _ = r.click_side(mut host, node) }
 }
 
@@ -441,7 +449,13 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if !ctrl && r.side_key(mut host, key) { return }
     if !ctrl && r.tools_key(mut host, key) { return }
     let button = r.button_of(host.tree, focused)
-    if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) { return r.run(mut host, button) }
+    if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) {
+        if r.strip_deed(button) is .Some(d) {
+            if r.deed_can(d) { r.run_deed(mut host, d) }
+            return
+        }
+        return r.run(mut host, button)
+    }
     if ctrl { return r.shortcut(mut host, key, (mods & ovel.input.MOD_SHIFT) != 0) }
     let (_, h) = r.view_size(host)
     let shift = (mods & ovel.input.MOD_SHIFT) != 0
@@ -580,4 +594,10 @@ fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, sh
         ovel.input.KEY_END => { let (_, most) = r.most(host); r.scroll_to(host, r.x, most) }
         _ => {}
     }
+}
+
+/// What the page button `node` of the Edit tool does.
+fn Reader.strip_deed(r: Reader, node: u32) -> Option<Deed> {
+    for i in 0..r.n.org.strip.len() { if r.n.org.strip[i].node == node { return .Some(STRIP_DEEDS[i]) } }
+    .None
 }

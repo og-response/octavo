@@ -25,6 +25,7 @@ enum Act {
     Tools
     Thumbs
     Bookmarks
+    Organize
     ZoomIn
     ZoomOut
     FitWidth
@@ -84,6 +85,7 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Tools, "Tools", "Ctrl+E"),
             cmd(.Thumbs, "Page thumbnails", "F4"),
             cmd(.Bookmarks, "Bookmarks", ""),
+            cmd(.Organize, "Organize pages", ""),
             rule(),
             cmd(.ZoomIn, "Zoom in", "Ctrl++"),
             cmd(.ZoomOut, "Zoom out", "Ctrl+-"),
@@ -263,6 +265,7 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .Tools => r.toggle_tools(mut host)
         .Thumbs => r.pick_tab(mut host, PAGES_TAB)
         .Bookmarks => r.pick_tab(mut host, OUTLINE_TAB)
+        .Organize => r.organize(mut host)
         .ZoomIn => r.step_zoom(host, true)
         .ZoomOut => r.step_zoom(host, false)
         .Actual => r.pick_zoom(host, 5)

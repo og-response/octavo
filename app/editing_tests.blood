@@ -23,7 +23,7 @@ test "the edit tool changes the page that one reads, one change at a time" {
     r.show_tool(mut h, .Some(.Edit))
     r.settle(mut h)
     r.wishes.clear()
-    assert r.pick_row(mut h, "Rotate right")
+    r.click_on(mut h, r.n.org.strip[1].node)
     assert r.changes() == [.Rotate { pages: [0], degrees: 90 }]
     // The next one waits for the answer, and then goes.
     r.delete_pages()
