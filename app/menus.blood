@@ -271,7 +271,7 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .Hold(moves) => r.take_tool(mut host, if moves { .Hand } else { .Select })
         .Open => r.wishes.push(.Choose)
         .Save => r.save(mut host)
-        .SaveAs => r.save_as()
+        .SaveAs => r.save_as(mut host)
         .Export(x) => r.start_export(host, x)
         .Extract => r.extract_pages()
         .CloseTab => r.close_tab(mut host)

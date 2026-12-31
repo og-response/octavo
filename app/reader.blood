@@ -44,6 +44,7 @@ enum Wish {
     Blocks(u64)
     /// The answer about the signature, for the save that follows.
     Erase(bool)
+    Overwrite(str)
     Links(u64)
     /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
     ChooseInsert
@@ -161,6 +162,10 @@ struct Reader {
     /// The path of a save that waits to hear what may break the signature, and
     /// whether it must be a new file.
     erase_ask: Option<(str, bool)> = .None
+    /// The save that waits to hear whether another program's one may go.
+    over_ask: Option<str> = .None
+    /// The items as the worker last told them.
+    told_items: Vec<Item> = []
     /// Where the link under the pointer leads, empty over none.
     over_link: str = ""
     /// The window has had the keys again since the dialog for a file to insert.
@@ -455,6 +460,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.stamp = 0
     r.confirm = .None
     r.erase_ask = .None
+    r.over_ask = .None
+    r.told_items.clear()
     r.over_link = ""
     r.after = .None
     r.marks.clear()
@@ -589,7 +596,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.after = .None
             r.save_again = false
             r.say(.Bad, reason.clone(), .None)
-            r.type_again(mut host, typed, reason)
+            r.take_back(mut host, typed, reason)
             r.drain()
         }
         .Saved(path) => {
@@ -611,6 +618,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.proceed(mut host)
         }
         .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
+        .AskOverwrite { path } => r.ask_overwrite(mut host, path)
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

@@ -24,7 +24,8 @@ struct Changed {
 /// The session, made from the file at the first change.
 fn Worker.session(mut w: Worker) -> Session {
     if std.mem.replace(mut w.session, .None) is .Some(s) { return s }
-    Session.new(std.mem.take(mut w.source))
+    let data: Vec<u8> = if w.document is .Some(d) { d.data() } else { [] }
+    Session.new(move data)
 }
 
 /// Draw everything anew from what the session shows now.
@@ -125,8 +126,41 @@ struct SaveHow {
     flatten: bool
 }
 
+/// What a file held when it was last looked at.
+struct Seen {
+    path: str
+    print: (u64, u64)
+}
+
+/// The length of the bytes and a number made of all of them.
+fn fingerprint(bytes: [u8]) -> (u64, u64) {
+    let h: u64 = 0xcbf29ce484222325
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    (bytes.len(), h)
+}
+
+/// The file at `path` as it is now, `.None` when it can't be read.
+fn seen(path: str) -> Option<Seen> needs { std.sys.Fs } {
+    try {
+        .Some(Seen { path: path.clone(), print: fingerprint(std.sys.Fs.read(path)?) })
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Whether another program saved the open file since it was seen. A file that
+/// is gone or can't be read is left to the writing to report.
+fn Worker.changed_outside(w: Worker, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(before) = w.seen else { return false }
+    if before.path != path { return false }
+    let .Some(now) = seen(path) else { return false }
+    now.print != before.print
+}
+
 /// Write the document as it shows, whole or not at all.
 fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    // Before the answer about the signature is used up.
+    if !how.fresh && w.changed_outside(path) { return .AskOverwrite { path: path.clone() } }
     let choice = std.mem.replace(mut w.erase, .None)
     let s = w.session()
     let told: Told = if how.fresh && exists(path) {
@@ -140,7 +174,10 @@ fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.Sy
             octavo.EditError { reason } => .NotSaved("It could not be saved: $reason")
         }
     }
-    if told is .Saved(_) | .SavedWithRemains { .. } { s.keep_saved() }
+    if told is .Saved(_) | .SavedWithRemains { .. } {
+        s.keep_saved()
+        w.seen = seen(path)
+    }
     w.session = .Some(s)
     told
 }

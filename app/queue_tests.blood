@@ -9,6 +9,7 @@ fn Reader.to_ask(mut r: Reader) -> Vec<Ask> {
         match wish {
             .Change(c) => out.push(.Change(c.clone()))
             .Undo => out.push(.Undo)
+            .Overwrite(path) => out.push(.Overwrite(path.clone()))
             .Redo => out.push(.Redo)
             .Save { path, fresh, flatten } => out.push(.Save { path: path.clone(), fresh, flatten })
             .Quit => r.wishes.push(.Quit)
@@ -339,5 +340,122 @@ test "an item put or moved behind an undo is not put on another page" {
         r.change(.Update(moved))
         serve(mut r, mut h, mut w)
         assert r.items.len() == 1 && r.items[0].page == 2 && r.notice is .Some(_)
+    }
+}
+
+/// A page with nothing on it, open in the window.
+fn one_page(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    open_in(mut r, mut h, mut w, "a.pdf", three_widths())
+}
+
+fn type_text(mut r: Reader, mut h: ovel.host.HeadlessHost, text: str) {
+    r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id: 0, field: "" }, "")
+    r.on_event(mut h, .Text(text.clone()))
+}
+
+test "Save as writes the text that is still typed" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        type_text(mut r, mut h, "Kept")
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL | ovel.input.MOD_SHIFT)
+        r.save_path("b.pdf")
+        serve(mut r, mut h, mut w)
+        assert r.items.len() == 1 && r.name.eq("b.pdf") && !r.dirty
+    }
+}
+
+test "a file that another program saved is replaced only when asked" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        r.rotate_pages(true)
+        serve(mut r, mut h, mut w)
+        std.sys.Fs.write("a.pdf", two_fields())?
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.over_ask is .Some(_) && h.tree.shown(r.n.over.back) && h.input.focused == r.n.over.drop
+        assert widths(std.sys.Fs.read("a.pdf")?).len() == 1 && r.dirty
+        r.answer_overwrite(mut h, 2)
+        assert r.over_ask is .None && !r.saving && r.dirty
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        r.answer_overwrite(mut h, 0)
+        serve(mut r, mut h, mut w)
+        assert !r.dirty && widths(std.sys.Fs.read("a.pdf")?).len() == 3
+        // What Octavo wrote itself is not asked about.
+        r.rotate_pages(true)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.over_ask is .None && !r.dirty
+    }
+}
+
+test "text that is refused stays in its field, and nothing is saved without it" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        r.rotate_pages(true)
+        serve(mut r, mut h, mut w)
+        type_text(mut r, mut h, "Hi \u{1F600}")
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        serve(mut r, mut h, mut w)
+        assert r.writing is .Some(_) && r.n.writer.content().eq("Hi \u{1F600}")
+        assert r.dirty && !r.saving && widths(std.sys.Fs.read("a.pdf")?)[0] == widths(three_widths())[0]
+    }
+}
+
+test "an older text keeps its words when a change of them is refused" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        type_text(mut r, mut h, "Old")
+        r.end_writing(mut h, true)
+        serve(mut r, mut h, mut w)
+        let id = r.items[0].id
+        r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id, field: "" }, "New \u{1F600}")
+        r.end_writing(mut h, true)
+        serve(mut r, mut h, mut w)
+        let .Text { text, .. } = r.items[0].art else { assert false; return }
+        assert text.eq("Old") && r.n.writer.content().eq("New \u{1F600}")
+    }
+}
+
+test "pages picked in a panel that was closed are not deleted" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        r.press_key(mut h, KEY_F4, 0)
+        r.marks = [1, 2]
+        r.settle(mut h)
+        assert r.targets() == [1, 2]
+        r.press_key(mut h, KEY_F4, 0)
+        r.settle(mut h)
+        assert r.targets() == [0]
+    }
+}
+
+test "a save that fails is seen over the grid of pages" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        one_page(mut r, mut h, mut w)
+        r.organize(mut h)
+        r.hear(mut h, .NotSaved("It could not be saved"))
+        r.settle(mut h)
+        let i = r.n.notice.back.to_u64()
+        let (x, y) = (h.tree.x[i] + h.tree.w[i] / 2.0, h.tree.y[i] + 2.0)
+        assert ovel.input.hit_test(h.tree, x, y) == r.n.notice.back
     }
 }

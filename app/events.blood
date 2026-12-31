@@ -13,7 +13,7 @@ const KEEP: f64 = 16.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     if e is .CloseRequest { r.ask_close(mut host) }
-    if (r.confirm is .Some(_) || r.erase_ask is .Some(_)) && is_input(e) {
+    if (r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_)) && is_input(e) {
         r.confirm_event(mut host, e)
         return r.settle(mut host)
     }
@@ -624,7 +624,7 @@ fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, sh
     // With Shift the letter may come large or small.
     let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
     match letter {
-        's' => { if shift { r.save_as() } else { r.save(mut host) } }
+        's' => { if shift { r.save_as(mut host) } else { r.save(mut host) } }
         'z' => { if shift { r.redo() } else { r.undo() } }
         'y' => r.redo()
         'o' => r.wishes.push(.Choose)

@@ -209,7 +209,7 @@ fn Reader.apply_here(mut r: Reader, change: Change) {
 /// the user asked to be saved is saved first, and saved again when it changed
 /// meanwhile.
 fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    if r.confirm is .Some(_) || r.erase_ask is .Some(_) { return }
+    if r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) { return }
     let .Some(after) = r.after.clone() else {
         if r.save_again && !r.saving && !r.changing && r.queue.is_empty() {
             r.save_again = false

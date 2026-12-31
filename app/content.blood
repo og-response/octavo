@@ -265,6 +265,53 @@ fn Reader.write_block(mut r: Reader, mut host: ovel.host.HeadlessHost, part: Par
     }
 }
 
+/// Undo what a refused change showed already, and give back what was typed for
+/// it. A save that waits behind it would say the text is in the file, so it is
+/// not made.
+fn Reader.take_back(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
+    if refused is .Some(.Update(_) | .Erase(_)) {
+        r.items = r.told_items.clone()
+        for wish in std.mem.take(mut r.queue) {
+            if wish is .Change(change) { r.apply_here(change) }
+            r.queue.push(wish.clone())
+        }
+    }
+    let item: Option<Item> = match refused {
+        .Some(.Place { item, .. }) => .Some(item.clone())
+        .Some(.Update(to)) => .Some(to.clone())
+        _ => .None
+    }
+    let typed = item is .Some(i) && i.art is .Text { .. } && !r.told_items.contains(i)
+    if typed || refused is .Some(.Text { op: .Replace(_), .. }) { r.hold_save() }
+    if !typed { return r.type_again(mut host, refused, reason) }
+    let .Some(i) = item else { return }
+    let .Text { text, size, .. } = i.art else { return }
+    // A new item has no number yet; an older one must be there, with other words.
+    for old in r.told_items {
+        if old.id == i.id && old.art is .Text { text: before, .. } && before == text { return }
+    }
+    if r.writing is .Some(_) || i.page >= r.sheets.sizes.len() { return r.say(.Bad, "Not changed: $text. $reason", .None) }
+    r.size = size
+    r.face = i.face
+    r.ink = i.color
+    let held = host.input.focused
+    r.start_writing(mut host, Writing { page: i.page, x: i.x0, y: i.y0, id: i.id, field: "" }, text)
+    // An open question keeps the keys.
+    if r.confirm is .Some(_) { host.input.focus(held) }
+}
+
+/// Drop the saves that wait, and the dialog that would ask for one.
+fn Reader.hold_save(mut r: Reader) {
+    for wish in std.mem.take(mut r.queue) {
+        if wish is .Save { .. } {
+            r.saving = false
+        } else {
+            r.queue.push(wish.clone())
+        }
+    }
+    if r.asking == .Some(.SaveAs) { r.asking = .None }
+}
+
 /// Give back the field of a replacement that was refused, with what was typed.
 fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
     let .Some(.Text { page, block, stamp, op: .Replace(typed) }) = refused else { return }

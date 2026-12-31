@@ -34,6 +34,8 @@ enum Ask {
     /// Whether a signed file may lose its signature to the next save.
     Erase(bool)
     Save { path: str, fresh: bool, flatten: bool }
+    /// The next save may write over what another program saved there.
+    Overwrite(str)
     Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
     Picture(str)
     /// The blocks of text, or the links, of these pages.
@@ -63,6 +65,8 @@ enum Told {
     /// Nothing is written yet: erasing what was removed breaks the signature.
     AskErase { path: str, fresh: bool }
     Saved(str)
+    /// Nothing is written: the file is not the one that was opened.
+    AskOverwrite { path: str }
     NotSaved(str)
     Picture(Result<Vec<u8>, str>)
     Blocks { page: u64, stamp: u64, list: Result<Vec<Block>, str> }
@@ -102,8 +106,9 @@ struct Worker {
     copying: Option<Copying>
     search: Search
     exporting: Option<Exporting>
-    /// The bytes of the file, until a change makes a session of them.
-    source: Vec<u8>
+    /// The file as it was opened or last written, to tell when another
+    /// program has saved it since.
+    seen: Option<Seen> = .None
     session: Option<Session>
     stamp: u64
     /// The answer to `AskErase`, for the next save.
@@ -130,7 +135,7 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, source: [], session: .None, stamp: 0, wanted: [] } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, session: .None, stamp: 0, wanted: [] } }
 
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     match ask {
@@ -144,7 +149,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.search = Search.none()
             w.exporting = .None
             w.session = .None
-            w.source.clear()
+            w.seen = .None
             w.stamp = 0
             w.erase = .None
             w.wanted.clear()
@@ -188,6 +193,10 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Undo => w.step(true)
         .Redo => w.step(false)
         .Save { path, fresh, flatten } => .Some(w.save(path, SaveHow { fresh, flatten }))
+        .Overwrite(path) => {
+            w.seen = seen(path)
+            .None
+        }
         .Erase(erase) => {
             w.erase = .Some(erase)
             .None
@@ -220,8 +229,8 @@ fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
         let fields: Vec<octavo.Field> = fields_of(bytes.clone()) catch {
             octavo.Unreadable { .. } => []
         }
+        w.seen = .Some(Seen { path: path.clone(), print: fingerprint(bytes) })
         w.document = .Some(document)
-        w.source = bytes
         .Opened { path: path.clone(), title, sizes, fields }
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -323,7 +332,7 @@ fn Worker.list(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     let .Ok(want) = (try w.wanted.pop()) else { return .None }
     let stamp = w.stamp
     let page = want.page
-    let bytes = if w.session is .Some(s) { s.bytes() } else { w.source.clone() }
+    let bytes = if w.session is .Some(s) { s.bytes() } else if w.document is .Some(d) { d.data() } else { [] }
     let opened = try octavo.Editor.open(move bytes)
     let .Ok(e) = opened else {
         return .Some(if want.links { .Links { page, stamp, list: [] } } else { .Blocks { page, stamp, list: .Err("The text of this file can't be changed.") } })

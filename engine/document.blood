@@ -52,6 +52,9 @@ fn reason_of(e: pdf.Error) -> str {
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
 
+/// The bytes of the file, as they were given.
+pub fn Document.data(d: Document) -> Vec<u8> { d.file.data.clone() }
+
 /// The version of the format, such as "1.7".
 pub fn Document.version(d: Document) -> str {
     let v = d.file.doc.version
