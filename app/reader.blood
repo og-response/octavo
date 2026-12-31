@@ -11,6 +11,9 @@ const NO_PAGE: u64 = 18446744073709551615
 enum Wish {
     /// Ask the user for a file.
     Choose
+    /// What the two buttons of a window without a title bar do, pressed by a key.
+    WindowMin
+    WindowMax
     Open(str)
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
@@ -206,8 +209,12 @@ struct Reader {
     tab_at: u64
     /// The card of Help that shows.
     card: Option<u8>
-    /// The user closed the tools, so no file opens them.
-    tools_off: bool
+    /// The user closed the column beside the pages, so no file opens it.
+    side_off: bool
+    /// The window has no title bar of the system, so the top row is one, and
+    /// it may fill the screen.
+    framed: bool
+    maximized: bool
     /// The hand drags the pages, from where the pointer took them.
     hand: bool
     panning: Option<Panning>
@@ -330,7 +337,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         labels: []
         tab_at: 0
         card: .None
-        tools_off: false
+        side_off: false
+        framed: false
+        maximized: false
         hand: false
         panning: .None
         pen: []
@@ -505,8 +514,7 @@ fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     let s = r.n.slots[i]
     if s.page == NO_PAGE { return }
     let _ = host.draw_list.images.remove(s.image)
-    host.tree.set_visible(s.paper, false)
-    host.tree.set_visible(s.sheet, false)
+    for id in [s.shade, s.paper, s.sheet] { host.tree.set_visible(id, false) }
     r.n.slots[i].page = NO_PAGE
     r.n.slots[i].image = ovel.image.NO_IMAGE
     r.n.slots[i].shows = NO_WANT
@@ -528,7 +536,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.y = 0.0
             r.at = 0
             let (window_w, _) = host.size()
-            if !r.tools_off && window_w >= WIDE { r.n.tools.open = .Some(.Menu) }
+            // A wide window shows the small pages beside the document.
+            if !r.side_off && window_w >= WIDE { r.side = true }
             if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
             r.refit(host)
             // The middle of the document in the middle of the view, though a
@@ -614,8 +623,7 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
 
 /// The size of the view of the pages, in units.
 fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
-    let (_, h) = host.size()
-    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (h - BAR).max(1.0).to_f64())
+    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (r.view_bottom(host) - BAR).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }

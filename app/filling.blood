@@ -78,16 +78,15 @@ fn Reader.fill_rows(r: Reader) -> Vec<Entry> {
         putting(r, .Initials, .Signing, "Initials"),
         keyed(.NewSignature(true), .Sheet, if r.initials is .Some(_) { "New initials…" } else { "Create initials…" }, "", true),
     ]
-    if r.signature is .Some(_) || r.initials is .Some(_) { rows.push(keyed(.Forget, .Remove, "Forget the saved ones", "", true)) }
-    if !r.slots().is_empty() { rows.push(keyed(.NextField, .Lines, "Fill the form", "Tab", true)) }
+    let saved = r.signature is .Some(_) || r.initials is .Some(_)
+    rows.push(keyed(.Forget, .Remove, "Forget the saved ones", if saved { "" } else { "None" }, saved))
     r.item_rows(mut rows)
     rows.push(gap())
     rows.push(head("Finish"))
-    let flat = keyed(.Flatten, if r.flatten { Sign.Tick } else { Sign.Round }, "Fix into page on save", "", true)
+    if !r.slots().is_empty() { rows.push(keyed(.NextField, .Lines, "Fill the form", "Tab", true)) }
+    let flat = keyed(.Flatten, if r.flatten { Sign.Tick } else { Sign.Round }, "Fix into page on save", if r.flatten { "On" } else { "Off" }, true)
     flat.lit = r.flatten
     rows.push(flat)
-    rows.push(keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty))
-    rows.push(keyed(.SaveAs, .Save, "Save as…", "", true))
     rows
 }
 

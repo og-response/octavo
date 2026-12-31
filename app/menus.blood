@@ -37,6 +37,8 @@ enum Act {
     NewInitials
     Shortcuts
     About
+    /// Open a menu of the bar, from the one button of a small window.
+    Submenu(u64)
 }
 
 struct Item3 {
@@ -50,6 +52,8 @@ fn cmd(act: Act, name: str, keys: str) -> Item3 { Item3 { act, name: name.clone(
 fn rule() -> Item3 { cmd(.Gap, "-", "") }
 
 const MENU_WORDS: [str; 5] = ["File", "Edit", "View", "Sign", "Help"]
+/// The menu that holds the other five.
+const BURGER: u64 = 5
 
 fn menu_items(which: u64) -> Vec<Item3> {
     match which {
@@ -107,6 +111,13 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Put(.Date), "Today's date", ""),
             cmd(.Put(.Draw), "Draw freehand", ""),
         ]
+        5 => [
+            cmd(.Submenu(0), "File", "Alt+F"),
+            cmd(.Submenu(1), "Edit", "Alt+E"),
+            cmd(.Submenu(2), "View", "Alt+V"),
+            cmd(.Submenu(3), "Sign", "Alt+S"),
+            cmd(.Submenu(4), "Help", "Alt+H"),
+        ]
         _ => [
             cmd(.Shortcuts, "Keyboard shortcuts", "F1"),
             cmd(.About, "About Octavo", ""),
@@ -114,7 +125,7 @@ fn menu_items(which: u64) -> Vec<Item3> {
     }
 }
 
-const BAR_MENU_W: [f32; 5] = [118.0, 112.0, 106.0, 100.0, 100.0]
+const BAR_MENU_W: [f32; 6] = [136.0, 124.0, 124.0, 116.0, 116.0, 100.0]
 
 struct Top {
     word: u32
@@ -134,20 +145,22 @@ const CARD_LINES: u64 = 15
 
 fn top_words(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
-    let line = ovel.widgets.text_height(t, 1)
     for i in 0..5 {
-        let word = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 10.0, BUTTON, 0, theme.text)
-        t.set_radius(word, theme.radius)
-        let text = t.add_node(word, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, line, 0, theme.text)
-        t.set_text(text, MENU_WORDS[i])
+        let word = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 10.0, 15.0, 0, theme.text)
+        t.set_radius(word, 4.0)
+        let text = words_node(mut t, word, 0, theme.text, ovel.core.FONT_UI, 1.0)
         out.push((word, text))
     }
+    let burger = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, BUTTON, BUTTON, 0, theme.text)
+    t.set_radius(burger, 4.0)
+    let lines = icon(mut t, burger, 0, I_MENU, ICON, theme.text)
+    out.push((burger, lines))
     out
 }
 
 fn top_menus(mut t: ovel.core.Tree, theme: ovel.visual.Theme, words: [(u32, u32)]) -> Vec<Top> {
     let out: Vec<Top> = []
-    for i in 0..5u64 {
+    for i in 0..6u64 {
         let items = menu_items(i)
         let names: Vec<str> = [c.name.clone() for c in items]
         let keys: Vec<str> = [c.keys.clone() for c in items]
@@ -210,7 +223,7 @@ fn Reader.can(r: Reader, act: Act) -> bool {
     let pages = r.has_pages()
     match act {
         .Gap => false
-        .Open | .Exit | .Light | .Shortcuts | .About => true
+        .Open | .Exit | .Light | .Shortcuts | .About | .Submenu(_) => true
         .CloseTab => !r.is_blank() || r.labels.len() > 1
         .Undo => pages && (r.can_undo || r.changing)
         .Redo => pages && (r.can_redo || r.changing)
@@ -240,6 +253,8 @@ fn Reader.open_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     }
     let (w, h) = host.size()
     let x = host.tree.x[r.n.tops[i].word.to_u64()]
+    // In a small window the menus open under its one button.
+    let x = if w < SMALL { host.tree.x[r.n.tops[BURGER].word.to_u64()] } else { x }
     r.n.tops[i].menu.open_within(mut host.tree, x, BAR - 1.0, w, h)
 }
 
@@ -281,6 +296,7 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .NewInitials => r.open_signing(mut host, true)
         .Shortcuts => r.show_card(mut host, 0)
         .About => r.show_card(mut host, 1)
+        .Submenu(i) => r.open_menu(mut host, i)
     }
 }
 
@@ -293,8 +309,8 @@ fn Reader.pick_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, row
 
 /// A key while a menu of the bar is open: Left and Right go to the next one.
 fn Reader.bar_menu_key(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, key: u32) {
-    if key == ovel.input.KEY_LEFT { return r.open_menu(mut host, (i + 4) % 5) }
-    if key == ovel.input.KEY_RIGHT { return r.open_menu(mut host, (i + 1) % 5) }
+    if i < BURGER && key == ovel.input.KEY_LEFT { return r.open_menu(mut host, (i + 4) % 5) }
+    if i < BURGER && key == ovel.input.KEY_RIGHT { return r.open_menu(mut host, (i + 1) % 5) }
     if key == ovel.input.KEY_F1 + 9 { return r.close_menus(mut host) }
     if r.n.tops[i].menu.on_key(mut host.tree, key) is .Some(row) { r.pick_menu(mut host, i, row) }
 }
@@ -307,24 +323,38 @@ fn Reader.word_at(r: Reader, t: ovel.core.Tree, node: u32) -> Option<u64> {
     .None
 }
 
-/// Where the words of the bar end.
+/// Put the words of the bar, or in a small window its one button, and say
+/// where they end.
 fn Reader.place_words(mut r: Reader, mut host: ovel.host.HeadlessHost) -> f32 {
     let theme = theme_of(r.dark)
     let open = r.open_menu_at()
-    let line = ovel.widgets.text_height(host.tree, 1)
-    let y = BAR_TOP + (BAR - BAR_TOP - BUTTON) / 2.0
     let (w, _) = host.size()
-    let pad = if w < 300.0 { 3.0 } else { 6.0 }
-    let x = 3.0
-    for i in 0..r.n.tops.len() {
+    let small = w < SMALL
+    let cy = BAR_TOP + (BAR - 0.5) / 2.0
+    let x = 25.0
+    // A narrow row has its words closer, for the tabs.
+    let gap: f32 = if w < 420.0 { 6.0 } else { 10.0 }
+    for i in 0..5u64 {
         let (word, text) = (r.n.tops[i].word, r.n.tops[i].text)
-        let wide = ovel.widgets.text_width(host.tree, MENU_WORDS[i])
-        let _ = host.tree.set_rect(word, x, y, wide + 2.0 * pad, BUTTON)
-        let _ = host.tree.set_rect(text, x + pad, y + (BUTTON - line) / 2.0, wide, line)
-        host.tree.set_bg(word, if open == .Some(i) { theme.surface_alt } else { 0 })
-        x += wide + 2.0 * pad
+        host.tree.set_visible(word, !small)
+        host.tree.set_visible(text, !small)
+        if small { continue }
+        let wide = text_box(host.tree, text, MENU_WORDS[i]).0 - 2.0 * host.tree.fonts[ovel.core.FONT_UI].pad
+        let _ = host.tree.set_rect(word, x, cy - 7.5, wide + gap, 15.0)
+        let _ = write_mid(mut host.tree, text, MENU_WORDS[i], x + (wide + gap) / 2.0, cy, wide + gap)
+        let lit = open == .Some(i)
+        host.tree.set_bg(word, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_sheen(word, if lit { theme.sheen } else { 0 })
+        x += wide + gap + 1.0
     }
-    x
+    let (burger, lines) = (r.n.tops[BURGER].word, r.n.tops[BURGER].text)
+    host.tree.set_visible(burger, small)
+    host.tree.set_visible(lines, small)
+    if !small { return x }
+    let _ = host.tree.set_rect(burger, 4.0, cy - BUTTON / 2.0, BUTTON, BUTTON)
+    host.tree.move_to(lines, 4.0 + (BUTTON - ICON) / 2.0, cy - ICON / 2.0)
+    host.tree.set_bg(burger, if open is .Some(_) { theme.surface_alt } else { 0 })
+    4.0 + BUTTON
 }
 
 fn Reader.show_card(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u8) {

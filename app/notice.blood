@@ -37,7 +37,7 @@ fn notice_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> NoticeNodes 
     let text = note(mut t, theme.text)
     let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 58.0, 15.0).node_id
     t.set_fg(show, theme.accent_ink())
-    let shut = key(mut t, theme, ovel.icons.CLOSE, "Dismiss")
+    let shut = key(mut t, theme, I_CLOSE, "Dismiss")
     for id in [edge, back, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
     NoticeNodes { edge, back, text, show, shut }
 }

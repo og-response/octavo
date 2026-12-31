@@ -51,10 +51,10 @@ test "at the smallest window nothing of the bar or the search lies on another" {
     let h = window_of(480, 420)
     let r = beside(mut h, 3000)
     let n = r.n
-    let bar: [u32; 15] = [n.open.node, n.title, n.search.node, n.light.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node, n.shut.node]
+    let bar: [u32; 11] = [n.search.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
     assert apart(h, bar) && h.tree.shown(n.back.node)
-    // The header of the panel is above its cells, the rail beside it.
-    assert h.tree.x[n.shut.node.to_u64()] + BUTTON <= h.tree.x[n.rail.to_u64()]
+    // The switch of the column is inside it.
+    assert h.tree.x[n.thumbnails.node.to_u64()] >= h.tree.x[n.side_back.to_u64()]
     r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
     r.on_event(mut h, .Text("bread"))
     let search: [u32; 5] = [r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node]
@@ -85,22 +85,22 @@ test "F4 and the rail open the panel, which takes its width from the pages" {
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = r.n.view.to_u64()
     assert !h.tree.shown(r.n.grid.view()) && !h.tree.shown(r.n.heading)
-    assert h.tree.x[r.n.rail.to_u64()] == 400.0 - RAIL && h.tree.w[view] == 400.0 - RAIL
+    assert h.tree.x[r.n.rail.to_u64()] == 0.0 && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL
     r.press_key(mut h, '2', ovel.input.MOD_CTRL)
     let wide = h.tree.w[paper]
     r.press_key(mut h, KEY_F4, 0)
-    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == 0.0 && h.tree.w[view] == 400.0 - RAIL - SIDE
-    assert h.tree.x[r.n.side_back.to_u64()] == 400.0 - RAIL - SIDE && h.tree.text(r.n.heading).eq("Page thumbnails")
-    assert h.tree.w[paper] < wide && h.tree.x[paper] + h.tree.w[paper] <= h.tree.w[view]
+    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL - SIDE
+    assert h.tree.x[r.n.side_back.to_u64()] == 400.0 - SIDE && h.tree.text(r.n.heading).eq("Pages")
+    assert h.tree.w[paper] < wide && h.tree.x[paper] + h.tree.w[paper] <= h.tree.x[view] + h.tree.w[view]
     // The other button changes what the panel shows, the lit one closes it.
     r.click_on(mut h, r.n.bookmarks.node)
     assert h.tree.text(r.n.heading).eq("Bookmarks") && !h.tree.shown(r.n.grid.view())
     r.click_on(mut h, r.n.bookmarks.node)
     assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL && h.tree.w[paper] == wide
-    // F4 opens the last one, and the button of its header closes it.
+    // F4 opens the last one, and its own half of the switch closes it.
     r.press_key(mut h, KEY_F4, 0)
     assert h.tree.text(r.n.heading).eq("Bookmarks")
-    r.click_on(mut h, r.n.shut.node)
+    r.click_on(mut h, r.n.bookmarks.node)
     assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL
 }
 
@@ -111,7 +111,7 @@ test "a page stands in the middle, also when a wide one makes the document wider
     r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, octavo.PageSize { width: 1400.0, height: 595.0 }], fields: [] })
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = h.tree.w[r.n.view.to_u64()]
-    assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - view / 2.0).abs() <= 1.0
+    assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - h.tree.x[r.n.view.to_u64()] - view / 2.0).abs() <= 1.0
 }
 
 test "the button of the fit goes from the width to the whole page and back" {
@@ -194,8 +194,11 @@ test "the arrows in the grid go from page to page, also back from the end" {
     h.input.focus(r.n.grid.view())
     r.press_key(mut h, ovel.input.KEY_END, 0)
     assert r.page(h) == 8 && r.n.grid.chosen == 8
-    r.press_key(mut h, ovel.input.KEY_UP, 0)
+    // The pages stand in two columns.
+    r.press_key(mut h, ovel.input.KEY_LEFT, 0)
     assert r.page(h) == 7 && r.n.grid.chosen == 7
+    r.press_key(mut h, ovel.input.KEY_UP, 0)
+    assert r.page(h) == 5 && r.n.grid.chosen == 5
 }
 
 test "closing the panel lets the small pictures go" {
@@ -299,7 +302,7 @@ test "letters are selected beside the panel as without it" {
     let h = small_window()
     let r = beside(mut h, 3)
     let (left, top) = r.corner(h, 0)
-    let (page, across, down) = r.point_on_page(h, (left / 2.0).to_f32() + 10.0, BAR + (top / 2.0).to_f32() + 5.0)
+    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / 2.0).to_f32() + 10.0, BAR + (top / 2.0).to_f32() + 5.0)
     assert page == 0 && (across * r.sheets.scale() * 2.0 - 20.0).abs() < 1.0 && (down * r.sheets.scale() * 2.0 - 10.0).abs() < 1.0
 }
 

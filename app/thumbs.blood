@@ -46,15 +46,15 @@ fn Reader.place_page_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.tinted = tinted
     let line: Option<(f32, f32, f32)> = if shows && r.page_drag is .Some(d) && d.before is .Some(at) { r.line_at(host.tree, at) } else { .None }
     host.tree.set_visible(r.n.drop_line, line is .Some(_))
-    if line is .Some((x, y, w)) { let _ = host.tree.set_rect(r.n.drop_line, x, y.max(BELOW).min(h - 2.0), w, 2.0) }
+    if line is .Some((x, y, tall)) { let _ = host.tree.set_rect(r.n.drop_line, x, y.max(BELOW), 2.0, tall.min(h - y.max(BELOW))) }
 }
 
 /// Where the line stands that says "before page `at`".
 fn Reader.line_at(r: Reader, t: ovel.core.Tree, at: u64) -> Option<(f32, f32, f32)> {
-    if r.cell_rect(t, at) is .Some(c) { return .Some((c.x, c.y - 1.0, c.w)) }
+    if r.cell_rect(t, at) is .Some(c) { return .Some((c.x - 1.0, c.y, c.h)) }
     if at == 0 { return .None }
     let .Some(c) = r.cell_rect(t, at - 1) else { return .None }
-    .Some((c.x, c.y + c.h - 1.0, c.w))
+    .Some((c.x + c.w - 1.0, c.y, c.h))
 }
 
 /// A press on a cell, with the keys held. True when it only marked.
@@ -82,14 +82,15 @@ fn Reader.press_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y
     false
 }
 
-/// The pointer that drags a small page is at `y`.
-fn Reader.drag_thumb(mut r: Reader, host: ovel.host.HeadlessHost, y: f32) {
+/// Where the pointer that drags a small page is.
+fn Reader.drag_thumb(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
     let .Some(d) = r.page_drag else { return }
     let before = d.before
     for page in r.n.grid.bound {
         if page >= r.sheets.sizes.len() { continue }
         let .Some(c) = r.cell_rect(host.tree, page) else { continue }
-        if y >= c.y && y < c.y + c.h { before = .Some(if y < c.y + c.h / 2.0 { page } else { page + 1 }) }
+        // The pages stand in two columns, from left to right.
+        if x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h { before = .Some(if x < c.x + c.w / 2.0 { page } else { page + 1 }) }
     }
     r.page_drag = .Some(PageDrag { from: d.from, before })
 }

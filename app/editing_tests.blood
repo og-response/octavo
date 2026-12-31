@@ -23,7 +23,7 @@ test "the edit tool changes the page that one reads, one change at a time" {
     r.show_tool(mut h, .Some(.Edit))
     r.settle(mut h)
     r.wishes.clear()
-    r.click_on(mut h, r.n.org.strip[1].node)
+    assert r.pick_row(mut h, "Rotate right")
     assert r.changes() == [.Rotate { pages: [0], degrees: 90 }]
     // The next one waits for the answer, and then goes.
     r.delete_pages()
@@ -118,9 +118,10 @@ test "pages are marked with Ctrl and dragged to another place" {
     r.marks.clear()
     let first = r.n.grid.image_of(0).to_u64()
     r.on_event(mut h, .PointerDown { x, y, button: .Left, mods: 0, time: 5000 })
-    r.on_event(mut h, .PointerMove { x, y: h.tree.y[first] + 1.0 })
+    let (to_x, to_y) = (h.tree.x[first] + 1.0, h.tree.y[first] + 1.0)
+    r.on_event(mut h, .PointerMove { x: to_x, y: to_y })
     r.wishes.clear()
-    r.on_event(mut h, .PointerUp { x, y: h.tree.y[first] + 1.0, button: .Left, mods: 0 })
+    r.on_event(mut h, .PointerUp { x: to_x, y: to_y, button: .Left, mods: 0 })
     assert r.changes() == [.Move { from: 1, to: 0 }]
 }
 

@@ -42,11 +42,17 @@ fn today() -> str needs { std.sys.Clock } {
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
 fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
-    let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return }
+    // Its own title bar holds the menus and the tabs, where the system allows it.
+    let .Some(window) = ovel_window.WindowHost.open_frameless(spec, "Octavo", .Active) else { return }
     window.set_min_size(480, 420)
     window.host.tree.set_zoom(ZOOM)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
+    let strong = octavo_fonts.interface_strong() ?? []
+    set_headings(mut window.host.tree, strong.clone(), strong.clone())
     let tabs = Tabs.new(mut window.host, window.dark, octavo_fonts.interface() ?? [])
+    tabs.title_face = strong.clone()
+    tabs.strong = strong
+    tabs.framed = window.is_frameless()
     tabs.today = today()
     if data_folder() is .Some(folder) {
         tabs.signature = kept_signature(folder, false)
@@ -83,6 +89,8 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }
                 .Save { path, fresh, flatten } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten }) }) }
                 .Extract { path, pages, fresh, source } => { let _ = asks.send(Job { tab, ask: .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() }) }) }
+                .WindowMin => window.minimize()
+                .WindowMax => window.toggle_maximize()
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .ChoosePicture => { let _ = window.ask_file("Choose a picture", ["png", "jpg", "jpeg"]) }
                 .ReadPicture(path) => { let _ = asks.send(Job { tab, ask: .Some(.Picture(path.clone())) }) }
@@ -123,6 +131,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .SystemTheme => window.set_theme(.System)
             }
         }
+        window.set_frame_areas(tabs.list[tabs.at].reader.frame_areas(window.host))
         let _ = window.frame()
         for e in window.poll(true) {
             tabs.on_event(mut window.host, e)

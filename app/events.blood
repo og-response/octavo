@@ -171,22 +171,27 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
-    if r.strip_deed(id) is .Some(_) { return id }
-    if r.strip_deed(node) is .Some(_) { return node }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node] { if k == id && t.can_focus(k) { return k } }
+    if r.mode_of(id) is .Some(_) { return id }
+    if r.mode_of(node) is .Some(_) { return node }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
     NONE
+}
+
+/// A button of the window itself, which does its work when the pointer is let
+/// go on it, without the app.
+fn Reader.is_window_key(r: Reader, id: u32) -> bool {
+    id == r.n.min_key.node || id == r.n.max_key.node || id == r.n.close_key.node
 }
 
 fn Reader.name_of_button(r: Reader, id: u32) -> str {
     let n = r.n
-    if id == n.open.node { n.open.name.clone() }
+    if r.mode_of(id) is .Some(i) { MODE_TIPS[i] }
     else if id == n.tools.toggle.node { n.tools.toggle.name.clone() }
     else if id == n.tools.back.node { n.tools.back.name.clone() }
     else if id == n.tools.shut.node { n.tools.shut.name.clone() }
     else if id == n.bookmarks.node { n.bookmarks.name.clone() }
     else if id == n.thumbnails.node { n.thumbnails.name.clone() }
     else if id == n.fit.node { n.fit.name.clone() }
-    else if id == n.shut.node { n.shut.name.clone() }
     else if id == n.back.node { n.back.name.clone() }
     else if id == n.forward.node { n.forward.name.clone() }
     else if id == n.smaller.node { n.smaller.name.clone() }
@@ -202,7 +207,9 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.undo.node { n.undo.name.clone() }
     else if id == n.redo.node { n.redo.name.clone() }
     else if r.palette_tool(id) is .Some(tool) { palette_name(tool) }
-    else if r.strip_deed(id) is .Some(d) { deed_name(d) }
+    else if id == n.min_key.node { n.min_key.name.clone() }
+    else if id == n.max_key.node { if r.maximized { "Restore" } else { "Maximize" } }
+    else if id == n.close_key.node { n.close_key.name.clone() }
     else { "" }
 }
 
@@ -212,7 +219,7 @@ fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let beside = r.side_target(host.tree, node)
     let strip = r.strip_target(host.tree, node)
     let style = r.style_target(host.tree, node)
-    if style != NONE && style != r.n.style.back && style != r.n.style.edge && style != r.n.style.size && style != r.n.palette.back && style != r.n.palette.edge { beside = style }
+    if style != NONE && style != r.n.style.back && style != r.n.style.edge && style != r.n.style.size { beside = style }
     let word = r.word_at(host.tree, node)
     if strip != NONE { beside = strip }
     if word is .Some(i) { beside = r.n.tops[i].word }
@@ -251,9 +258,9 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
     let (w, _) = host.size()
     let id = r.n.tip.node.to_u64()
     let at = r.hot.to_u64()
-    if host.tree.x[at] >= w - RAIL {
+    if r.mode_of(r.hot) is .Some(_) {
         // Beside the rail, level with its button.
-        host.tree.move_to(r.n.tip.node, w - RAIL - host.tree.w[id] - 2.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
+        host.tree.move_to(r.n.tip.node, RAIL + 2.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
     } else {
         host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 2.0).max(2.0), host.tree.y[id])
     }
@@ -334,7 +341,7 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
     } else if r.sweep is .Some(_) {
         r.drag_sweep(host, d.x, d.y)
     } else if r.page_drag is .Some(_) {
-        r.drag_thumb(host, d.y)
+        r.drag_thumb(host, d.x, d.y)
     } else if d.node == r.n.view {
         r.pull(host, d.x, d.y)
     } else if r.n.grid.on_drag(mut host.tree, d.node, d.y) {
@@ -367,11 +374,10 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     if r.click_strip(mut host, node) || r.click_style(mut host, node) { return }
     let id = r.button_of(host.tree, node)
     if std.mem.replace(mut r.marking, false) && id == NONE { return }
-    if r.palette_tool(id) is .Some(tool) { return r.take_tool(mut host, tool) }
-    if r.strip_deed(id) is .Some(d) {
-        if r.deed_can(d) { r.run_deed(mut host, d) }
-        return
-    }
+    let up = if node == NONE { NONE } else { host.tree.parents[node.to_u64()] }
+    if r.palette_tool(node) is .Some(tool) { return r.take_tool(mut host, tool) }
+    if r.palette_tool(up) is .Some(tool) { return r.take_tool(mut host, tool) }
+    if r.is_window_key(id) { return }
     if id != NONE { r.run(mut host, id) } else { let _ = r.click_side(mut host, node) }
 }
 
@@ -388,10 +394,13 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.notice.show {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
     }
-    if id == r.n.open.node || id == r.n.choose { r.wishes.push(.Choose) }
+    if id == r.n.choose { r.wishes.push(.Choose) }
+    if r.mode_of(id) is .Some(i) { r.pick_mode(mut host, i) }
+    if id == r.n.min_key.node { r.wishes.push(.WindowMin) }
+    if id == r.n.max_key.node { r.wishes.push(.WindowMax) }
+    if id == r.n.close_key.node { r.wishes.push(.Exit) }
     if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }
     if id == r.n.thumbnails.node { r.pick_tab(mut host, PAGES_TAB) }
-    if id == r.n.shut.node { r.toggle_side(mut host) }
     if id == r.n.fit.node { r.set_fit(host, if r.fit == .Width { .Page } else { .Width }) }
     if id == r.n.back.node { r.turn(host, false) }
     if id == r.n.forward.node { r.turn(host, true) }
@@ -407,7 +416,8 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     }
     if id == r.n.zoom {
         let (w, h) = host.size()
-        r.n.menu.open_within(mut host.tree, w - RAIL - MENU_W - 1.0, host.tree.y[id.to_u64()], w, h)
+        let x = (host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()] - MENU_W).min(w - MENU_W - 2.0).max(2.0)
+        r.n.menu.open_within(mut host.tree, x, host.tree.y[id.to_u64()], w, h)
     }
 }
 
@@ -478,10 +488,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if !ctrl && r.tools_key(mut host, key) { return }
     let button = r.button_of(host.tree, focused)
     if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) {
-        if r.strip_deed(button) is .Some(d) {
-            if r.deed_can(d) { r.run_deed(mut host, d) }
-            return
-        }
+        if r.palette_tool(button) is .Some(tool) { return r.take_tool(mut host, tool) }
         return r.run(mut host, button)
     }
     if ctrl { return r.shortcut(mut host, key, (mods & ovel.input.MOD_SHIFT) != 0) }
@@ -630,8 +637,3 @@ fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, sh
     }
 }
 
-/// What the page button `node` of the Edit tool does.
-fn Reader.strip_deed(r: Reader, node: u32) -> Option<Deed> {
-    for i in 0..r.n.org.strip.len() { if r.n.org.strip[i].node == node { return .Some(STRIP_DEEDS[i]) } }
-    .None
-}

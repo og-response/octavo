@@ -34,20 +34,22 @@ fn export_ending(x: Export) -> str {
     }
 }
 
+fn kind(deed: Deed, sign: Sign, label: str, ending: str) -> Entry { keyed(deed, sign, label, ending, true) }
+
 fn export_rows(busy: bool) -> Vec<Entry> {
     let rows = [
         head("Office"),
-        entry(.Export(.Word), .Document, "Word"),
-        entry(.Export(.Slides), .Slides, "PowerPoint"),
+        kind(.Export(.Word), .Document, "Word", ".docx"),
+        kind(.Export(.Slides), .Slides, "PowerPoint", ".pptx"),
         gap(),
         head("Pictures"),
-        entry(.Export(.Page), .Picture, "PNG of this page"),
-        entry(.Export(.Pages), .Pictures, "All pages as PNG"),
+        kind(.Export(.Page), .Picture, "PNG of this page", ".png"),
+        kind(.Export(.Pages), .Pictures, "All pages as PNG", ".png"),
         gap(),
         head("Text and web"),
-        entry(.Export(.Web), .Web, "HTML"),
-        entry(.Export(.Rich), .Lines, "RTF"),
-        entry(.Export(.Plain), .Lines, "Plain text"),
+        kind(.Export(.Web), .Web, "HTML", ".html"),
+        kind(.Export(.Rich), .Lines, "RTF", ".rtf"),
+        kind(.Export(.Plain), .Lines, "Plain text", ".txt"),
     ]
     if busy { for i in 0..rows.len() { rows[i].enabled = false } }
     rows

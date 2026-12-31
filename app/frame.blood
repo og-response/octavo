@@ -1,0 +1,33 @@
+/// What the parts of the top row are to the system, in a window without a
+/// title bar of its own.
+namespace octavo_app
+
+fn area(t: ovel.core.Tree, part: ovel_window.FramePart, id: u32) -> ovel_window.FrameArea {
+    let i = id.to_u64()
+    ovel_window.FrameArea { part, x: t.x[i], y: t.y[i], w: t.w[i], h: t.h[i] }
+}
+
+/// The row drags the window, but for what one presses in it. While a menu or a
+/// card is open the whole row is the app's, so that a press beside closes it.
+fn Reader.frame_areas(r: Reader, host: ovel.host.HeadlessHost) -> Vec<ovel_window.FrameArea> {
+    let out: Vec<ovel_window.FrameArea> = []
+    if !r.framed { return out }
+    let t = host.tree
+    let (w, h) = host.size()
+    let open = r.open_menu_at() is .Some(_) || r.n.menu.is_open()
+    let over = r.card is .Some(_) || r.dialog is .Some(_) || r.signing is .Some(_) || r.confirm is .Some(_) || r.erase_ask is .Some(_)
+    out.push(ovel_window.FrameArea { part: .Drag, x: 0.0, y: 0.0, w, h: BAR })
+    if open || over { out.push(ovel_window.FrameArea { part: .Client, x: 0.0, y: 0.0, w, h }) }
+    if !open && !over {
+        let keys = [r.n.tools.toggle.node, r.n.search.node, r.n.light.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.strip.add.node]
+        for id in keys { if t.shown(id) { out.push(area(t, .Client, id)) } }
+        for top in r.n.tops { if t.shown(top.word) { out.push(area(t, .Client, top.word)) } }
+        for c in r.n.strip.chips { if t.shown(c.node) { out.push(area(t, .Client, c.node)) } }
+    }
+    if t.shown(r.n.min_key.node) {
+        out.push(area(t, .Minimize, r.n.min_key.node))
+        out.push(area(t, .Maximize, r.n.max_key.node))
+        out.push(area(t, .Close, r.n.close_key.node))
+    }
+    out
+}

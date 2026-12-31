@@ -73,3 +73,17 @@ pub fn interface() -> Option<Vec<u8>> needs { std.sys.Fs } {
     for path in INTERFACE { if (try std.sys.Fs.read(path)) is .Ok(b) { return .Some(b) } }
     .None
 }
+
+/// The bold form of the same font, for headings and the labels of buttons.
+const STRONG: [str; 5] = [
+    "C:/Windows/Fonts/seguisb.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+]
+
+pub fn interface_strong() -> Option<Vec<u8>> needs { std.sys.Fs } {
+    for path in STRONG { if (try std.sys.Fs.read(path)) is .Ok(b) { return .Some(b) } }
+    interface()
+}

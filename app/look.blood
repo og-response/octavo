@@ -1,27 +1,86 @@
-/// Colors and measures of the window: Ovel's indigo theme in the dark and its
-/// daylight theme in the light, so that the page is what stands out.
+/// Colors, measures and small drawings of the window: Ovel's graphite theme in
+/// the dark and porcelain in the light, so that the page has the color.
 namespace octavo_app
 
 /// Units for a pixel on a 100 % screen: the measure Ovel's controls are made for.
 const ZOOM: f32 = 2.0
 const FONT_PX: f32 = 13.0
+/// The size of the headings of panels and messages.
+const TITLE_PX: f32 = 22.0
 
-/// The strip of tabs and the bar under it.
-const BAR: f32 = 41.0
-/// Where the bar begins.
-const BAR_TOP: f32 = 17.0
-const BUTTON: f32 = 17.0
-const ICON: f32 = 9.0
-const EDGE: f32 = 6.0
-/// The button of the search, with its word, and the one that says the zoom.
-const FIND_W: f32 = 46.0
-const ZOOM_H: f32 = 14.0
+/// The one row of menus and tabs, with the line under it.
+const BAR: f32 = 24.5
+/// Where the row begins: under the title bar of the system.
+const BAR_TOP: f32 = 0.0
+const BUTTON: f32 = 16.0
+/// The box of the search, with its word and its keys.
+const FIND_W: f32 = 55.0
+const ICON: f32 = 8.0
+/// The rail of modes at the left, with its line.
+const RAIL: f32 = 36.5
+/// The bar of pages and zoom under the page, with its line.
+const DOCK: f32 = 24.5
+/// A window narrower than this has one row of keys and no rail.
+const SMALL: f32 = 300.0
 
-/// How far the shadow of the bar falls on what is under it.
-const BAR_SHADE: f32 = 7.0
+/// The sizes of text, as parts of the size of the font.
+const TINY: f32 = 0.846
+const LITTLE: f32 = 0.923
+const HEADING: f32 = 1.077
+const CARD_HEAD: f32 = 1.154
+
+/// Where the outlines of blocks and links stand on a page, and on a locked one.
+const BLOCK_INK: u32 = 0x96682FFF
+const LOCKED_INK: u32 = 0xE0862FFF
 
 fn theme_of(dark: bool) -> ovel.visual.Theme {
-    if dark { ovel.visual.Theme.indigo() } else { ovel.visual.Theme.daylight() }
+    if dark { ovel.visual.Theme.graphite() } else { ovel.visual.Theme.porcelain() }
+}
+
+/// `color` with the alpha `a`.
+fn faded(color: u32, a: u32) -> u32 { (color & 0xFFFFFF00) | a }
+
+/// The strokes of the icons, on a square of 24.
+const I_BOOK: str = "M12 6 C10 4 6 4 3 5 V19 C6 18 10 18 12 20 C14 18 18 18 21 19 V5 C18 4 14 4 12 6 Z M12 6 V20"
+const I_PENCIL: str = "M4 20 L5 15 L16 4 L20 8 L9 19 Z"
+const I_SIGN: str = "M3 17 C6 10 9 5 11 7 C13 9 8 18 10 18 C12 18 13 13 15 13 C16.5 13 15.5 17 17.5 17 C19 17 20 15.5 21 14.5 M4 21 H20"
+const I_PAGES: str = "M8 3 H18 V17 H8 Z M5 7 V21 H15"
+const I_EXPORT: str = "M12 15 V4 M8 8 L12 4 L16 8 M5 13 V20 H19 V13"
+const I_FILE: str = "M6 3 H14 L19 8 V21 H6 Z M14 3 V8 H19"
+const I_PLUS: str = "M12 5 V19 M5 12 H19"
+const I_MINUS: str = "M5 12 H19"
+const I_CLOSE: str = "M6 6 L18 18 M18 6 L6 18"
+const I_SEARCH: str = "M11 4 a7 7 0 1 0 0.1 0 Z M16 16 L21 21"
+const I_SUN: str = "M12 8 a4 4 0 1 0 0.1 0 Z M12 2 V4 M12 20 V22 M2 12 H4 M20 12 H22 M5 5 L6.5 6.5 M17.5 17.5 L19 19 M19 5 L17.5 6.5 M6.5 17.5 L5 19"
+const I_MOON: str = "M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z"
+const I_UNDO: str = "M9 6 L4 11 L9 16 M4 11 H15 a5 5 0 0 1 0 10 H12"
+const I_REDO: str = "M15 6 L20 11 L15 16 M20 11 H9 a5 5 0 0 0 0 10 H12"
+const I_SAVE: str = "M5 4 H16 L20 8 V20 H4 V4 Z M8 4 V9 H15 V4 M7 20 V13 H17 V20"
+const I_LEFT: str = "M14.5 6 L8.5 12 L14.5 18"
+const I_RIGHT: str = "M9.5 6 L15.5 12 L9.5 18"
+const I_UP: str = "M6 14.5 L12 8.5 L18 14.5"
+const I_DOWN: str = "M6 9.5 L12 15.5 L18 9.5"
+const I_FIT: str = "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15"
+const I_MENU: str = "M4 6 H20 M4 10.5 H20 M4 15 H20 M4 19.5 H20"
+const I_FOLDS: str = "M6 3 H18 V21 H6 Z M12 3 V21 M6 7.5 H18 M6 12 H18 M6 16.5 H18"
+const I_CHECK: str = "M5 12.5 L10 17.5 L19 7"
+const I_WARN: str = "M12 4 L21 20 H3 Z M12 10 V15 M12 17.5 V17.7"
+
+const I_MIN: str = "M5 12 H19"
+const I_MAX: str = "M6 6 H18 V18 H6 Z"
+const I_RESTORE: str = "M5 9 H15 V19 H5 Z M9 9 V5 H19 V15 H15"
+
+fn icon_path(d: str, side: f32) -> ovel.path.Path {
+    let p = ovel.path.Path.new()
+    if !d.is_empty() { p.svg(d, 24.0, 24.0, side, side, 1.7) }
+    p
+}
+
+/// An icon of `side` units as a node under `parent`.
+fn icon(mut t: ovel.core.Tree, parent: u32, layer: u16, d: str, side: f32, ink: u32) -> u32 {
+    let id = t.add_node(parent, ovel.core.KIND_PATH, layer, 0.0, 0.0, side, side, 0, ink)
+    t.set_path(id, icon_path(d, side))
+    id
 }
 
 /// A square button with an icon. Its name shows under it when the pointer rests on it.
@@ -31,20 +90,27 @@ struct Key {
     name: str
 }
 
-fn key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, code: u32, name: str) -> Key {
+fn key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, d: str, name: str) -> Key {
     let node = t.add_node(ovel.core.NO_NODE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, BUTTON, BUTTON, 0, theme.text)
     t.set_radius(node, theme.radius)
-    let icon = ovel.display.smooth_icon(mut t, node, 0, code, 0.0, 0.0, ICON, theme.text)
+    let icon = icon(mut t, node, 0, d, ICON, theme.text)
     Key { node, icon, name: name.clone() }
 }
 
 fn Key.move_to(k: Key, mut t: ovel.core.Tree, x: f32, y: f32) {
+    let w = t.w[k.node.to_u64()]
+    let h = t.h[k.node.to_u64()]
     t.move_to(k.node, x, y)
-    t.move_to(k.icon, x + (BUTTON - ICON) / 2.0, y + (BUTTON - ICON) / 2.0)
+    t.move_to(k.icon, x + (w - t.w[k.icon.to_u64()]) / 2.0, y + (h - t.h[k.icon.to_u64()]) / 2.0)
+}
+
+fn Key.show(k: Key, mut t: ovel.core.Tree, on: bool) {
+    t.set_visible(k.node, on)
+    t.set_visible(k.icon, on)
 }
 
 fn Key.set_enabled(k: Key, mut t: ovel.core.Tree, theme: ovel.visual.Theme, on: bool) {
-    t.set_fg(k.icon, if on { theme.text } else { (theme.text & 0xFFFFFF00) | 0x50 })
+    t.set_fg(k.icon, if on { theme.text } else { faded(theme.text, 0x50) })
     t.set_focusable(k.node, on)
 }
 
@@ -53,24 +119,141 @@ fn note(mut t: ovel.core.Tree, ink: u32) -> u32 {
     t.add_node(ovel.core.NO_NODE, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, ink)
 }
 
+/// Text under `parent` in the face and at the size given.
+fn words_node(mut t: ovel.core.Tree, parent: u32, layer: u16, ink: u32, face: u64, size: f32) -> u32 {
+    let id = t.add_node(parent, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, ink)
+    if face != ovel.core.FONT_UI { t.set_face(id, face) }
+    if size != 1.0 { t.set_text_size(id, size) }
+    id
+}
+
+/// How wide `s` is as node `id` writes it, and how high its box is.
+fn text_box(t: ovel.core.Tree, id: u32, s: str) -> (f32, f32) {
+    let i = id.to_u64()
+    let f = t.face(t.font_of(i))
+    let k = t.text_size(i)
+    (t.fonts[f].box_w_at(s, k), t.fonts[f].box_h_at(1, k))
+}
+
 /// Write `s` into `id` from `x`, cut with an ellipsis where it would pass `room`.
 fn write_note(mut t: ovel.core.Tree, id: u32, s: str, x: f32, y: f32, room: f32) -> f32 {
-    let shown = fitted(t, s, room)
+    let shown = fitted(t, id, s, room)
     t.set_text(id, shown)
-    let w = ovel.widgets.text_width(t, shown)
-    let _ = t.set_rect(id, x, y, w, ovel.widgets.text_height(t, 1))
+    let (w, h) = text_box(t, id, shown)
+    let _ = t.set_rect(id, x, y, w, h)
     w
 }
 
-fn fitted(t: ovel.core.Tree, s: str, room: f32) -> str {
-    if ovel.widgets.text_width(t, s) <= room { return s.clone() }
+/// Write `s` with its first letter at `x` and its middle at `cy`. Returns how
+/// wide the letters are.
+fn write_at(mut t: ovel.core.Tree, id: u32, s: str, x: f32, cy: f32, room: f32) -> f32 {
+    let pad = t.fonts[t.face(t.font_of(id.to_u64()))].pad
+    let (_, h) = text_box(t, id, s)
+    write_note(mut t, id, s, x - pad, cy - h / 2.0, room + 2.0 * pad) - 2.0 * pad
+}
+
+/// Write `s` with its middle at (`cx`, `cy`).
+fn write_mid(mut t: ovel.core.Tree, id: u32, s: str, cx: f32, cy: f32, room: f32) -> f32 {
+    let shown = fitted(t, id, s, room)
+    let (w, h) = text_box(t, id, shown)
+    t.set_text(id, shown)
+    let _ = t.set_rect(id, cx - w / 2.0, cy - h / 2.0, w, h)
+    w
+}
+
+/// Write `s` so that its last letter ends at `x`.
+fn write_end(mut t: ovel.core.Tree, id: u32, s: str, x: f32, cy: f32) -> f32 {
+    let pad = t.fonts[t.face(t.font_of(id.to_u64()))].pad
+    let (w, h) = text_box(t, id, s)
+    t.set_text(id, s)
+    let _ = t.set_rect(id, x - w + pad, cy - h / 2.0, w, h)
+    if s.is_empty() { 0.0 } else { w - 2.0 * pad }
+}
+
+fn fitted(t: ovel.core.Tree, id: u32, s: str, room: f32) -> str {
+    if text_box(t, id, s).0 <= room { return s.clone() }
     let shown = "…"
     let kept = ""
     for c in s.chars() {
         std.text.push_char(mut kept, c)
         let longer = "$kept…"
-        if ovel.widgets.text_width(t, longer) > room { return shown }
+        if text_box(t, id, longer).0 > room { return shown }
         shown = longer
     }
     shown
+}
+
+/// `s`, or its two ends round an ellipsis where it would pass `room`: files
+/// often differ only at the end of their names.
+fn middle_cut(t: ovel.core.Tree, id: u32, s: str, room: f32) -> str {
+    if text_box(t, id, s).0 <= room { return s.clone() }
+    let n = s.len()
+    let keep = n.saturating_sub(2)
+    while keep > 4 {
+        let tail = std.num.min(keep / 2, 10)
+        let head = s.floor_char_boundary(keep - tail)
+        let from = s.floor_char_boundary(n - tail)
+        let cut = "${s[0..head]}…${s[from..n]}"
+        if text_box(t, id, cut).0 <= room { return cut }
+        keep -= 1
+    }
+    "…"
+}
+
+/// A box with round corners.
+fn plate(mut t: ovel.core.Tree, fill: u32, radius: f32) -> u32 {
+    let id = t.add_node(ovel.core.NO_NODE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, fill, 0)
+    if radius > 0.0 { t.set_radius(id, radius) }
+    id
+}
+
+/// A soft shadow of `reach` units round a rect of the same node.
+fn soft_node(mut t: ovel.core.Tree, parent: u32, layer: u16, ink: u32, reach: f32) -> u32 {
+    let id = t.add_node(parent, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, ink, 0)
+    t.set_soft(id, reach)
+    id
+}
+
+/// Lay a shadow of `reach` round (`x`, `y`, `w`, `h`), a little below it.
+fn lay_shadow(mut t: ovel.core.Tree, id: u32, x: f32, y: f32, w: f32, h: f32, reach: f32) {
+    let _ = t.set_rect(id, x - reach, y - reach * 0.6, w + 2.0 * reach, h + 2.0 * reach)
+}
+
+/// A card over the window: its shadow, and itself with a thin edge.
+@derive(Copy)
+struct Sheet1 {
+    shadow: u32
+    back: u32
+}
+
+fn card_box(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Sheet1 {
+    let shadow = soft_node(mut t, ovel.core.NO_NODE, 0, theme.shadow, 14.0)
+    let back = plate(mut t, theme.surface, 7.0)
+    t.set_edge(back, theme.border)
+    t.set_sheen(back, theme.sheen / 2)
+    Sheet1 { shadow, back }
+}
+
+fn Sheet1.place(s: Sheet1, mut t: ovel.core.Tree, on: bool, x: f32, y: f32, w: f32, h: f32) {
+    t.set_visible(s.shadow, on)
+    t.set_visible(s.back, on)
+    if !on { return }
+    lay_shadow(mut t, s.shadow, x, y, w, h, 14.0)
+    let _ = t.set_rect(s.back, x, y, w, h)
+}
+
+/// A button of a card: in the accent when `main`, else raised.
+fn flat_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, main: bool) -> u32 {
+    let id = ovel.widgets.button(mut t, NONE, 0, theme, text, 40.0, 17.0).node_id
+    t.set_face(id, ovel.core.FONT_STRONG)
+    dress(mut t, theme, id, main)
+    id
+}
+
+fn dress(mut t: ovel.core.Tree, theme: ovel.visual.Theme, id: u32, main: bool) {
+    t.set_bg(id, if main { theme.accent } else { theme.surface_alt })
+    t.set_fg(id, if main { theme.accent_ink() } else { theme.text })
+    t.set_edge(id, if main { 0 } else { theme.border })
+    t.set_radius(id, 4.0)
+    t.set_sheen(id, theme.sheen)
 }
