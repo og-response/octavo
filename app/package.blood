@@ -10,6 +10,11 @@ Package {
         Dep { name: "ovel" }
         Dep { name: "ovel_window", allow_ffi: true }
     ]
+    windows: Windows {
+        icon: "octavo.ico"
+        product: "Octavo"
+        description: "Octavo"
+    }
     ffi: .Some { value: Ffi {
         // Without a console window behind the program's own.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
