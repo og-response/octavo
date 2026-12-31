@@ -389,3 +389,25 @@ test "a small page that is dragged stays the same page while another one is dele
     r.hear_undone(mut h, [])
     assert r.page_drag is .None
 }
+
+test "the outline marks the entry of the page that shows" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.go_to(h, 25)
+    r.settle(mut h)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 2), contents_entry("Two", 0, 20), contents_entry("Inside", 1, 22), contents_entry("Three", 0, 30)]))
+    // "Inside" is in a closed branch: what hides it has the mark.
+    assert r.n.toc.selected == 2 && h.tree.shown(r.n.toc.mark)
+    assert h.tree.y[r.n.toc.mark.to_u64()] == h.tree.y[r.n.toc.row(1).to_u64()]
+    r.go_to(h, 30)
+    r.settle(mut h)
+    assert r.n.toc.selected == 3
+    // Before the first entry one is at none of them, and Down goes to it.
+    r.go_to(h, 0)
+    r.settle(mut h)
+    assert !h.tree.shown(r.n.toc.mark)
+    h.input.focus(r.n.toc.view())
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.n.toc.selected == 0 && r.page(h) == 2
+}
