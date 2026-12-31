@@ -71,7 +71,10 @@ test "the worker reads, finds and copies text" {
         assert hits.len() == 1 && hits[0].page == 2 && left == 1
         let Option.Some(.Found { hits: rest, left: none, .. }) = w.go_on() else { assert false; return }
         assert rest.len() == 2 && none == 0 && w.is_idle()
-        let Option.Some(.Copied(s)) = w.take(.Copy(Stretch { from: Place { page: 0, letter: 10 }, to: Place { page: 2, letter: 4 } })) else { assert false; return }
+        assert w.take(.Copy(Stretch { from: Place { page: 0, letter: 10 }, to: Place { page: 2, letter: 4 } })) is .None
+        // One page at a time, so that a picture can come between.
+        assert w.go_on() is .None && w.go_on() is .None
+        let Option.Some(.Copied(s)) = w.go_on() else { assert false; return }
         assert s.eq("bread\nnothing\nmore")
         assert w.take(.Find { what: "", from: 0 }) is .None && w.is_idle()
     }

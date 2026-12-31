@@ -276,6 +276,20 @@ pub fn Cff.glyph_named(f: Cff, name: [u8]) -> u32 {
     0
 }
 
+fn Cff.glyph_name(f: Cff, glyph: u64) -> str {
+    let number = f.charset[glyph].to_u64()
+    if number < CFF_STRINGS.len() { return CFF_STRINGS[number].clone() }
+    let r = f.strings.item(f.data, number - CFF_STRINGS.len())
+    std.text.from_utf8_lossy(f.data.view_of()[r.start..r.end])
+}
+
+/// The name of the glyph that the font itself has for a code.
+fn Cff.name_of(f: Cff, code: u8) -> str {
+    let glyph = if f.codes.is_empty() { 0 } else { f.codes[code.to_u64()].to_u64() }
+    if glyph == 0 || glyph >= f.charset.len() { return STANDARD_NAMES[code.to_u64()].clone() }
+    f.glyph_name(glyph)
+}
+
 /// The glyph of a code in the font's own encoding.
 pub fn Cff.glyph_of_code(f: Cff, code: u8) -> u32 {
     if f.codes.is_empty() { f.glyph_named(STANDARD_NAMES[code.to_u64()]) } else { f.codes[code.to_u64()].to_u32() }

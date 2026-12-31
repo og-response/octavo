@@ -18,6 +18,8 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_marks(mut host)
     r.place_thumb(mut host)
     r.place_find(mut host)
+    // A field that went away gives the keys back.
+    if host.input.focused != NONE && !host.tree.shown(host.input.focused) { host.input.focus(NONE) }
     let focused = host.input.focused
     r.n.field.show_focus(mut host.tree, focused)
     r.n.query.show_focus(mut host.tree, focused)

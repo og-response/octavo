@@ -42,6 +42,8 @@ fn Find.first_on(f: Find, page: u64) -> u64 {
 fn Find.add(mut f: Find, move hits: Vec<Hit>) {
     if hits.is_empty() { return }
     let i = f.first_on(hits[0].page)
+    // The same search may have been asked for twice.
+    if i < f.hits.len() && f.hits[i].page == hits[0].page { return }
     if f.at is .Some(at) && at >= i { f.at = .Some(at + hits.len()) }
     if i < f.hits.len() {
         for k in i..f.hits.len() { hits.push(f.hits[k]) }

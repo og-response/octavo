@@ -43,7 +43,15 @@ struct Worker {
     drawn: u64
     /// Pages to read, the next one last.
     unread: Vec<u64>
+    copying: Option<Copying>
     search: Search
+}
+
+struct Copying {
+    all: Stretch
+    /// The next page.
+    page: u64
+    text: str
 }
 
 struct Search {
@@ -57,14 +65,15 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], search: Search.none() } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], copying: .None, search: Search.none() } }
 
-fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
+fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
     match ask {
         .Open(path) => {
             w.list.clear()
             w.done = 0
             w.unread.clear()
+            w.copying = .None
             w.search = Search.none()
             w.document = .None
             .Some(w.open(path))
@@ -85,7 +94,10 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.search = Search { needle: octavo.Needle.new(what), what, page: from, left, found: 0 }
             .None
         }
-        .Copy(s) => .Some(.Copied(w.gather(s)))
+        .Copy(all) => {
+            w.copying = .Some(Copying { all, page: all.from.page, text: "" })
+            .None
+        }
     }
 }
 
@@ -162,24 +174,26 @@ fn Worker.look(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     .Some(.Found { what: w.search.what.clone(), hits, left: w.search.left })
 }
 
-fn Worker.gather(mut w: Worker, s: Stretch) -> str needs { octavo.SystemFonts } {
-    let out = ""
-    for page in s.from.page..std.num.min(s.to.page + 1, w.pages()) {
-        let .Some(text) = w.text_of(page) else { break }
-        if page > s.from.page { out.push("\n") }
-        let run = s.on(page)
-        out.push(text.string(run.from, run.to))
-    }
-    out
+/// Take the text of one more page.
+fn Worker.gather(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    let .Some(c) = std.mem.replace(mut w.copying, .None) else { return .None }
+    let .Some(text) = w.text_of(c.page) else { return .Some(.Copied(c.text)) }
+    if c.page > c.all.from.page { c.text.push("\n") }
+    let run = c.all.on(c.page)
+    c.text.push(text.string(run.from, run.to))
+    if c.page == c.all.to.page { return .Some(.Copied(c.text)) }
+    w.copying = .Some(Copying { page: c.page + 1, ..c })
+    .None
 }
 
-/// What the window waits for most: pictures, then the text of what shows, then the search.
+/// What the window waits for most: pictures, then what it copies, the text of what shows and the search.
 fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     if w.done < w.list.len() { return w.draw() }
+    if w.copying is .Some(_) { return w.gather() }
     if w.unread.is_empty() { w.look() } else { w.read() }
 }
 
-fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.unread.is_empty() && w.search.left == 0 }
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.search.left == 0 }
 
 /// Answer until `asks` is closed. A new question comes before the next picture.
 fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {

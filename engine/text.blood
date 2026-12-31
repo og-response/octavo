@@ -121,7 +121,7 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
         place.f += pen * to_px.b
         if place.e.abs() < FAR_AWAY && place.f.abs() < FAR_AWAY {
             if p.reader.on {
-                p.fonts[t.font].read(mut file, c.code, mut p.reader.meant)
+                p.fonts[t.font].read(mut p.font_files, mut file, c.code, mut p.reader.meant)
                 p.reader.add(place, c.width)
             } else if p.fonts[t.font].procs is .Some(procs) {
                 p.draw_procedure(mut file, resources, procs, c, place)

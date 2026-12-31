@@ -24,6 +24,9 @@ const MAX_MEANT: u64 = 32
 
 fn UnicodeMap.empty() -> UnicodeMap { UnicodeMap { ranges: [], text: [] } }
 
+/// The bytes that it takes.
+fn UnicodeMap.size(m: UnicodeMap) -> u64 { m.ranges.len() * 16 + m.text.len() * 4 }
+
 fn UnicodeMap.parse(d: [u8]) -> UnicodeMap {
     let m = UnicodeMap.empty()
     // How many codes stand before the characters: 1 for `bfchar`, 2 for `bfrange`, 0 outside of both.

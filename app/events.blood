@@ -231,6 +231,8 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
         return
     }
     if key == ovel.input.KEY_ESCAPE { return r.leave(mut host) }
+    // In a field it types, and the letter comes as text.
+    if key == ovel.input.KEY_SPACE && (focused == r.n.field.box_id || focused == r.n.query.box_id) { return }
     if focused == r.n.field.box_id && r.field_key(mut host, key, mods) { return }
     if focused == r.n.query.box_id && r.query_key(mut host, key, mods) { return }
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }

@@ -2,12 +2,13 @@ namespace octavo
 
 /// The text of a page of 200 x 100 points, whose font F has codes from 32 on, half as wide as high.
 fn said(page: str, content: str, font: str, more: [str]) -> PageText fails { Unreadable } {
+    let name = if font.contains("/BaseFont") { "" } else { "/BaseFont /Helvetica" }
     let bodies: Vec<str> = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> $page >>",
         stream_of("", content),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /Widths [${"500 ".repeat(224)}] $font >>",
+        "<< /Type /Font /Subtype /Type1 $name /FirstChar 32 /Widths [${"500 ".repeat(224)}] $font >>",
     ]
     for m in more { bodies.push(m.clone()) }
     let d = Document.open(pdf_of(bodies))?
@@ -95,4 +96,28 @@ test "a line that runs down is parted by its height" {
     let t = said("/Rotate 90", "BT /F 10 Tf 20 50 Td (AB) Tj ET", "", [])?
     // On the turned page A goes from 20 to 25 down, and B follows it.
     assert t.edge_at(50.0, 21.0) == 0 && t.edge_at(50.0, 24.0) == 1 && t.edge_at(50.0, 31.0) == 2
+}
+
+test "without names in the PDF the names of the font count" {
+    let symbols = said("", "BT /F 10 Tf 10 50 Td (abm\\245) Tj ET", "/BaseFont /Symbol", [])?
+    assert symbols.all() == "\u{3B1}\u{3B2}\u{B5}\u{221E}"
+    // "dup 65 /A" becomes "dup 65 /mu".
+    let own = CLASSIC.replace("647570203635202F41", "647570203635202F6D75")
+    let embedded = "/BaseFont /ABCDEF+CMR10 /FontDescriptor << /Flags 4 /FontFile 6 0 R >>"
+    assert said("", "BT /F 10 Tf 10 50 Td (AB) Tj ET", embedded, [font_file(own)])?.all() == "\u{B5}B"
+}
+
+test "a letter wider than its page has the box of the page" {
+    let t = said("", "BT /F 1000000000 Tf 0 0 Td (A) Tj ET", "", [])?
+    let a = t.letters[0].area
+    assert a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= 200.0 && a.y1 <= 100.0
+}
+
+test "the nearer side of a letter is found on lines that run any way" {
+    // A takes 95 to 100 from the left, B 90 to 95.
+    let turned = said("", "BT /F 10 Tf -1 0 0 -1 100 50 Tm (AB) Tj ET", "", [])?
+    assert turned.edge_at(99.5, 48.0) == 0 && turned.edge_at(90.5, 48.0) == 2
+    let rising = said("", "BT /F 10 Tf 0 1 -1 0 100 20 Tm [(AB) -600 (CD)] TJ ET", "", [])?
+    let b = rising.letters[1].area
+    assert rising.edge_at((b.x0 + b.x1) / 2.0, b.y1 - 0.5) == 1 && rising.edge_at((b.x0 + b.x1) / 2.0, b.y0 + 0.5) == 2
 }

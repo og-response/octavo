@@ -24,7 +24,7 @@ struct FontFile {
 pub struct FontFiles {
     /// The first one is empty, for fonts without outlines.
     priv list: Vec<FontFile>
-    /// The bytes of all of them.
+    /// The bytes of all of them, and of the maps of their codes.
     priv size: u64
 }
 

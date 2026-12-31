@@ -69,6 +69,8 @@ struct Reader {
     texts: Vec<PageWords>
     reading: Vec<u64>
     selection: Option<Stretch>
+    /// The end of the selection that stays when Shift moves the other one.
+    anchor: Place
     /// The pointer is on a letter.
     over_text: bool
     /// While the pointer selects.
@@ -105,6 +107,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         texts: []
         reading: []
         selection: .None
+        anchor: Place { page: 0, letter: 0 }
         over_text: false
         grasp: .None
         find: Find.new()
