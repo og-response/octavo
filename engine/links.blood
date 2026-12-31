@@ -1,0 +1,164 @@
+/// Links over a rectangle of a page, to a place on the web or to a page.
+namespace octavo
+
+/// Where a link leads.
+@derive(Eq, Show)
+pub enum LinkTarget {
+    /// An address such as `https://…` or `mailto:…`.
+    Web(str)
+    /// A page of this document, counted from 0.
+    Page(u64)
+    /// Something else, such as another file or a script.
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Link {
+    /// As the user sees the page: points from its top left corner.
+    pub rect: Rect
+    pub target: LinkTarget
+}
+
+/// Bytes of an address that is read or written.
+const MAX_ADDRESS: u64 = 8192
+
+/// The links of page `i`. A link's place in the list names it until the links
+/// of the page change.
+pub fn Editor.links(mut e: Editor, i: u64) -> Vec<Link> fails { EditError } {
+    e.check_page(i)?
+    let d = e.present()?
+    let out: Vec<Link> = []
+    let num = d.pages[i].obj_num
+    let .Some(page) = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok() else { fail refused("page ${i + 1} cannot be read") }
+    let .Some(list) = d.file.get(page, "Annots") else { return out }
+    let .Some(catalog) = d.catalog() else { fail refused("the document cannot be read back") }
+    let places = Places { pages: Map.new<u32, u64>(), names: .None }
+    for k in 0..d.pages.len() { places.pages.insert(d.pages[k].obj_num, k) }
+    let view = d.to_picture(i, 1.0)
+    for k in 0..std.num.min(d.file.array_len(list), MAX_ANNOTATIONS) {
+        let .Some(annot) = d.file.item(list, k) else { continue }
+        let .Some(kind) = d.file.get(annot, "Subtype") else { continue }
+        if !d.file.is_name(kind, "Link") { continue }
+        let rect = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        if d.file.get(annot, "Rect") is .Some(place) && d.file.rect(place) is .Some(r) { rect = mapped(view, r) }
+        let target = LinkTarget.Other
+        let address: Option<str> = .None
+        if d.file.get(annot, "A") is .Some(action) && d.file.get(action, "S") is .Some(s) && d.file.is_name(s, "URI") {
+            if d.file.get(action, "URI") is .Some(uri) && d.file.value(uri) is .Str(span) {
+                let bytes = d.file.bytes(span)
+                address = .Some(printable_address(bytes[..std.num.min(bytes.len(), MAX_ADDRESS)]))
+            }
+        }
+        if address is .Some(a) {
+            target = .Web(a.clone())
+        } else if d.goal(annot, catalog, mut places).0 is .Some(p) {
+            target = .Page(p)
+        }
+        out.push(Link { rect, target })
+    }
+    out
+}
+
+/// An address on one line, with nothing that would steer a terminal.
+fn printable_address(bytes: [u8]) -> str {
+    let out = ""
+    for c in std.text.from_utf8_lossy(bytes).chars() {
+        let code: u32 = c
+        if code < 32 || (code >= 0x7F && code < 0xA0) { out.push(" ") } else { out.push_char(c) }
+    }
+    out
+}
+
+/// The bytes of a web address: what is no plain character of an address is
+/// written as percent and two digits.
+fn address_bytes(address: str) -> Vec<u8> fails { EditError } {
+    if address.len() > MAX_ADDRESS { fail refused("the address is too long") }
+    let lower = address.lower()
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        fail refused("a link goes to an address that starts with http://, https:// or mailto:")
+    }
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(address) {
+        if b < 32 || b == 127 { fail refused("the address has a line end or another control character") }
+        if b == ' ' || b >= 128 {
+            out.push_byte('%')
+            push_hex_byte(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_vec()
+}
+
+/// Make `rect` of page `i` a link to `target`, without a frame around it.
+pub fn Editor.add_link(mut e: Editor, i: u64, rect: Rect, target: LinkTarget) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_link_now(i, rect, target)
+    e.end_change(done)?
+}
+
+fn Editor.add_link_now(mut e: Editor, i: u64, rect: Rect, target: LinkTarget) fails { EditError } {
+    e.check_page(i)?
+    check_rect(rect)?
+    let dict = e.page_dict(i)
+    let held = value_in(dict, "Annots")
+    let list = e.resolve(held.clone())
+    if e.is_lost(held) || !(list is .Array(_) || list is .Null) { fail refused("the annotations of page ${i + 1} cannot be read") }
+    let items = items_of(list)
+    if items.len() >= MAX_ANNOTATIONS { fail refused("page ${i + 1} has too many annotations") }
+    let annot: Vec<Entry> = [
+        entry_of("Type", name_value("Annot")),
+        entry_of("Subtype", name_value("Link")),
+        entry_of("Rect", rect_value(mapped(e.from_view(i), rect))),
+        entry_of("Border", numbers_value([0.0, 0.0, 0.0])),
+        entry_of("P", .Ref { num: e.pages[i].num, gen: e.pages[i].gen }),
+    ]
+    match target {
+        .Web(address) => {
+            let action: Vec<Entry> = [entry_of("S", name_value("URI")), entry_of("URI", .Str(address_bytes(address)?))]
+            annot.push(entry_of("A", .Dict(action)))
+        }
+        .Page(p) => {
+            e.check_page(p)?
+            let dest: Vec<Value> = [.Ref { num: e.pages[p].num, gen: e.pages[p].gen }, name_value("Fit")]
+            annot.push(entry_of("Dest", .Array(dest)))
+        }
+        .Other => fail refused("a link goes to a web address or to a page")
+    }
+    let num = e.add(.Dict(annot))
+    items.push(ref_value(num))
+    set_key(mut dict, "Annots", .Array(items))
+    e.set_page_dict(i, move dict)
+}
+
+/// Take away link `n` of page `i`, as `links` counts them.
+pub fn Editor.remove_link(mut e: Editor, i: u64, n: u64) fails { EditError } {
+    e.begin_change()
+    let done = try e.remove_link_now(i, n)
+    e.end_change(done)?
+}
+
+fn Editor.remove_link_now(mut e: Editor, i: u64, n: u64) fails { EditError } {
+    e.check_page(i)?
+    let dict = e.page_dict(i)
+    let held = value_in(dict, "Annots")
+    if e.is_lost(held.clone()) { fail refused("the annotations of page ${i + 1} cannot be read") }
+    let kept: Vec<Value> = []
+    let seen: u64 = 0
+    let found = false
+    for item in items_of(e.resolve(held)) {
+        let kind = e.lookup(entries_of(e.resolve(item.clone())), "Subtype")
+        if is_name_value(kind, "Link") {
+            if seen == n {
+                found = true
+                seen += 1
+                continue
+            }
+            seen += 1
+        }
+        kept.push(item.clone())
+    }
+    if !found { fail refused("page ${i + 1} has no link ${n + 1}") }
+    if kept.is_empty() { drop_key(mut dict, "Annots") } else { set_key(mut dict, "Annots", .Array(kept)) }
+    e.set_page_dict(i, move dict)
+}

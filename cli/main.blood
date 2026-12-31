@@ -19,8 +19,21 @@ const USAGE: str = """
            octavo add-image IN OUT PAGE X Y WIDTH IMAGE
            octavo fill IN OUT NAME=VALUE...
            octavo flatten IN OUT
+           octavo blocks FILE PAGE
+           octavo replace-text IN OUT PAGE BLOCK TEXT
+           octavo move-text IN OUT PAGE BLOCK RIGHT DOWN
+           octavo delete-text IN OUT PAGE BLOCK
+           octavo watermark-text IN OUT PAGES SIZE ANGLE OPACITY TEXT
+           octavo watermark-image IN OUT PAGES WIDTH ANGLE OPACITY IMAGE
+           octavo remove-watermark IN OUT PAGES
+           octavo header|footer IN OUT PAGES SIZE LEFT CENTER RIGHT
+           octavo remove-header-footer IN OUT PAGES
+           octavo links FILE PAGE
+           octavo add-link IN OUT PAGE X Y WIDTH HEIGHT ADDRESS|page:N
+           octavo remove-link IN OUT PAGE NUMBER
+           octavo combine IN OUT OTHER [AT [PAGES]]
            octavo export FILE OUT [--pages FIRST[-LAST]] [--dpi N]
-    PAGES are such as 1,4-6. X and Y are points from the top left corner.
+    PAGES are such as 1,4-6, or all for the marks. X and Y are points from the top left corner.
     OUT ends in .png, .txt, .html, .rtf, .docx or .pptx, which names the format.
     """
 
@@ -36,6 +49,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "text" if args.len() == 2 || args.len() == 3 => provide { octavo_fonts.Installed } { text(args)? }
             "render" if args.len() == 4 || args.len() == 5 => provide { octavo_fonts.Installed } { render(args)? }
             "fields" if args.len() == 2 => fields(args[1])?
+            "links" if args.len() == 3 => links(args[1], args[2])?
+            "blocks" if args.len() == 3 => provide { octavo_fonts.Installed } { blocks(args[1], args[2])? }
             "export" if args.len() >= 3 => provide { octavo_fonts.Installed } { export(args)? }
             _ => provide { octavo_fonts.Installed } { edit(args)? }
         }

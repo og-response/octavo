@@ -1,0 +1,115 @@
+/// The commands for the content of pages: its text, what is put over it, and
+/// its links.
+namespace octavo_cli
+
+/// One line for each block of text of a page.
+fn blocks(path: str, page: str) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage } {
+    let e = octavo.Editor.open(std.sys.Fs.read(path)?)?
+    let out = ""
+    let number: u64 = 0
+    for b in e.text_blocks(one_page(page)?)? {
+        number += 1
+        let r = b.rect
+        let c = b.color
+        out.push("$number\tat ${tenth(r.x0)} ${tenth(r.y0)} size ${tenth(r.width())} ${tenth(r.height())}\t${family_name(b.face)} ${tenth(b.size)} pt\tcolor ${c.r} ${c.g} ${c.b}")
+        if b.angle != 0.0 { out.push("\tturned ${tenth(b.angle)}") }
+        if !b.locked.is_empty() { out.push("\tlocked: ${b.locked}") }
+        out.push("\t${printable(b.text.replace("\n", " / "))}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+fn tenth(v: f64) -> f64 { (v * 10.0).round() / 10.0 }
+
+fn family_name(face: octavo.Face) -> str {
+    let name = match face.family {
+        .Serif => "serif"
+        .Mono => "mono"
+        .Symbol | .Dingbats => "symbol"
+        _ => "sans"
+    }
+    let out = name.clone()
+    if face.bold { out.push(" bold") }
+    if face.italic { out.push(" italic") }
+    out
+}
+
+/// Make a change of the content that `args` ask for. False for another one.
+fn change_content(mut e: octavo.Editor, args: [str]) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.EditError, Usage } {
+    let command = args[0].clone()
+    let n = args.len()
+    match command {
+        "delete-text" if n == 5 => e.delete_block(one_page(args[3])?, one_page(args[4])?)?
+        "move-text" if n == 7 => e.move_block(one_page(args[3])?, one_page(args[4])?, number(args[5])?, number(args[6])?)?
+        "replace-text" if n == 6 => e.replace_block(one_page(args[3])?, one_page(args[4])?, args[5].replace("\\n", "\n"))?
+        "watermark-text" if n == 8 => {
+            let style = plain_style(number(args[4])?, 128)
+            e.add_text_watermark(chosen(e, args[3])?, args[7].replace("\\n", "\n"), style, number(args[6])?, number(args[5])?)?
+        }
+        "watermark-image" if n == 8 => {
+            let bytes = std.sys.Fs.read(args[7])?
+            e.add_picture_watermark(chosen(e, args[3])?, bytes, number(args[4])?, number(args[6])?, number(args[5])?)?
+        }
+        "remove-watermark" if n == 4 => { let _ = e.remove_watermarks(chosen(e, args[3])?)? }
+        "header" | "footer" if n == 8 => {
+            let texts = octavo.Running { left: args[5].clone(), center: args[6].clone(), right: args[7].clone() }
+            let style = plain_style(number(args[4])?, 0)
+            let pages = chosen(e, args[3])?
+            if command == "header" { e.add_header(pages, texts, style, MARGIN)? } else { e.add_footer(pages, texts, style, MARGIN)? }
+        }
+        "remove-header-footer" if n == 4 => { let _ = e.remove_headers_and_footers(chosen(e, args[3])?)? }
+        "add-link" if n == 9 => {
+            let (x, y) = (number(args[4])?, number(args[5])?)
+            let rect = octavo.Rect { x0: x, y0: y, x1: x + number(args[6])?, y1: y + number(args[7])? }
+            let to = args[8].clone()
+            let target = if to.starts_with("page:") {
+                octavo.LinkTarget.Page(one_page(to[5..to.len()].clone())?)
+            } else {
+                octavo.LinkTarget.Web(to)
+            }
+            e.add_link(one_page(args[3])?, rect, target)?
+        }
+        "remove-link" if n == 5 => e.remove_link(one_page(args[3])?, one_page(args[4])?)?
+        "combine" if n >= 4 && n <= 6 => {
+            let other = std.sys.Fs.read(args[3])?
+            let at = if n >= 5 { one_page(args[4])? } else { e.page_count() }
+            // The pages of the other file, which the list names by its own numbers.
+            let pages: Vec<u64> = []
+            if n == 6 { pages = page_list(args[5], 100_000)? }
+            e.insert_pages(at, other, pages)?
+        }
+        _ => return false
+    }
+    true
+}
+
+/// From the edge of a page to its header or footer, in points.
+const MARGIN: f64 = 36.0
+
+fn plain_style(size: f64, gray: u8) -> octavo.TextStyle {
+    octavo.TextStyle { face: octavo.Face { family: .Sans, bold: false, italic: false }, size, color: octavo.Color.rgb(gray, gray, gray) }
+}
+
+/// The pages that `text` names, `all` for every one.
+fn chosen(e: octavo.Editor, text: str) -> Vec<u64> fails { Usage } {
+    if text == "all" { return [i for i in 0..e.page_count()] }
+    page_list(text, e.page_count())?
+}
+
+/// One line for each link of a page.
+fn links(path: str, page: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage } {
+    let e = octavo.Editor.open(std.sys.Fs.read(path)?)?
+    let out = ""
+    let number: u64 = 0
+    for link in e.links(one_page(page)?)? {
+        number += 1
+        let r = link.rect
+        let to = match link.target.clone() {
+            .Web(address) => address
+            .Page(p) => "page ${p + 1}"
+            .Other => "something else"
+        }
+        out.push("$number\tat ${tenth(r.x0)} ${tenth(r.y0)} size ${tenth(r.width())} ${tenth(r.height())}\t$to\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}

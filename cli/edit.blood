@@ -76,7 +76,7 @@ fn change(mut e: octavo.Editor, args: [str]) needs { octavo.SystemFonts, std.sys
             for k in 3..n { fill(mut e, args[k])? }
         }
         "flatten" if n == 3 => e.flatten()?
-        _ => fail Usage {}
+        _ => { if !change_content(mut e, args)? { fail Usage {} } }
     }
 }
 
