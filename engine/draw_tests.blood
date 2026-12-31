@@ -239,3 +239,65 @@ test "a flattened box takes a name that the page does not have" {
         assert all_red(b) && pixel(b, 5, 5) == 0x00FF_00FF
     }
 }
+
+fn form_of(extra: str, content: str) -> str {
+    "<< /Type /XObject /Subtype /Form /BBox [0 0 40 20] $extra /Length ${content.len()} >>\nstream\n$content\nendstream"
+}
+
+test "a highlight lets the words under it be read" {
+    provide { SystemFonts.None } {
+        // A black bar and a red picture stand for what is marked.
+        let content = "0 g 5 5 10 10 re f q 10 0 0 10 20 5 cm /P Do Q"
+        let yellow = "/G gs 1 1 0 rg 0 0 40 20 re f"
+        for (state, look) in [
+            ("/BM /Multiply", yellow.clone()),
+            ("/BM [/Unknown /Multiply]", yellow.clone()),
+            // As a group inside the appearance, the way some programs write it.
+            ("/BM /Multiply", "/G gs /In Do"),
+        ] {
+            let b = pixels_of(pdf_of([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 40 20] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /P 5 0 R >> >> /Annots [6 0 R] >>",
+                "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+                RED_DOT,
+                "<< /Type /Annot /Subtype /Highlight /Rect [0 0 40 20] /AP << /N 7 0 R >> >>",
+                form_of("/Resources << /ExtGState << /G << $state >> >> /XObject << /In 8 0 R >> >>", look),
+                form_of("/Group << /S /Transparency >>", "1 1 0 rg 0 0 40 20 re f"),
+            ]))?
+            assert pixel(b, 10, 10) == 0x0000_00FF
+            assert pixel(b, 25, 10) == 0xFF00_00FF
+            assert pixel(b, 35, 10) == 0xFFFF_00FF
+        }
+        // Half of it is faded, and it says `Normal` again after `Multiply`.
+        let look = "/G gs 1 1 0 rg 0 0 20 20 re f /N gs 20 0 20 20 re f"
+        let b = pixels_of(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 40 20] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>",
+            "<< /Length 23 >>\nstream\n0 0 1 rg 0 0 40 20 re f\nendstream",
+            "<< /Type /Annot /Subtype /Highlight /Rect [0 0 40 20] /AP << /N 6 0 R >> >>",
+            form_of("/Resources << /ExtGState << /G << /BM /Multiply /ca 0.5 >> /N << /BM /Normal /ca 1 >> >> >>", look),
+        ]))?
+        // Yellow over blue gives black, at half strength half as dark a blue.
+        let faded = pixel(b, 10, 10)
+        assert faded >> 16 == 0 && (faded >> 8 & 0xFF) > 110 && (faded >> 8 & 0xFF) < 145
+        assert pixel(b, 30, 10) == 0xFFFF_00FF
+    }
+}
+
+test "multiplied letters, lines, clips and pictures keep what lies under them dark" {
+    provide { SampleFont } {
+        // A black ground, and on it everything in turn: none of it may show.
+        let content = "0 g 0 0 40 20 re f /G gs 1 1 0 rg 1 1 0 RG 4 w 0 10 m 40 10 l S BT /F 16 Tf 2 2 Td (A) Tj ET 0 0 m 40 0 l 20 20 l h W n 0 0 40 20 re f q 10 0 0 10 15 5 cm /P Do Q"
+        let b = pixels_of(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 40 20] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ExtGState << /G << /BM /Multiply >> >> /Font << /F 6 0 R >> /XObject << /P 5 0 R >> >> >>",
+            "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+            RED_DOT,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]))?
+        for px in b.pixels { assert px == 0x0000_00FF }
+    }
+}

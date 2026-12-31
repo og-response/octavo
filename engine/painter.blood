@@ -15,6 +15,8 @@ const MAX_MASKS: u64 = 32
 const MAX_CONTENT_BYTES: u64 = 536_870_912
 /// Operands kept for one operator. A long text array is the largest there is.
 const MAX_OPERANDS: u64 = 100_000
+/// Blend modes of one list.
+const MAX_BLEND_MODES: u64 = 32
 
 struct State {
     ctm: Matrix
@@ -26,6 +28,9 @@ struct State {
     /// 0 to 255.
     fill_alpha: u32
     stroke_alpha: u32
+    /// Whether colors multiply what lies under them, the blend mode of a
+    /// highlight, rather than cover it.
+    multiply: bool
     pen: Pen
     /// The part of `Painter.dashes` in use.
     dash_start: u64
@@ -82,6 +87,7 @@ fn first_state(ctm: Matrix, area: Box) -> State {
         stroke_space: SPACE_GRAY
         fill_alpha: 255
         stroke_alpha: 255
+        multiply: false
         pen: Pen { width: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
         dash_start: 0
         dash_len: 0
@@ -363,6 +369,7 @@ fn Painter.paint(mut p: Painter, fill: Option<Rule>, stroke: bool) {
     let area = p.state.clip.area
     if !p.path.is_empty() && !area.is_empty() {
         p.canvas.mask = p.state.clip.mask
+        p.canvas.multiply = p.state.multiply
         if fill is .Some(rule) {
             p.canvas.color = p.state.fill
             p.canvas.alpha = p.state.fill_alpha
@@ -426,6 +433,7 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
     let .Some(gs) = p.named(mut file, resources, "ExtGState", data) else { return }
     if file.get_number(gs, "ca") is .Some(a) { p.state.fill_alpha = to_byte(a) }
     if file.get_number(gs, "CA") is .Some(a) { p.state.stroke_alpha = to_byte(a) }
+    if file.get(gs, "BM") is .Some(mode) { p.state.multiply = multiplies(mut file, mode) }
     if file.get_number(gs, "LW") is .Some(w) { p.state.pen.width = w }
     if file.get_number(gs, "LC") is .Some(c) { p.state.pen.cap = cap_of(c) }
     if file.get_number(gs, "LJ") is .Some(j) { p.state.pen.join = join_of(j) }
@@ -435,6 +443,18 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
         if file.item(pair, 0) is .Some(font) { p.set_font(mut file, .Some(font), size) }
     }
     if file.get(gs, "D") is .Some(pair) { p.set_dash_object(mut file, pair) }
+}
+
+/// Whether the blend mode `mode` is `Multiply`. It is a name, or a list of
+/// which the first one that is known counts. Every other mode covers.
+fn multiplies(mut file: File, mode: pdf.ObjId) -> bool {
+    if file.is_name(mode, "Multiply") { return true }
+    for i in 0..std.num.min(file.array_len(mode), MAX_BLEND_MODES) {
+        let .Some(one) = file.item(mode, i) else { continue }
+        if file.is_name(one, "Multiply") { return true }
+        if file.is_name(one, "Normal") || file.is_name(one, "Compatible") { break }
+    }
+    false
 }
 
 fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
