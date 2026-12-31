@@ -312,3 +312,32 @@ test "a text typed after Don't save is not thrown away when the export ends" {
     r.hear(mut h, .Exported(.Ok(Exported { path: "out.txt", files: 1, left_out: false })))
     assert !r.wishes.contains(.Quit) && r.changes().len() == 1
 }
+
+test "an item put or moved behind an undo is not put on another page" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        open_in(mut r, mut h, mut w, "a.pdf", three_widths())
+        r.marks = [0]
+        r.delete_pages()
+        serve(mut r, mut h, mut w)
+        r.undo()
+        r.change(mark_on(0))
+        serve(mut r, mut h, mut w)
+        assert r.items.is_empty() && h.tree.shown(r.n.notice.back)
+        r.change(mark_on(2))
+        serve(mut r, mut h, mut w)
+        r.marks = [0]
+        r.delete_pages()
+        serve(mut r, mut h, mut w)
+        r.notice = .None
+        r.undo()
+        let moved = r.items[0].clone()
+        moved.x0 += 1.0
+        moved.x1 += 1.0
+        r.change(.Update(moved))
+        serve(mut r, mut h, mut w)
+        assert r.items.len() == 1 && r.items[0].page == 2 && r.notice is .Some(_)
+    }
+}

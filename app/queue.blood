@@ -103,6 +103,8 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
                     .Move { from: at, to: next }
                 }
                 .Place { item, asset } => {
+                    // After an undo or a redo nobody knows which page it was put on.
+                    if by is .None { return .None }
                     // Where it was put is gone with its page, or has turned under it.
                     if by is .Some(.Rotate { pages, .. }) && pages.contains(item.page) { return .None }
                     let i = item.clone()
@@ -114,6 +116,7 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
                     .Place { item: i, asset: asset.clone() }
                 }
                 .Update(item) => {
+                    if by is .None { return .None }
                     let i = item.clone()
                     i.page = kept_page(i.page, by, last)
                     .Update(i)
