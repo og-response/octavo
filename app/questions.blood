@@ -12,6 +12,8 @@ struct Allowed {
     /// The file that may be replaced although another program saved it: the
     /// length and the number of its bytes, as they were when asked.
     over: Option<(u64, u64)> = .None
+    /// The file may be replaced although it is marked read-only.
+    read_only: bool = false
 }
 
 /// A save that waits for an answer.
@@ -28,11 +30,12 @@ enum Question {
     Confirm(After)
     Erase(SaveReq)
     Over(SaveReq)
+    Locked(SaveReq)
     Sign(SignAsk)
 }
 
 fn Reader.asks_now(r: Reader) -> bool {
-    r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.sign_ask is .Some(_)
+    r.confirm is .Some(_) || r.erase_ask is .Some(_) || r.over_ask is .Some(_) || r.locked_ask is .Some(_) || r.sign_ask is .Some(_)
 }
 
 /// Ask `q` now, or after the open question and those before it are answered.
@@ -58,6 +61,10 @@ fn Reader.open_question(mut r: Reader, mut host: ovel.host.HeadlessHost, move q:
             r.saving = true
             r.over_ask = .Some(req.clone())
         }
+        .Locked(req) => {
+            r.saving = true
+            r.locked_ask = .Some(req.clone())
+        }
         .Sign(asked) => {
             if asked is .Fix(_) { r.saving = true }
             r.sign_ask = .Some(asked.clone())
@@ -66,7 +73,7 @@ fn Reader.open_question(mut r: Reader, mut host: ovel.host.HeadlessHost, move q:
     r.place_confirm(mut host)
     let safe = if r.erase_ask is .Some(_) {
         r.n.erase.drop
-    } else if r.over_ask is .Some(_) {
+    } else if r.over_ask is .Some(_) || r.locked_ask is .Some(_) {
         r.n.over.drop
     } else if r.sign_ask is .Some(.Fix(_)) {
         r.n.fix.drop
@@ -100,7 +107,7 @@ fn Reader.next_question(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// The changes are dropped: what waits to be saved is not asked about.
 fn Reader.drop_held_saves(mut r: Reader) {
     for q in std.mem.take(mut r.held) {
-        if q is .Erase(_) | .Over(_) | .Sign(.Fix(_)) {
+        if q is .Erase(_) | .Over(_) | .Locked(_) | .Sign(.Fix(_)) {
             r.saving = false
             r.save_again = false
         } else {

@@ -356,3 +356,29 @@ test "a hyphen that stands for the end of a word, or belongs to it, stays" {
     join_words(mut text, "ставка идет")
     assert text.eq("по")
 }
+
+test "an export leaves a read-only file as it is" {
+    provide { octavo.SystemFonts.None, std.sys.SystemFs } {
+        let path = "read-only-export-test.png"
+        let kept = std.bytes.of_str("kept")
+        for format in [Format.Text, Format.Png] {
+            std.sys.Fs.write(path, [b for b in kept])?
+            let fd = std.sys.Fs.open(path, .Read)?
+            std.sys.set_file_mode(fd, 0o444) catch { std.sys.IoError { .. } => assert false }
+            std.sys.Fs.close(move fd)?
+            let d = sample()?
+            let written: Result<bool, str> = try {
+                let _ = export(mut d, format, path, Options { to: 1 })?
+                .Ok(true)
+            } catch {
+                std.sys.IoError { .. } => .Err("io")
+                Failed { reason } => .Err(reason)
+            }
+            assert written is .Err(_) && std.sys.Fs.read(path)? == kept
+            let fd = std.sys.Fs.open(path, .Read)?
+            std.sys.set_file_mode(fd, 0o644) catch { std.sys.IoError { .. } => assert false }
+            std.sys.Fs.close(move fd)?
+        }
+        std.sys.Fs.remove(path)?
+    }
+}

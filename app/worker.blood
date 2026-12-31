@@ -67,6 +67,8 @@ enum Told {
     Saved(str)
     /// Nothing is written: the file is not the one that was opened.
     AskOverwrite { path: str, fresh: bool, flatten: bool, allow: Allowed }
+    /// Nothing is written yet: the file to replace is marked read-only.
+    AskReadOnly { path: str, fresh: bool, flatten: bool, allow: Allowed }
     NotSaved(str)
     Picture(Result<Vec<u8>, str>)
     Blocks { page: u64, stamp: u64, list: Result<Vec<Block>, str> }

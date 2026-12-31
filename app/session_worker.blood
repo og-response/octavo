@@ -162,8 +162,14 @@ fn Worker.changed_outside(w: Worker, path: str) -> Option<(u64, u64)> needs { st
 /// Write the document as it shows, whole or not at all.
 fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
     if !how.fresh && w.changed_outside(path) is .Some(print) && how.allow.over != .Some(print) {
-        let allow = Allowed { erase: how.allow.erase, unsigned: how.allow.unsigned, over: .Some(print) }
+        let allow = how.allow
+        allow.over = .Some(print)
         return .AskOverwrite { path: path.clone(), fresh: how.fresh, flatten: how.flatten, allow }
+    }
+    if !how.fresh && !how.allow.read_only && octavo_export.read_only(path) {
+        let allow = how.allow
+        allow.read_only = true
+        return .AskReadOnly { path: path.clone(), fresh: how.fresh, flatten: how.flatten, allow }
     }
     let s = w.session()
     let told: Told = if how.fresh && exists(path) {
@@ -261,6 +267,7 @@ fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> To
     let ExtractHow { fresh, source, allow } = how
     if same_file(path, source) { return .Exported(.Err("${name_of(path)} is the document itself, choose another name.")) }
     if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
+    if octavo_export.read_only(path) { return .Exported(.Err("${name_of(path)} is read-only. Choose another name.")) }
     let s = w.session()
     // `false`: nothing is written, the user is asked first.
     let result: Result<bool, str> = try {

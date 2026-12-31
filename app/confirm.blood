@@ -45,7 +45,14 @@ fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3
 
 fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to ${r.name}?", ["Otherwise they are lost.", ""])
-    place_question(mut host, r.n.over, r.over_ask is .Some(_), "The file changed on disk", ["Another program saved it since.", "Replacing it loses those changes."])
+    // Both ask whether to replace a file, on one card.
+    let locked = r.locked_ask is .Some(_)
+    let (head, body) = if locked {
+        ("The file is read-only", ["Replace it all the same?", "The new file won't be read-only."])
+    } else {
+        ("The file changed on disk", ["Another program saved it since.", "Replacing it loses those changes."])
+    }
+    place_question(mut host, r.n.over, locked || r.over_ask is .Some(_), head, body)
     place_question(mut host, r.n.erase, r.erase_ask is .Some(_), "Erase removed content?", ["Erasing breaks the signature.", "Keeping leaves it in the file."])
     r.place_unsigned(mut host)
 }
@@ -78,7 +85,7 @@ fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str
 /// An event while a question is open: only its buttons answer.
 fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     let erases = r.erase_ask is .Some(_)
-    let over = r.over_ask is .Some(_)
+    let over = r.over_ask is .Some(_) || r.locked_ask is .Some(_)
     let signs = r.sign_ask is .Some(_)
     let part = r.sign_ask is .Some(.Part { .. })
     let a = if part { r.n.part } else if signs { r.n.fix } else if erases { r.n.erase } else if over { r.n.over } else { r.n.ask }
@@ -121,7 +128,9 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
 
 /// Button `which`: 0 replaces, 1 asks for another name, 2 saves nothing.
 fn Reader.answer_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
-    let .Some(req) = std.mem.replace(mut r.over_ask, .None) else { return }
+    let asked = std.mem.replace(mut r.over_ask, .None)
+    let locked = std.mem.replace(mut r.locked_ask, .None)
+    let .Some(req) = if asked is .Some(_) { asked } else { locked } else { return }
     host.input.focus(NONE)
     r.place_confirm(mut host)
     if which == 0 {
@@ -147,6 +156,8 @@ fn Reader.answer_erase(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u
         r.say(.Done, "Not saved", .None)
         return r.next_question(mut host)
     }
-    r.send_save(req, Allowed { erase: .Some(which == 0), unsigned: req.allow.unsigned, over: req.allow.over })
+    let allow = req.allow
+    allow.erase = .Some(which == 0)
+    r.send_save(req, allow)
     r.next_question(mut host)
 }

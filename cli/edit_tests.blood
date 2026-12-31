@@ -160,3 +160,19 @@ test "a warning about a box prints nothing that steers a terminal" {
     let f = octavo.Field { name: "a\u{9B}b", kind: .Text, value: "", values: [], choices: [], read_only: false, multiple: false, max_length: 0, widgets: [], unshown: "\u{9D}x" }
     assert unshown_line(f) == "octavo: the box 'a b' keeps its value, but cannot show  x"
 }
+
+test "a read-only file is not written over" {
+    provide { octavo.SystemFonts.None, std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("octavo-read-only")?
+        let path = std.fs_ops.TempFile.path(temp).clone()
+        std.fs_ops.TempFile.close(move temp)?
+        std.sys.Fs.write(path, check_box_file())?
+        let fd = std.sys.Fs.open(path, .Read)?
+        std.sys.set_file_mode(fd, 0o444) catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.close(move fd)?
+        // Not even with the flag that lets a signature be broken.
+        assert !run(["fill", path.clone(), path.clone(), "agree=yes", "--break-signature"])
+        assert std.sys.Fs.read(path)? == check_box_file()
+        std.sys.Fs.remove(path)?
+    }
+}
