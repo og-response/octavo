@@ -8,6 +8,11 @@ const MAX_FORM_DEPTH: u64 = 32
 const MAX_FORMS: u64 = 100_000
 /// Saved states, before a file that only saves is stopped.
 const MAX_STATES: u64 = 512
+/// Masks that lie inside each other. Deeper clips are cut to their box only.
+const MAX_MASKS: u64 = 32
+/// Decoded bytes of all forms of one page. A small file can hold a large form
+/// and draw it again and again.
+const MAX_FORM_BYTES: u64 = 536_870_912
 /// Operands kept for one operator. A long text array is the largest there is.
 const MAX_OPERANDS: u64 = 100_000
 
@@ -41,6 +46,7 @@ pub struct Painter {
     /// The forms being drawn now, the outer one first, and how many were drawn.
     priv open_forms: Vec<pdf.ObjId>
     priv forms: u64
+    priv form_bytes: u64
 }
 
 pub fn Painter.new(width: u32, height: u32, ctm: Matrix) -> Painter {
@@ -69,6 +75,7 @@ pub fn Painter.new(width: u32, height: u32, ctm: Matrix) -> Painter {
         last: (0.0, 0.0)
         open_forms: []
         forms: 0
+        form_bytes: 0
     }
 }
 
@@ -76,6 +83,8 @@ pub fn Painter.new(width: u32, height: u32, ctm: Matrix) -> Painter {
 /// Draw `data`, whose names stand in `resources`.
 pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
     let floor = p.saved.len()
+    // States past the limit are not saved, and their `Q` gives nothing back.
+    let unsaved: u64 = 0
     let scan = Scanner { at: 0 }
     p.operands.clear()
     while true {
@@ -83,8 +92,8 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
             .End => break
             .Op(code) => {
                 match code {
-                    OP_SAVE => { if p.saved.len() < MAX_STATES { p.saved.push(p.state.clone()) } }
-                    OP_RESTORE => { if p.saved.len() > floor { p.restore() } }
+                    OP_SAVE => { if p.saved.len() < floor + MAX_STATES { p.saved.push(p.state.clone()) } else { unsaved += 1 } }
+                    OP_RESTORE => { if unsaved > 0 { unsaved -= 1 } else if p.saved.len() > floor { p.restore() } }
                     OP_OBJECT => p.draw_object(mut file, resources, data)
                     OP_EXT_STATE => p.set_ext_state(mut file, resources, data)
                     OP_INLINE_DATA => skip_inline_image(mut scan, data)
@@ -100,11 +109,13 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
 
 fn Painter.restore(mut p: Painter) {
     let .Some(s) = (try p.saved.pop()).ok() else { return }
-    let mask = s.clip.mask
+    p.dashes.truncate(s.dash_start + s.dash_len)
+    p.canvas.masks.truncate(masks_of(s))
     p.state = s
-    // Masks made since the save belong to no state any more.
-    p.canvas.masks.truncate(if mask == NO_MASK { 0 } else { mask.to_u64() + 1 })
 }
+
+/// How many masks a state needs: its own and the ones before it.
+fn masks_of(s: State) -> u64 { if s.clip.mask == NO_MASK { 0 } else { s.clip.mask.to_u64() + 1 } }
 
 /// Operand `i`, 0 when it is missing or no number.
 fn Painter.arg(p: Painter, i: u64) -> f64 {
@@ -200,7 +211,10 @@ fn Painter.color(p: Painter) -> Option<u32> {
 }
 
 fn Painter.set_dash(mut p: Painter) {
-    let start = p.dashes.len()
+    // The dashes of saved states stay, and the ones before in this state go.
+    let n = p.saved.len()
+    let start = if n == 0 { 0 } else { p.saved[n - 1].dash_start + p.saved[n - 1].dash_len }
+    p.dashes.truncate(start)
     let phase: f64 = 0.0
     let inside = false
     for t in p.operands {
@@ -214,6 +228,19 @@ fn Painter.set_dash(mut p: Painter) {
     p.state.dash_start = start
     p.state.dash_len = p.dashes.len() - start
     p.state.dash_phase = phase
+}
+
+/// The dash of a graphics state object: an array of its lengths and the phase.
+fn Painter.set_dash_object(mut p: Painter, mut file: File, pair: pdf.ObjId) {
+    let .Some(list) = file.item(pair, 0) else { return }
+    p.operands.clear()
+    p.operands.push(.ArrayOpen)
+    for i in 0..std.num.min(file.array_len(list), MAX_OPERANDS) {
+        if file.item(list, i) is .Some(id) { p.operands.push(.Number(file.number(id) ?? 0.0)) }
+    }
+    p.operands.push(.ArrayClose)
+    if file.item(pair, 1) is .Some(id) { p.operands.push(.Number(file.number(id) ?? 0.0)) }
+    p.set_dash()
 }
 
 /// Fill and stroke the path, cut the clip with it if that was asked, and drop it.
@@ -250,12 +277,14 @@ fn Painter.cut_clip(mut p: Painter, rule: Rule) {
     }
     let area = clip.area.intersect(p.path.bounds())
     p.state.clip.area = area
-    if area.is_empty() { return }
+    if area.is_empty() || p.canvas.masks.len() >= MAX_MASKS { return }
     let m = Mask.new(area)
     p.raster.begin(area)
     p.raster.add_path(p.path)
     p.raster.sweep(rule, mut m)
     if clip.mask != NO_MASK { m.multiply(p.canvas.masks[clip.mask.to_u64()]) }
+    let n = p.saved.len()
+    p.canvas.masks.truncate(if n == 0 { 0 } else { masks_of(p.saved[n - 1]) })
     p.state.clip.mask = p.canvas.masks.len().to_u32()
     p.canvas.masks.push(move m)
 }
@@ -277,6 +306,7 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
     if file.get_number(gs, "LC") is .Some(c) { p.state.pen.cap = cap_of(c) }
     if file.get_number(gs, "LJ") is .Some(j) { p.state.pen.join = join_of(j) }
     if file.get_number(gs, "ML") is .Some(m) { p.state.pen.miter = m }
+    if file.get(gs, "D") is .Some(pair) { p.set_dash_object(mut file, pair) }
 }
 
 fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
@@ -286,12 +316,13 @@ fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.Obj
 }
 
 fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources: Option<pdf.ObjId>) {
-    if p.saved.len() >= MAX_STATES || p.open_forms.len() >= MAX_FORM_DEPTH || p.forms >= MAX_FORMS { return }
+    if p.open_forms.len() >= MAX_FORM_DEPTH || p.forms >= MAX_FORMS || p.form_bytes >= MAX_FORM_BYTES { return }
     // A form that draws itself would never end.
     if p.open_forms.contains(form) { return }
     let .Some(content) = file.stream(form) else { return }
     p.open_forms.push(form)
     p.forms += 1
+    p.form_bytes += content.len()
     p.saved.push(p.state.clone())
     let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     if file.get(form, "Matrix") is .Some(m) {
@@ -316,12 +347,23 @@ fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources:
 /// Go past the data of an inline image, to the end of its `EI`.
 fn skip_inline_image(mut scan: Scanner, data: [u8]) {
     let i = scan.at + 1
-    while i + 2 < data.len() {
-        if data[i] == 'E' && data[i + 1] == 'I' && is_space(data[i - 1]) && is_space(data[i + 2]) {
+    while i + 1 < data.len() {
+        if data[i] == 'E' && data[i + 1] == 'I' && is_content(data, i + 2) {
             scan.at = i + 2
             return
         }
         i += 1
     }
     scan.at = data.len()
+}
+
+/// Whether content goes on at `at`: a space and then readable text, which
+/// the data of a picture is not for long.
+fn is_content(data: [u8], at: u64) -> bool {
+    if at >= data.len() { return true }
+    if !is_space(data[at]) { return false }
+    for b in data[at..std.num.min(at + 12, data.len())] {
+        if !is_space(b) && (b < ' ' || b > '~') { return false }
+    }
+    true
 }

@@ -81,6 +81,33 @@ test "broken content is skipped, not fatal" {
     assert c.count(WHITE) >= 199
 }
 
+test "clips and dashes that a state replaced are freed" {
+    let once = "0 0 m 19 0 l 0 9 l h W n [3 2] 0 d "
+    let p = Painter.new(20, 10, IDENTITY)
+    let file = File.open(pdf_of(["<< /Type /Catalog >>"]))?
+    p.run(mut file, .None, once.repeat(500))
+    assert p.canvas.masks.len() == 1 && p.dashes.len() == 2
+    p.run(mut file, .None, "q $once".repeat(500))
+    assert p.canvas.masks.len() == 1 && p.dashes.len() == 2
+}
+
+test "states past the limit still pair with their ends" {
+    let b = drawn("", "0 0 1 rg ${"q ".repeat(700)} 1 0 0 rg ${"q ".repeat(50)} ${"Q ".repeat(50)} 0 0 20 10 re f", [])?
+    assert b.count(RED) == 200
+}
+
+test "a graphics state brings a dash" {
+    let b = drawn("/Resources << /ExtGState << /G << /D [[3 2] 0] >> >> >>", "/G gs 10 w 0 5 m 20 5 l S", [])?
+    assert b.at(1, 5) == 0x0000_00FF && b.at(3, 5) == WHITE && b.at(5, 5) == 0x0000_00FF
+}
+
+test "a page goes on after the data of an inline image" {
+    let b = drawn("", "1 0 0 rg BI /W 1 /H 1 /BPC 8 /CS /G ID xEI 0 0 20 10 re f", [])?
+    assert b.count(RED) == 200
+    let c = drawn("", "1 0 0 rg BI /W 3 /H 1 /BPC 8 /CS /RGB ID aEI \u{1}\u{2}b EI 0 0 20 10 re f", [])?
+    assert c.count(RED) == 200
+}
+
 test "strings lose their escapes" {
     let out: Vec<u8> = []
     let text: [u8] = "(a\\(b\\)\\101\\n(c)\\\n!)<4 14>"
