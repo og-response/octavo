@@ -27,6 +27,13 @@ struct TextReader {
     last: Option<LetterEnd>
     /// The characters of the code that comes in.
     meant: Vec<u32>
+    /// How the characters that come in look, without their direction and size.
+    style: LetterStyle
+    styles: Vec<StyleRun>
+    pictures: Vec<PagePicture>
+    /// Pixels that pictures may still take, 0 when nobody asks for them.
+    pixels_left: u64
+    draws: u64
 }
 
 /// Where the pen was after a character.
@@ -44,13 +51,18 @@ const MAX_LETTERS: u64 = 4_000_000
 const ASCENT: f64 = 0.9
 const DESCENT: f64 = -0.22
 
-fn TextReader.new() -> TextReader { TextReader { on: false, width: 0.0, height: 0.0, letters: [], last: .None, meant: [] } }
+fn TextReader.new() -> TextReader {
+    TextReader { on: false, width: 0.0, height: 0.0, letters: [], last: .None, meant: [], style: PLAIN_LETTERS, styles: [], pictures: [], pixels_left: 0, draws: 0 }
+}
 
 fn TextReader.start(mut r: TextReader, size: PageSize) {
     r.on = true
     r.width = size.width
     r.height = size.height
     r.last = .None
+    r.styles.clear()
+    r.pictures.clear()
+    r.draws = 0
 }
 
 fn TextReader.finish(mut r: TextReader) -> PageText {
@@ -75,12 +87,23 @@ fn TextReader.add(mut r: TextReader, em: Matrix, width: f64) {
     for c in r.meant { push_apart(c, mut codes) }
     // A ligature gives each of its letters the same room.
     let step = width / codes.len().to_f64()
+    if !codes.is_empty() {
+        let style = r.style
+        style.size = size
+        style.angle = quarter_turn(along)
+        if r.styles.is_empty() || r.styles[r.styles.len() - 1].style != style { r.styles.push(StyleRun { from: r.letters.len(), style }) }
+    }
     for i in 0..codes.len() {
         let c = codes[i]
         let from = step * i.to_f64()
         let area = letter_area(em, from, from + step).within(r.width, r.height)
         if c == ' ' || c == 0xA0 || c == '\t' { r.add_space(area) } else if c >= 0x20 { r.letters.push(Letter { code: std.text.Char.check(c) ?? UNKNOWN_LETTER, area }) }
     }
+}
+
+/// The nearest of 0, 90, 180 and 270 degrees clockwise to a direction.
+fn quarter_turn(along: Point) -> u32 {
+    if along.x.abs() >= along.y.abs() { if along.x >= 0.0 { 0 } else { 180 } } else if along.y > 0.0 { 90 } else { 270 }
 }
 
 /// The box around what an em has between `from` and `to`.

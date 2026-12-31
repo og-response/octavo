@@ -1,0 +1,45 @@
+namespace octavo
+
+fn one_page(content: str) -> Document fails { Unreadable } {
+    let stream = "<< /Length ${content.len()} >>\nstream\n$content\nendstream"
+    let picture = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 13 >>\nstream\nFF00000000FF>\nendstream"
+    Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /B 5 0 R /I 6 0 R >> /XObject << /P 7 0 R >> >> >>",
+        stream,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique >>",
+        picture,
+        "<< /Title (info) >>",
+    ]))?
+}
+
+test "text comes with its size, weight, slant and color" {
+    let d = one_page("BT /B 20 Tf 10 50 Td (ab) Tj /I 10 Tf 1 0 0 rg (cd) Tj ET")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 0)
+        assert c.styles.len() == 2
+        assert c.styles[0] == StyleRun { from: 0, style: LetterStyle { size: 20.0, family: .Serif, bold: true, italic: false, color: 0x0000_00FF, hidden: false, angle: 0 } }
+        assert c.styles[1].from == 2
+        assert c.styles[1].style.family == .Mono && c.styles[1].style.italic && !c.styles[1].style.bold
+        assert c.styles[1].style.color == 0xFF00_00FF
+        assert c.pictures.is_empty()
+    }
+}
+
+test "pictures come with their place, turned as the page shows them" {
+    let d = one_page("q 40 0 0 20 10 30 cm /P Do Q q -40 0 0 20 100 30 cm /P Do Q")?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1_000_000)
+        assert c.pictures.len() == 2
+        let first = c.pictures[0].bitmap.ends()
+        assert c.pictures[0].area == Rect { x0: 10.0, y0: 50.0, x1: 50.0, y1: 70.0 }
+        assert first == (0xFF00_00FF, 0x0000_FFFF)
+        assert c.pictures[1].bitmap.ends() == (0x0000_FFFF, 0xFF00_00FF)
+        assert d.read_content(0, 0).pictures.is_empty()
+    }
+}
+
+/// The first and the last pixel.
+fn Bitmap.ends(b: Bitmap) -> (u32, u32) { (b.pixels[0], b.pixels[b.pixels.len() - 1]) }
