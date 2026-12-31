@@ -1,0 +1,71 @@
+namespace octavo_app
+
+/// A page with a text field, a check box and a combo box.
+fn small_form() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 540 200 560] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (news) /Rect [20 500 34 514] /AP << /N << /Yes 7 0 R /Off 7 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (city) /Opt [(Rome) (Oslo)] /Rect [20 460 120 480] >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream",
+    ])
+}
+
+fn Reader.fill_of(mut r: Reader) -> (str, str) {
+    for c in r.changes() { if c is .Fill { name, value } { return (name.clone(), value.clone()) } }
+    ("", "")
+}
+
+fn form_reader(mut h: ovel.host.HeadlessHost) -> Reader {
+    let r = reading(mut h, 1)
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        try {
+            std.sys.Fs.write("f.pdf", small_form())?
+            if w.take(.Open("f.pdf")) is .Some(.Opened { fields, .. }) { r.fields = fields.clone() }
+        } catch {
+            std.sys.IoError { .. } => assert false
+        }
+    }
+    r.settle(mut h)
+    r.wishes.clear()
+    r
+}
+
+test "boxes of the form are filled by clicking them" {
+    let h = small_window()
+    let r = form_reader(mut h)
+    assert r.fields.len() == 3
+    r.click_page(mut h, 27.0, 93.0)
+    assert r.fill_of() == ("news", "on")
+    r.changing = false
+    r.click_page(mut h, 60.0, 130.0)
+    assert r.choosing is .Some(_) && h.tree.shown(r.n.form.back)
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.choosing is .None && r.fill_of() == ("city", "Oslo")
+    r.changing = false
+    r.click_page(mut h, 100.0, 50.0)
+    assert r.writing is .Some(_)
+    r.on_event(mut h, .Text("Ada"))
+    r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    // Tab writes the text and goes on to the check box.
+    assert r.fill_of() == ("name", "Ada") && r.field_at == .Some(BoxAt { field: 1, widget: 0 })
+    r.changing = false
+    r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+    assert r.fill_of() == ("news", "on")
+}
+
+test "a filled box is shown, saved and undone" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("f.pdf", small_form())?
+        assert w.take(.Open("f.pdf")) is .Some(.Opened { .. })
+        let Option.Some(.Changed(c)) = w.take(.Change(.Fill { name: "news", value: "on" })) else { assert false; return }
+        assert c.dirty && !c.fields[1].value.is_empty()
+        let Option.Some(.Changed(u)) = w.take(.Undo) else { assert false; return }
+        assert u.fields[1].value.is_empty() && !u.dirty
+    }
+}

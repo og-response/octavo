@@ -103,12 +103,14 @@ fn Reader.save_as(mut r: Reader) {
 }
 
 /// Changes that are not in the file, or may become some.
-fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing || r.writing is .Some(_) }
+fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing }
 
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // A second request while it waits closes at once.
     if r.after == .Some(.Quit) { return r.wishes.push(.Quit) }
+    // A text that is still being typed counts, once it is on its page.
+    r.end_writing(mut host, true)
     if r.unsaved() { return r.confirm_first(mut host, .Quit) }
     if r.saving || r.busy() {
         r.after = .Some(.Quit)
@@ -120,12 +122,12 @@ fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 
 /// Another file is to be opened.
 fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
+    r.end_writing(mut host, true)
     if r.unsaved() { return r.confirm_first(mut host, .Open(path.clone())) }
     r.open(mut host, path)
 }
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
-    r.end_writing(mut host, true)
     r.close_signing(mut host)
     r.confirm = .Some(after.clone())
     r.n.menu.close(mut host.tree)

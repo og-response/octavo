@@ -45,6 +45,7 @@ enum Deed {
     Flatten
     Grow(bool)
     Erase
+    NextField
 }
 
 /// A row as it is now.
@@ -334,6 +335,10 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Flatten => r.flatten = !r.flatten
         .Grow(larger) => r.grow(larger)
         .Erase => r.erase()
+        .NextField => {
+            r.end_writing(mut host, true)
+            r.next_field(mut host, false)
+        }
     }
 }
 

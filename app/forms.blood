@@ -1,0 +1,317 @@
+/// Filling the form of the file: its boxes are filled by clicking them, or
+/// one after another with Tab.
+namespace octavo_app
+
+/// Boxes that are tinted at once, and rows of a list that show at once.
+const TINTS: u64 = 80
+const CHOICE_ROWS: u64 = 8
+const CHOICE_ROW: f32 = 13.0
+
+/// A box of a field: `fields[field].widgets[widget]`.
+@derive(Copy, Eq, Show)
+struct BoxAt {
+    field: u64
+    widget: u64
+}
+
+/// The open list of a choice field.
+@derive(Copy)
+struct Choosing {
+    slot: BoxAt
+    /// The first choice that shows, and the one that the keys are on.
+    first: u64
+    at: u64
+}
+
+struct FormNodes {
+    tints: Vec<u32>
+    edge: u32
+    back: u32
+    rows: Vec<u32>
+    area: ovel.controls.TextInput
+}
+
+fn form_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> FormNodes {
+    let tints: Vec<u32> = []
+    for _ in 0..TINTS {
+        let id = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, ovel.display.with_alpha(theme.tinting(), 46), 0)
+        t.set_visible(id, false)
+        tints.push(id)
+    }
+    let area = ovel.controls.text_area(mut t, NONE, 0, theme, "Type here", 0.0, 0.0, WRITER_W, 3)
+    for id in area.box_id..=area.caret { t.set_visible(id, false) }
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 0.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius)
+    let rows: Vec<u32> = []
+    for _ in 0..CHOICE_ROWS { rows.push(note(mut t, theme.text)) }
+    t.set_visible(edge, false)
+    t.set_visible(back, false)
+    for id in rows { t.set_visible(id, false) }
+    FormNodes { tints, edge, back, rows, area }
+}
+
+fn fillable(f: octavo.Field) -> bool {
+    !f.read_only && !f.widgets.is_empty() && (f.kind is .Text || f.kind is .Checkbox || f.kind is .Radio || f.kind is .Combo || f.kind is .List)
+}
+
+/// The box at a point of a page that can be filled.
+fn Reader.slot_at(r: Reader, page: u64, x: f64, y: f64) -> Option<BoxAt> {
+    for i in 0..r.fields.len() {
+        if !fillable(r.fields[i]) { continue }
+        for k in 0..r.fields[i].widgets.len() {
+            let w = r.fields[i].widgets[k]
+            let box = w.rect
+            if w.page == page && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1 { return .Some(BoxAt { field: i, widget: k }) }
+        }
+    }
+    .None
+}
+
+/// The pointer's shape over a box, when it is over one.
+fn Reader.field_cursor(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<ovel.host.CursorShape> {
+    if !r.has_pages() || r.fields.is_empty() { return .None }
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let .Some(s) = r.slot_at(page, across, down) else { return .None }
+    .Some(if r.fields[s.field].kind is .Text { .Text } else { .Pointer })
+}
+
+/// A click on a page. False when no box is there.
+fn Reader.press_field(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> bool {
+    let .Some(slot) = r.slot_at(page, x, y) else { return false }
+    r.picked = 0
+    r.selection = .None
+    r.field_at = .Some(slot)
+    r.enter_field(mut host, slot)
+    true
+}
+
+/// Do what a click does to the box.
+fn Reader.enter_field(mut r: Reader, mut host: ovel.host.HeadlessHost, slot: BoxAt) {
+    if slot.field >= r.fields.len() || slot.widget >= r.fields[slot.field].widgets.len() { return }
+    let name = r.fields[slot.field].name.clone()
+    let kind = r.fields[slot.field].kind
+    let value = r.fields[slot.field].value.clone()
+    let w = r.fields[slot.field].widgets[slot.widget]
+    match kind {
+        .Checkbox => r.change(.Fill { name, value: if value.is_empty() { "on" } else { "" } })
+        .Radio => r.change(.Fill { name, value: w.on.clone() })
+        .Text => {
+            host.input.focus(NONE)
+            r.start_writing(mut host, Writing { page: w.page, x: w.rect.x0, y: w.rect.y0, id: 0, field: name }, value)
+        }
+        .Combo | .List => {
+            let at: u64 = 0
+            for i in 0..r.fields[slot.field].choices.len() { if r.fields[slot.field].choices[i].value == value { at = i } }
+            r.choosing = .Some(Choosing { slot, first: at.saturating_sub(CHOICE_ROWS - 1), at })
+            host.input.focus(NONE)
+        }
+        .Button | .Signature | .Unknown => {}
+    }
+}
+
+fn Reader.fill_text(mut r: Reader, name: str, value: str) {
+    for f in r.fields {
+        if f.name != name { continue }
+        let text = value.clone()
+        if f.max_length > 0 {
+            let kept = ""
+            let n: u64 = 0
+            for c in value.chars() {
+                if n == f.max_length { break }
+                kept.push_char(c)
+                n += 1
+            }
+            text = kept
+        }
+        if text == f.value { return }
+        return r.change(.Fill { name: name.clone(), value: text })
+    }
+}
+
+/// Every box that can be filled, in the order of the form. A group of radio
+/// buttons gives each of its boxes.
+fn Reader.slots(r: Reader) -> Vec<BoxAt> {
+    let out: Vec<BoxAt> = []
+    for i in 0..r.fields.len() {
+        if !fillable(r.fields[i]) { continue }
+        let many = r.fields[i].kind is .Radio || r.fields[i].kind is .Checkbox
+        for k in 0..r.fields[i].widgets.len() {
+            out.push(BoxAt { field: i, widget: k })
+            if !many { break }
+        }
+    }
+    out
+}
+
+/// Go to the box after `field_at`, or before it, and show it.
+fn Reader.next_field(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
+    let slots = r.slots()
+    if slots.is_empty() { return }
+    let n = slots.len()
+    let next = if back { n - 1 } else { 0 }
+    for i in 0..n {
+        if r.field_at == .Some(slots[i]) { next = (i + if back { n - 1 } else { 1 }) % n }
+    }
+    let slot = slots[next]
+    r.field_at = .Some(slot)
+    let w = r.fields[slot.field].widgets[slot.widget]
+    r.reveal(host, w.page, w.rect)
+    if r.fields[slot.field].kind is .Text { r.enter_field(mut host, slot) } else { host.input.focus(NONE) }
+}
+
+/// Scroll so that a part of a page shows.
+fn Reader.reveal(mut r: Reader, host: ovel.host.HeadlessHost, page: u64, part: octavo.Rect) {
+    if page >= r.sheets.sizes.len() { return }
+    let (_, h) = r.view_size(host)
+    let top = r.sheets.top(page) + part.y0 * r.sheets.scale()
+    let bottom = r.sheets.top(page) + part.y1 * r.sheets.scale()
+    if top < r.y || bottom > r.y + h { r.scroll_to(host, r.x, top - h / 3.0) }
+}
+
+/// A key while a box of the form is the one that is filled.
+fn Reader.form_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods: u8) -> bool {
+    let .Some(slot) = r.field_at else { return false }
+    if key == ovel.input.KEY_TAB {
+        r.next_field(mut host, (mods & ovel.input.MOD_SHIFT) != 0)
+        return true
+    }
+    if key == ovel.input.KEY_SPACE || key == ovel.input.KEY_ENTER {
+        r.enter_field(mut host, slot)
+        return true
+    }
+    false
+}
+
+/// The list is open: the pointer and the keys are its own.
+fn Reader.choosing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let .Some(c) = r.choosing else { return }
+    if c.slot.field >= r.fields.len() {
+        r.choosing = .None
+        return
+    }
+    let n = r.fields[c.slot.field].choices.len()
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            host.cursor = .Pointer
+            if r.row_at(host.tree, x, y) is .Some(i) { r.choosing = .Some(Choosing { slot: c.slot, first: c.first, at: i }) }
+        }
+        .PointerDown { x, y, button, .. } => {
+            if !(button is .Left) { return }
+            if r.row_at(host.tree, x, y) is .Some(i) { r.choose(i) } else { r.choosing = .None }
+        }
+        .Wheel { dy, .. } => {
+            let first = if dy > 0.0 { std.num.min(c.first + 1, n.saturating_sub(CHOICE_ROWS)) } else { c.first.saturating_sub(1) }
+            r.choosing = .Some(Choosing { slot: c.slot, first, at: c.at })
+        }
+        .KeyDown { key, .. } => {
+            if key == ovel.input.KEY_ESCAPE || key == ovel.input.KEY_TAB { r.choosing = .None }
+            if (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) && c.at < n { r.choose(c.at) }
+            if key == ovel.input.KEY_UP || key == ovel.input.KEY_DOWN {
+                let at = if key == ovel.input.KEY_UP { c.at.saturating_sub(1) } else { std.num.min(c.at + 1, n.saturating_sub(1)) }
+                let first = if at < c.first { at } else if at >= c.first + CHOICE_ROWS { at + 1 - CHOICE_ROWS } else { c.first }
+                r.choosing = .Some(Choosing { slot: c.slot, first, at })
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Reader.row_at(r: Reader, t: ovel.core.Tree, x: f32, y: f32) -> Option<u64> {
+    let .Some(c) = r.choosing else { return .None }
+    let b = r.n.form.back.to_u64()
+    if x < t.x[b] || x > t.x[b] + t.w[b] || y < t.y[b] + 2.0 || y >= t.y[b] + t.h[b] - 2.0 { return .None }
+    let i = c.first + ((y - t.y[b] - 2.0) / CHOICE_ROW).to_u64()
+    if i < r.fields[c.slot.field].choices.len() { .Some(i) } else { .None }
+}
+
+/// Take choice `i`: a list of which several can be chosen stays open, and the
+/// choice is turned on or off.
+fn Reader.choose(mut r: Reader, i: u64) {
+    let .Some(c) = r.choosing else { return }
+    let f = r.fields[c.slot.field]
+    if i >= f.choices.len() || r.changing { return }
+    let name = f.name.clone()
+    let picked = f.choices[i].value.clone()
+    if f.kind is .List && f.multiple {
+        let values: Vec<str> = [v.clone() for v in f.values if v != picked]
+        if values.len() == f.values.len() { values.push(picked) }
+        let joined = ""
+        for k in 0..values.len() {
+            if k > 0 { joined.push("\n") }
+            joined.push(values[k])
+        }
+        r.change(.Fill { name, value: joined })
+    } else {
+        r.choosing = .None
+        r.change(.Fill { name, value: picked })
+    }
+}
+
+/// Tint the boxes while the form is filled, and put the list where its field is.
+fn Reader.place_form(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let shows = r.has_pages() && (r.n.tools.open == .Some(.Fill) && r.tools_w(host) > 0.0 || r.field_at is .Some(_))
+    let (_, h) = host.size()
+    let (from, to) = (r.view_start(host), r.view_end(host))
+    let theme = theme_of(r.dark)
+    let used: u64 = 0
+    if shows {
+        for i in 0..r.fields.len() {
+            if !fillable(r.fields[i]) { continue }
+            for k in 0..r.fields[i].widgets.len() {
+                if used == TINTS { break }
+                let w = r.fields[i].widgets[k]
+                if w.page >= r.sheets.sizes.len() { continue }
+                let (ax, ay) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
+                let (bx, by) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
+                let (left, top) = (ax.max(from), ay.max(BAR))
+                let (right, bottom) = (bx.min(to), by.min(h))
+                if right <= left || bottom <= top { continue }
+                let id = r.n.form.tints[used]
+                let _ = host.tree.set_rect(id, left, top, right - left, bottom - top)
+                let here = r.field_at == .Some(BoxAt { field: i, widget: k })
+                host.tree.set_bg(id, ovel.display.with_alpha(theme.tinting(), if here { 110 } else { 46 }))
+                host.tree.set_visible(id, true)
+                used += 1
+            }
+        }
+    }
+    for i in used..TINTS { host.tree.set_visible(r.n.form.tints[i], false) }
+    r.place_choices(mut host)
+}
+
+fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let open = r.choosing is .Some(c) && c.slot.field < r.fields.len() && c.slot.widget < r.fields[c.slot.field].widgets.len()
+    host.tree.set_visible(r.n.form.edge, open)
+    host.tree.set_visible(r.n.form.back, open)
+    for id in r.n.form.rows { host.tree.set_visible(id, false) }
+    if !open { return }
+    let .Some(c) = r.choosing else { return }
+    let w = r.fields[c.slot.field].widgets[c.slot.widget]
+    let count = r.fields[c.slot.field].choices.len()
+    let shown = std.num.min(count, CHOICE_ROWS)
+    let first = std.num.min(c.first, count - shown)
+    let (ax, ay) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
+    let (bx, by) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
+    let (ww, wh) = host.size()
+    let wide = (bx - ax).max(90.0).min(ww - 4.0)
+    let tall = shown.to_f32() * CHOICE_ROW + 4.0
+    let x = ax.min(ww - wide - 2.0).max(2.0)
+    let y = if by + tall < wh { by + 1.0 } else { (ay - tall - 1.0).max(BAR) }
+    let theme = theme_of(r.dark)
+    let _ = host.tree.set_rect(r.n.form.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(r.n.form.back, x, y, wide, tall)
+    let line = ovel.widgets.text_height(host.tree, 1)
+    for k in 0..shown {
+        let i = first + k
+        let f = r.fields[c.slot.field]
+        let on = if f.multiple { f.values.contains(f.choices[i].value) } else { f.value == f.choices[i].value }
+        let label = if on { "• ${f.choices[i].label}" } else { "   ${f.choices[i].label}" }
+        let id = r.n.form.rows[k]
+        host.tree.set_visible(id, true)
+        let _ = write_note(mut host.tree, id, label, x + 4.0, y + 2.0 + k.to_f32() * CHOICE_ROW + (CHOICE_ROW - line) / 2.0, wide - 8.0)
+        host.tree.set_fg(id, if i == c.at { theme.accent } else { theme.text })
+    }
+}

@@ -67,6 +67,7 @@ fn Reader.fill_rows(r: Reader) -> Vec<Entry> {
         keyed(.NewSignature(true), .Sheet, if r.initials is .Some(_) { "New initials…" } else { "Create initials…" }, "", true),
     ]
     if r.signature is .Some(_) || r.initials is .Some(_) { rows.push(keyed(.Forget, .Remove, "Forget the saved ones", "", true)) }
+    if !r.slots().is_empty() { rows.push(keyed(.NextField, .Lines, "Fill the form", "Tab", true)) }
     r.item_rows(mut rows)
     rows.push(gap())
     let flat = keyed(.Flatten, if r.flatten { Sign.Tick } else { Sign.Round }, "Fix into page on save", "", true)
@@ -191,6 +192,8 @@ fn Reader.press_fill(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y:
     if wrote || r.changing { return true }
     if r.placing is .Some(put) {
         if !inside { return true }
+        // A mark or a text on a box of the form fills that box.
+        if (put == .Check || put == .Cross || put == .Dot || put == .Text) && r.press_field(mut host, page, across, down) { return true }
         if put == .Text {
             r.start_writing(mut host, Writing { page, x: across, y: down - TEXT_SIZE * 0.6, id: 0, field: "" }, "")
             return true
@@ -200,6 +203,7 @@ fn Reader.press_fill(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y:
         return true
     }
     if r.press_field(mut host, page, across, down) { return true }
+    r.field_at = .None
     let .Some(item) = r.item_at(page, across, down) else {
         r.picked = 0
         return false
@@ -376,12 +380,24 @@ fn Reader.erase(mut r: Reader) {
 
 fn Reader.start_writing(mut r: Reader, mut host: ovel.host.HeadlessHost, move w: Writing, text: str) {
     r.writing = .Some(w)
+    // The field in use is always `writer`, and the other one waits.
+    if r.writes_lines() != r.tall {
+        std.mem.swap(mut r.n.writer, mut r.n.form.area)
+        r.tall = !r.tall
+    }
     r.n.writer.set_content(mut host.tree, text)
     let field = r.n.writer.box_id
     host.tree.set_visible(field, true)
     host.input.focus(field)
     r.place_writer(mut host)
     let _ = r.n.writer.on_key(mut host.tree, field, SELECT_ALL, ovel.input.MOD_CTRL)
+}
+
+/// The field of the form that is typed in takes several lines.
+fn Reader.writes_lines(r: Reader) -> bool {
+    let .Some(w) = r.writing else { return false }
+    for f in r.fields { if f.name == w.field { return f.multiple } }
+    false
 }
 
 /// Close the text that is typed, keeping it or not.
@@ -421,6 +437,7 @@ fn Reader.on_window(r: Reader, host: ovel.host.HeadlessHost, page: u64, x: f64, 
 /// The field to type in stands where the text will be.
 fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.writing is .Some(_) && r.has_pages()
+    for id in r.n.form.area.box_id..=r.n.form.area.caret { host.tree.set_visible(id, false) }
     for id in r.n.writer.box_id..=r.n.writer.caret { if !on { host.tree.set_visible(id, false) } }
     if !on { return }
     let .Some(w) = r.writing else { return }
@@ -429,7 +446,9 @@ fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let shows = y > BAR - 4.0 && y < h - 8.0
     for id in [r.n.writer.box_id, r.n.writer.text_id] { host.tree.set_visible(id, shows) }
     // No wider than the view, so that it lies on no panel.
-    let wide = WRITER_W.min(r.view_end(host) - r.view_start(host) - 4.0).max(20.0)
+    // As wide as the box of a field, but never too narrow to type in.
+    let asked = if r.field_width(host, w.field) is .Some(box) { box.max(60.0) } else { WRITER_W }
+    let wide = asked.min(r.view_end(host) - r.view_start(host) - 4.0).max(20.0)
     let x = x.min(r.view_end(host) - wide - 2.0).max(r.view_start(host) + 2.0)
     move_field(r.n.writer, mut host.tree, x - 2.0, y - 2.0)
     for id in [r.n.writer.box_id, r.n.writer.text_id] {
@@ -437,6 +456,16 @@ fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let _ = host.tree.set_rect(id, host.tree.x[i], host.tree.y[i], wide, host.tree.h[i])
     }
     r.n.writer.show_focus(mut host.tree, host.input.focused)
+}
+
+/// How wide the box that is typed in is on the screen.
+fn Reader.field_width(r: Reader, host: ovel.host.HeadlessHost, name: str) -> Option<f32> {
+    let .Some(at) = r.field_at else { return .None }
+    if at.field >= r.fields.len() || r.fields[at.field].name != name || at.widget >= r.fields[at.field].widgets.len() { return .None }
+    let w = r.fields[at.field].widgets[at.widget]
+    let (left, _) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
+    let (right, _) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
+    .Some(right - left + 4.0)
 }
 
 /// The frame around the picked item, or around what a press is drawing.
@@ -478,10 +507,3 @@ fn Reader.place_frame(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if on { let _ = host.tree.set_rect(r.n.frame[k], left, top, right - left, bottom - top) }
     }
 }
-
-/// Forms are filled in the next step.
-fn Reader.press_field(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> bool { false }
-
-fn Reader.fill_text(mut r: Reader, name: str, value: str) { r.change(.Fill { name: name.clone(), value: value.clone() }) }
-
-fn Reader.next_field(mut r: Reader, mut host: ovel.host.HeadlessHost, from: str, back: bool) {}

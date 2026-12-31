@@ -21,6 +21,10 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.signing_event(mut host, e)
         return r.settle(mut host)
     }
+    if r.choosing is .Some(_) && is_input(e) {
+        r.choosing_event(mut host, e)
+        return r.settle(mut host)
+    }
     match e {
         .PointerMove { x, y } => {
             match host.input.pointer_move(host.tree, x, y) {
@@ -32,6 +36,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             r.over_text = r.is_page(host.tree, over) && r.placing is .None && r.is_text(host, x, y)
             r.n.menu.hover(mut host.tree, over)
             r.hover(mut host, over)
+            if r.is_page(host.tree, over) && r.field_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
         }
         .PointerLeave => {
             let _ = host.input.pointer_leave()
@@ -248,7 +253,9 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
 }
 
 /// Whether `node` is the view or something on it, but not the scroll bar.
+/// The frame and the tints that lie on the pages count as the pages.
 fn Reader.is_page(r: Reader, t: ovel.core.Tree, node: u32) -> bool {
+    if node != NONE && (r.n.frame.contains(node) || r.n.form.tints.contains(node)) { return true }
     node == r.n.view || node != NONE && node != r.n.thumb && t.parents[node.to_u64()] == r.n.view
 }
 
@@ -356,6 +363,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     }
     let focused = host.input.focused
     if r.writing is .Some(_) && focused == r.n.writer.box_id && r.writer_key(mut host, key, mods) { return }
+    if focused == NONE && r.form_key(mut host, key, mods) { return }
     if key == ovel.input.KEY_TAB {
         let _ = host.input.tab_focus(host.tree, (mods & ovel.input.MOD_SHIFT) != 0)
         r.by_key = true
@@ -400,10 +408,11 @@ fn Reader.writer_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
         r.end_writing(mut host, false)
         return true
     }
-    if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_TAB {
-        let from = if r.writing is .Some(w) { w.field.clone() } else { "" }
+    // In a field of several lines Enter starts a new one.
+    if key == ovel.input.KEY_ENTER && !r.writes_lines() || key == ovel.input.KEY_TAB {
+        let fills = r.writing is .Some(w) && !w.field.is_empty()
         r.end_writing(mut host, true)
-        if key == ovel.input.KEY_TAB { r.next_field(mut host, from, (mods & ovel.input.MOD_SHIFT) != 0) }
+        if key == ovel.input.KEY_TAB && fills { r.next_field(mut host, (mods & ovel.input.MOD_SHIFT) != 0) }
         return true
     }
     let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
@@ -411,7 +420,8 @@ fn Reader.writer_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
     if ctrl && (key == 's' || key == 'S') { return false }
     // A space comes as text.
     if key == ovel.input.KEY_SPACE { return true }
-    let _ = r.answer(r.n.writer.on_key(mut host.tree, r.n.writer.box_id, key, mods))
+    let reply = r.n.writer.on_key(mut host.tree, r.n.writer.box_id, key, mods)
+    let _ = r.answer(reply)
     true
 }
 
@@ -474,6 +484,7 @@ fn Reader.leave(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if r.find.open { return r.close_find(mut host) }
     r.placing = .None
     r.picked = 0
+    r.field_at = .None
     r.selection = .None
     host.input.focus(NONE)
 }

@@ -120,3 +120,12 @@ test "pages are marked with Ctrl and dragged to another place" {
     r.on_event(mut h, .PointerUp { x, y: h.tree.y[first] + 1.0, button: .Left, mods: 0 })
     assert r.changes() == [.Move { from: 1, to: 0 }]
 }
+
+test "a text with nothing in it does not make closing ask" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id: 0, field: "" }, "")
+    r.wishes.clear()
+    r.on_event(mut h, .CloseRequest)
+    assert r.confirm is .None && r.wishes.contains(.Quit)
+}

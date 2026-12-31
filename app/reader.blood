@@ -162,6 +162,11 @@ struct Reader {
     /// Saving fixes what was put on the pages, and the form, into them.
     flatten: bool
     today: str
+    /// The box of the form that the keys are on, and the list that is open.
+    field_at: Option<BoxAt>
+    choosing: Option<Choosing>
+    /// The field to type in is the one of several lines.
+    tall: bool
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -229,6 +234,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         fields: []
         flatten: false
         today: ""
+        field_at: .None
+        choosing: .None
+        tall: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -264,6 +272,7 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     n.tools.open = tool
     n.tools.scroll = tool_at
     r.n = n
+    r.tall = false
     r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
@@ -312,6 +321,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.picture_for = .None
     r.picture = .None
     r.fields.clear()
+    r.field_at = .None
+    r.choosing = .None
     r.state = .Opening
     r.opening = 0.0
     r.waits += 1

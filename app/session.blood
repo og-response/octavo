@@ -255,7 +255,8 @@ fn fill_field(mut e: octavo.Editor, name: str, value: str) -> u64 needs { octavo
         .Checkbox => e.set_checked(name, !value.is_empty())?
         .Radio => e.set_radio(name, value)?
         .Combo | .List => {
-            let values: Vec<str> = if value.is_empty() { [] } else { [value.clone()] }
+            // Several chosen values come one to a line.
+            let values: Vec<str> = if value.is_empty() { [] } else { [v.clone() for v in value.split("\n")] }
             e.set_choice(name, values)?
         }
         .Text | .Button | .Signature | .Unknown => e.set_text(name, value)?
