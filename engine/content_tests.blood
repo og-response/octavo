@@ -73,3 +73,23 @@ test "headers and footers number the pages and are told apart" {
         assert (try e.add_footer([0], Running { left: "", center: "", right: "" }, gray(), 8.0)).is_err()
     }
 }
+
+test "links are added, listed with where they lead, and taken away" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        let area = Rect { x0: 100.0, y0: 10.0, x1: 150.0, y1: 30.0 }
+        assert e.links(0)? == [Link { rect: Rect { x0: 10.0, y0: 10.0, x1: 60.0, y1: 30.0 }, target: .Page(1) }]
+        e.add_link(0, area, .Web("https://example.org/a b"))?
+        e.add_link(1, area, .Page(0))?
+        assert e.links(0)?[1] == Link { rect: area, target: .Web("https://example.org/a%20b") }
+        assert e.links(1)? == [Link { rect: area, target: .Page(0) }]
+        e.remove_link(0, 0)?
+        assert e.links(0)?.len() == 1
+        e.remove_link(0, 0)?
+        assert e.links(0)?.is_empty()
+        assert (try e.remove_link(0, 0)).is_err()
+        assert (try e.add_link(0, area, .Web("javascript:alert(1)"))).is_err()
+        assert (try e.add_link(0, area, .Page(9))).is_err()
+        assert (try e.add_link(0, area, .Other)).is_err()
+    }
+}
