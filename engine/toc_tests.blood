@@ -1,0 +1,101 @@
+namespace octavo
+
+/// A document of two pages of 200 by 100 points, objects 3 and 4. The catalog
+/// gets `catalog` as further entries, and the rest follows from object 5 on.
+fn book(catalog: str, rest: [str]) -> Document fails { Unreadable } {
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R $catalog >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ]
+    for r in rest { bodies.push(r.clone()) }
+    bodies.push("<< /Title (info) >>")
+    Document.open(pdf_of(bodies))?
+}
+
+fn entry(title: str, depth: u8, page: Option<u64>, down: f64) -> OutlineEntry {
+    OutlineEntry { title: title.clone(), depth, page, down }
+}
+
+test "a document without an outline has an empty one" {
+    let d = book("", [])?
+    assert d.outline().is_empty()
+    let e = book("/Outlines 5 0 R", ["<< /Type /Outlines /Count 0 >>"])?
+    assert e.outline().is_empty()
+}
+
+test "entries come in order, each with what is inside it" {
+    let d = book("/Outlines 5 0 R", [
+        "<< /First 6 0 R >>",
+        "<< /Title (One) /Parent 5 0 R /First 7 0 R /Next 8 0 R /Dest [3 0 R /XYZ 0 70 0] >>",
+        "<< /Title <FEFF041F0440> /Parent 6 0 R /Dest [4 0 R /FitH 90] >>",
+        "<< /Title (Two) /Parent 5 0 R /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+    ])?
+    assert d.outline() == [entry("One", 0, .Some(0), 30.0), entry("\u{41f}\u{440}", 1, .Some(1), 10.0), entry("Two", 0, .Some(1), 0.0)]
+}
+
+test "a turned page puts the place where it shows" {
+    let d = Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
+        "<< /First 5 0 R >>",
+        "<< /Title (a) /Dest [3 0 R /XYZ 50 100 0] >>",
+    ]))?
+    assert d.outline()[0].down == 50.0
+}
+
+test "named places are found in the dictionary and in the tree of names" {
+    let d = book("/Outlines 5 0 R /Dests 9 0 R /Names << /Dests 10 0 R >>", [
+        "<< /First 6 0 R >>",
+        "<< /Title (old) /Next 7 0 R /Dest /intro >>",
+        "<< /Title (new) /Next 8 0 R /A << /S /GoTo /D (chapter.2) >> >>",
+        "<< /Title (gone) /Dest (nowhere) >>",
+        "<< /intro << /D [4 0 R /XYZ null 80 null] >> >>",
+        "<< /Kids [11 0 R] >>",
+        "<< /Limits [(chapter.2) (chapter.2)] /Names [(chapter.2) [3 0 R /Fit]] >>",
+    ])?
+    assert d.outline() == [entry("old", 0, .Some(1), 20.0), entry("new", 0, .Some(0), 0.0), entry("gone", 0, .None, 0.0)]
+}
+
+test "an entry that goes nowhere here is listed without a page" {
+    let d = book("/Outlines 5 0 R", [
+        "<< /First 6 0 R >>",
+        "<< /Title (web) /Next 7 0 R /A << /S /URI /URI (http://example.test) >> >>",
+        "<< /Title (not a page) /Next 8 0 R /Dest [5 0 R /Fit] >>",
+        "<< /Dest [7 /Fit] >>",
+    ])?
+    assert d.outline() == [entry("web", 0, .None, 0.0), entry("not a page", 0, .None, 0.0), entry("", 0, .None, 0.0)]
+}
+
+test "entries that lead back are read once" {
+    let d = book("/Outlines 5 0 R /Names << /Dests 8 0 R >>", [
+        "<< /First 6 0 R >>",
+        "<< /Title (a) /First 6 0 R /Next 7 0 R /Dest (x) >>",
+        "<< /Title (b) /First 6 0 R /Next 6 0 R >>",
+        "<< /Kids [8 0 R 8 0 R] >>",
+    ])?
+    assert d.outline() == [entry("a", 0, .None, 0.0), entry("b", 0, .None, 0.0)]
+}
+
+test "very deep and very long outlines are cut" {
+    let deep: Vec<str> = ["<< /First 6 0 R >>"]
+    for i in 0..100u64 { deep.push("<< /Title (d) /First ${7 + i} 0 R >>") }
+    let d = book("/Outlines 5 0 R", deep)?
+    let out = d.outline()
+    assert out.len() == MAX_LEVELS.to_u64() && out[out.len() - 1].depth == MAX_LEVELS - 1
+    let long: Vec<str> = ["<< /First 6 0 R >>"]
+    for i in 0..MAX_ENTRIES + 5 { long.push("<< /Title (l) /Next ${7 + i} 0 R >>") }
+    let e = book("/Outlines 5 0 R", long)?
+    assert e.outline().len() == MAX_ENTRIES
+}
+
+test "a title longer than any line is cut" {
+    let d = book("/Outlines 5 0 R", [
+        "<< /First 6 0 R >>",
+        "<< /Title (${"x".repeat(5000)}) >>",
+    ])?
+    let title = d.outline()[0].title.clone()
+    assert title.len() == MAX_TITLE + "…".len() && title.ends_with("…")
+}

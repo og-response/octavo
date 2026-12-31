@@ -42,8 +42,14 @@ pub fn File.resolve(mut f: File, id: pdf.ObjId) -> Option<pdf.ObjId> {
 
 /// The value of `key` in a dictionary or in the dictionary of a stream.
 pub fn File.get(mut f: File, dict: pdf.ObjId, key: [u8]) -> Option<pdf.ObjId> {
-    let .Some(id) = pdf.dict_get(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let .Some(id) = f.raw(dict, key) else { return .None }
     f.resolve(id)
+}
+
+/// The same value as the dictionary has it: a reference stays one, so that
+/// one can tell which object it names.
+pub fn File.raw(f: File, dict: pdf.ObjId, key: [u8]) -> Option<pdf.ObjId> {
+    pdf.dict_get(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), dict, key)
 }
 
 /// The bytes of a name, a string or a real number.
@@ -79,10 +85,15 @@ pub fn File.array_len(f: File, id: pdf.ObjId) -> u64 {
 
 /// Item `i` of an array.
 pub fn File.item(mut f: File, array: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
+    let .Some(id) = f.raw_item(array, i) else { return .None }
+    f.resolve(id)
+}
+
+/// Item `i` of an array as the array has it.
+pub fn File.raw_item(f: File, array: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
     let .Array { start, len } = f.value(array) else { return .None }
     if i >= len { return .None }
-    let id = f.doc.arena.items()[start.to_u64() + i]
-    f.resolve(id)
+    .Some(f.doc.arena.items()[start.to_u64() + i])
 }
 
 /// Item `i` of an array as a number, 0 when it is none.
@@ -112,12 +123,26 @@ pub fn File.rect(mut f: File, array: pdf.ObjId) -> Option<Rect> {
 /// character would do something to the terminal or the window that shows it.
 pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     let .Str(s) = f.value(id) else { return .None }
+    .Some(decoded(f.bytes(s)))
+}
+
+/// The same from no more than the first `most` bytes, with an ellipsis when
+/// some were left: what many places of a file point to is not copied whole.
+pub fn File.text_within(f: File, id: pdf.ObjId, most: u64) -> Option<str> {
+    let .Str(s) = f.value(id) else { return .None }
     let b = f.bytes(s)
+    if b.len() <= most { return .Some(decoded(b)) }
+    let out = decoded(b[..most])
+    out.push("…")
+    .Some(out)
+}
+
+fn decoded(b: [u8]) -> str {
     let out = ""
     if b.starts_with(b"\xEF\xBB\xBF") {
         let text = std.text.from_utf8_lossy(b[3..])
         for c in text.chars() { push_char(mut out, c) }
-        return .Some(out)
+        return out
     }
     if b.starts_with(b"\xFE\xFF") {
         let i: u64 = 2
@@ -135,7 +160,7 @@ pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     } else {
         for c in b { push_char(mut out, c.to_u32()) }
     }
-    .Some(out)
+    out
 }
 
 /// Add a character: a space for a control character, and the replacement
