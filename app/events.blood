@@ -39,6 +39,8 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         .PointerUp { x, y, button, .. } => {
             if button is .Left { r.grasp = .None }
             if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left { r.click(mut host, n) }
+            // The keys go on scrolling the page.
+            if r.button_of(host.tree, host.input.focused) != NONE { host.input.focus(NONE) }
         }
         .Wheel { x, y, dx, dy, mods } => {
             if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
@@ -53,7 +55,10 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         .KeyDown { key, mods, .. } => r.on_key(mut host, key, mods)
         .Text(s) => r.type_text(mut host, s)
         .ImeCommit(s) => r.type_text(mut host, s)
-        .Resize { .. } => r.refit(host)
+        .Resize { .. } => {
+            r.n.menu.close(mut host.tree)
+            r.refit(host)
+        }
         .Theme { dark } => {
             r.set_dark(mut host, dark)
             r.wishes.push(.SystemTheme)
@@ -167,10 +172,7 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
         return
     }
     let id = r.button_of(host.tree, node)
-    if id == NONE { return }
-    r.run(mut host, id)
-    // The keys go on scrolling the page.
-    if id != r.n.search.node { host.input.focus(NONE) }
+    if id != NONE { r.run(mut host, id) }
 }
 
 /// Do what button `id` is for.
@@ -213,9 +215,13 @@ fn Reader.type_text(mut r: Reader, mut host: ovel.host.HeadlessHost, s: str) {
 }
 
 fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods: u8) {
+    let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
     if r.n.menu.is_open() {
-        if r.n.menu.on_key(mut host.tree, key) is .Some(i) { r.pick_zoom(host, i) }
-        return
+        if !ctrl {
+            if r.n.menu.on_key(mut host.tree, key) is .Some(i) { r.pick_zoom(host, i) }
+            return
+        }
+        r.n.menu.close(mut host.tree)
     }
     let focused = host.input.focused
     if key == ovel.input.KEY_TAB {
@@ -230,7 +236,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }
     let button = r.button_of(host.tree, focused)
     if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) { return r.run(mut host, button) }
-    if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 { return r.shortcut(mut host, key) }
+    if ctrl { return r.shortcut(mut host, key) }
     let (_, h) = view_size(host)
     let shift = (mods & ovel.input.MOD_SHIFT) != 0
     let far = (h - KEEP).max(LINE)

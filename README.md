@@ -24,7 +24,7 @@ blood build octavo_cli.main -o octavo.exe
 | --- | --- |
 | Ctrl+O | Open a file. Dropping one on the window does the same. |
 | Up, Down, Page Up, Page Down, Space, Home, End | Scroll. |
-| Left, Right | The page before, the next page. |
+| Left, Right | The page before, the next page. They scroll while the page is wider than the window. |
 | Ctrl+G, a number, Enter | Go to that page. |
 | Ctrl+F, then Enter or F3 | Find text, and go to the next match. Shift goes back. |
 | Drag, double click, triple click, Ctrl+A, Ctrl+C | Select letters, words, lines or everything, and copy. |

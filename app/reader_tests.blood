@@ -19,7 +19,7 @@ fn reading(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
 /// The pictures it asked for last, taken from its wishes.
 fn Reader.asks(mut r: Reader) -> Vec<Want> {
     let list: Vec<Want> = []
-    for w in std.mem.take(mut r.wishes) { if w is .Draw(l) { list = l.clone() } }
+    for w in std.mem.take(mut r.wishes) { if w is .Draw { list: l, .. } { list = l.clone() } }
     list
 }
 
@@ -250,4 +250,125 @@ test "a button tells its name when the pointer rests on it" {
     assert !r.tick(mut h, TIP_S) && h.tree.shown(r.n.tip.node)
     r.on_event(mut h, .PointerLeave)
     assert !h.tree.shown(r.n.tip.node)
+}
+
+fn window_of(width: u32, height: u32) -> ovel.host.HeadlessHost {
+    let h = ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width, height, clear_rgba: 0, transparent_glass: false })
+    h.tree.set_zoom(ZOOM)
+    h
+}
+
+/// `pages` pages of one size, at a zoom that was chosen.
+fn zoomed(mut h: ovel.host.HeadlessHost, pages: u64, size: octavo.PageSize, zoom: f64) -> Reader {
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("bread.pdf"))
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [size for _ in 0..pages] })
+    r.fit = .Free
+    r.zoom_to(h, zoom, 0.0, 0.0)
+    r.settle(mut h)
+    r
+}
+
+const SLIDE: octavo.PageSize = octavo.PageSize { width: 960.0, height: 540.0 }
+const A4: octavo.PageSize = octavo.PageSize { width: 595.0, height: 842.0 }
+
+test "of two files that are opened at once the last one counts" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("a.pdf"))
+    r.on_event(mut h, .File("b.pdf"))
+    r.wishes.clear()
+    r.hear(mut h, .Opened { path: "a.pdf", title: .Some("Book A"), sizes: [A4, A4] })
+    // Nothing of it is asked for: the worker is at the other file by then.
+    assert !r.has_pages() && r.wishes.is_empty()
+    r.hear(mut h, .Failed { path: "b.pdf", reason: "It is not a PDF" })
+    for s in r.n.slots { assert !h.tree.shown(s.paper) }
+    assert h.tree.text(r.n.why).eq("It is not a PDF")
+}
+
+test "a new theme while the pointer rests on a button brings no name" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    let i = r.n.larger.node.to_u64()
+    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 2.0, y: h.tree.y[i] + 2.0 })
+    assert r.tick(mut h, 0.1)
+    r.on_event(mut h, .Theme { dark: false })
+    assert !r.tick(mut h, 0.6) && !h.tree.shown(r.n.tip.node)
+}
+
+test "the page before is reached from the end and far zoomed out" {
+    for at_end in [true, false] {
+        let h = window_of(2560, 1300)
+        let r = if at_end { zoomed(mut h, 9, SLIDE, 0.5) } else { zoomed(mut h, 90, A4, 0.2) }
+        if at_end { r.press_key(mut h, ovel.input.KEY_END, 0) } else { r.go_to(h, 20) }
+        r.settle(mut h)
+        for _ in 0..21 { r.press_key(mut h, ovel.input.KEY_LEFT, 0) }
+        assert r.y == 0.0
+    }
+}
+
+test "the page one goes to is the one that is named" {
+    let h = window_of(1100, 820)
+    let r = zoomed(mut h, 40, A4, 0.2)
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("5"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.number().eq("5")
+}
+
+test "a page that shows whole stays when the window grows" {
+    let h = window_of(960, 640)
+    let r = zoomed(mut h, 3, A4, 1.0)
+    r.press_key(mut h, '0', ovel.input.MOD_CTRL)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    assert r.page(h) == 1
+    h.resize(2560, 1400)
+    let (width, height) = h.size()
+    r.on_event(mut h, .Resize { width, height })
+    assert r.page(h) == 1
+}
+
+test "the menu of the zoom closes for a new size, a new file and a shortcut" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.click_on(mut h, r.n.zoom)
+    assert r.n.menu.is_open()
+    let (width, height) = h.size()
+    r.on_event(mut h, .Resize { width, height })
+    assert !r.n.menu.is_open()
+    r.click_on(mut h, r.n.zoom)
+    r.press_key(mut h, '1', ovel.input.MOD_CTRL)
+    assert !r.n.menu.is_open() && r.sheets.zoom == 1.0
+    r.click_on(mut h, r.n.zoom)
+    r.on_event(mut h, .File("milk.pdf"))
+    assert !r.n.menu.is_open()
+}
+
+test "the end shows the last pages, however small they are" {
+    let h = window_of(3840, 2160)
+    let r = zoomed(mut h, 400, octavo.PageSize { width: 100.0, height: 50.0 }, 0.1)
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert [s.page == 399 && h.tree.shown(s.paper) for s in r.n.slots].contains(true)
+}
+
+test "a press that leaves its button lets the keys scroll" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    let i = r.n.larger.node.to_u64()
+    r.press_at(mut h, h.tree.x[i] + 2.0, h.tree.y[i] + 2.0)
+    r.on_event(mut h, .PointerMove { x: 100.0, y: 200.0 })
+    r.on_event(mut h, .PointerUp { x: 100.0, y: 200.0, button: .Left, mods: 0 })
+    let zoom = r.sheets.zoom
+    r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+    assert r.y > 0.0 && r.sheets.zoom == zoom
+}
+
+test "a picture on its way counts from when the list was made" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let list = r.asks()
+    r.press_key(mut h, ovel.input.KEY_PAGE_DOWN, 0)
+    r.hear(mut h, .Drawn { want: list[0], picture: blank(list[0]) })
+    let first = [w.clone() for w in r.wishes if w is .Draw { .. }]
+    assert first[0] is .Draw { taken: 0, .. } && r.taken == 1
 }

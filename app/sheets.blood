@@ -69,8 +69,8 @@ fn Sheets.spot(s: Sheets, y: f64) -> Spot requires s.sizes.len() > 0 {
 
 fn Sheets.y_of(s: Sheets, spot: Spot) -> f64 { s.top(spot.page) + spot.points * s.scale() + spot.rest }
 
-/// The zoom at which page `page` fills a view `width` wide, and with
-/// `height` also shows whole.
+/// The zoom at which the widest page fills a view `width` wide, and with
+/// `height` page `page` also shows whole.
 fn Sheets.zoom_to_fit(s: Sheets, page: u64, width: f64, height: Option<f64>) -> f64 {
     let across = (width - GAP * 2.0) / (s.widest * UNITS_PER_POINT)
     let zoom = if height is .Some(h) { across.min((h - GAP * 2.0) / (s.sizes[page].height * UNITS_PER_POINT)) } else { across }

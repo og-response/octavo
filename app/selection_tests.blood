@@ -187,3 +187,12 @@ test "a search without a hit says so, and another theme keeps the question" {
     r.click_on(mut h, r.n.close.node)
     assert !r.find.open
 }
+
+test "what the worker read in the file before does not count" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.on_event(mut h, .File("milk.pdf"))
+    r.hear(mut h, .Read { page: 0, text: page_saying(["Warm bread"]) })
+    r.hear(mut h, .Copied("bread"))
+    assert r.texts.is_empty() && ![w is .Clip(_) for w in r.wishes].contains(true)
+}
