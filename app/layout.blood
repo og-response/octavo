@@ -32,13 +32,14 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let y = (BAR - BUTTON) / 2.0
     let line_y = (BAR - ovel.widgets.text_height(host.tree, 1)) / 2.0
     let _ = host.tree.set_rect(r.n.view, 0.0, BAR, w, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.shade, -BAR_SHADE, BAR - BAR_SHADE, w + 2.0 * BAR_SHADE, BAR_SHADE * 2.0)
     let _ = host.tree.set_rect(r.n.bar, 0.0, 0.0, w, BAR)
     let _ = host.tree.set_rect(r.n.line, 0.0, BAR - 0.5, w, 0.5)
     r.n.open.move_to(mut host.tree, EDGE, y)
     let right = w - EDGE - BUTTON
     r.n.light.move_to(mut host.tree, right, y)
     let on = r.has_pages()
-    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.count, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node] { host.tree.set_visible(id, on) }
+    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.count, r.n.zooms, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node] { host.tree.set_visible(id, on) }
     let title_x = EDGE + BUTTON + 3.0
     let name = if r.state is .Empty { "Octavo" } else { r.name.clone() }
     if !on {
@@ -47,7 +48,8 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     let zoom_w = host.tree.w[r.n.zoom.to_u64()]
     r.n.search.move_to(mut host.tree, right - BUTTON, y)
-    let zoom_x = right - 4.0 - 3.0 * BUTTON - zoom_w
+    let zoom_x = right - 7.0 - 3.0 * BUTTON - zoom_w
+    let _ = host.tree.set_rect(r.n.zooms, zoom_x, y, 2.0 * BUTTON + zoom_w, BUTTON)
     r.n.smaller.move_to(mut host.tree, zoom_x, y)
     host.tree.move_to(r.n.zoom, zoom_x + BUTTON, y)
     host.tree.set_text(r.n.zoom, "${(r.sheets.zoom * 100.0).round().to_u64()} %")

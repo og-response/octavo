@@ -25,7 +25,10 @@ struct Nodes {
     slots: Vec<Slot>
     marks: Vec<u32>
     thumb: u32
+    shade: u32
     bar: u32
+    /// The track under the buttons of the zoom.
+    zooms: u32
     line: u32
     open: Key
     title: u32
@@ -38,6 +41,7 @@ struct Nodes {
     larger: Key
     search: Key
     light: Key
+    panel_shade: u32
     panel_edge: u32
     panel: u32
     query: ovel.controls.TextInput
@@ -53,6 +57,8 @@ struct Nodes {
     menu: ovel.pickers.Menu
     tip: ovel.controls.Tooltip
     ring: ovel.controls.FocusRing
+    /// Eases the tint of the buttons under the pointer and while pressed.
+    touch: ovel.motion.Touch
 }
 
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
@@ -80,6 +86,9 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     }
     let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
     t.set_radius(thumb, 1.5)
+    // Under the bar, so that the page seems to slide beneath it.
+    let shade = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR_SHADE * 2.0, theme.shadow, 0)
+    t.set_soft(shade, BAR_SHADE)
     let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
     let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR - 0.5, 1.0, 0.5, theme.border, theme.text)
     let open = key(mut t, theme, ovel.icons.FOLDER, "Open a file (Ctrl+O)")
@@ -88,28 +97,32 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 22.0)
     let count = note(mut t, theme.text_muted)
     let forward = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next page")
+    let zooms = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BUTTON, theme.surface_alt, 0)
+    t.set_radius(zooms, theme.radius)
     let smaller = key(mut t, theme, ovel.icons.MINUS, "Smaller (Ctrl+-)")
-    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 26.0, BUTTON, 0, theme.text)
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 28.0, BUTTON, 0, theme.text)
     t.set_radius(zoom, theme.radius)
     let larger = key(mut t, theme, ovel.icons.PLUS, "Larger (Ctrl++)")
     let search = key(mut t, theme, ovel.icons.SEARCH, "Find (Ctrl+F)")
     let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
     let say = note(mut t, theme.text)
     let why = note(mut t, theme.text_muted)
-    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 70.0, 16.0).node_id
-    t.set_fg(choose, ON_ACCENT)
+    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 76.0, 18.0).node_id
+    t.set_fg(choose, theme.accent_ink())
+    let panel_shade = ovel.widgets.shadow(mut t, NONE, 0, theme, 0.0, 0.0, 1.0, 1.0)
     let panel_edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(panel_edge, theme.radius + 0.5)
+    t.set_radius(panel_edge, theme.radius + 2.5)
     let panel = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(panel, theme.radius)
+    t.set_radius(panel, theme.radius + 2.0)
     let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
     let says = note(mut t, theme.text_muted)
     let hit_before = key(mut t, theme, ovel.icons.CHEVRON_UP, "Match before (Shift+F3)")
     let hit_after = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next match (F3)")
     let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
-    menu.popup.hot_bg = theme.surface_alt
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
-    Nodes { view, slots, marks, thumb, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring }
+    let touch = ovel.motion.touch(theme)
+    for id in [open.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose] { touch.add(t, id) }
+    Nodes { view, slots, marks, thumb, shade, bar, zooms, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch }
 }

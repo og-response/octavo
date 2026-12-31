@@ -1,44 +1,22 @@
-/// Colors and measures of the window. It is quiet, so that the page is what
-/// one sees; the one color is the red that old books set their headings in.
+/// Colors and measures of the window: Ovel's indigo theme in the dark and its
+/// daylight theme in the light, so that the page is what stands out.
 namespace octavo_app
 
 /// Units for a pixel on a 100 % screen: the measure Ovel's controls are made for.
 const ZOOM: f32 = 2.0
 const FONT_PX: f32 = 13.0
 
-const BAR: f32 = 22.0
-const BUTTON: f32 = 15.0
-const ICON: f32 = 8.0
-const EDGE: f32 = 4.0
+const BAR: f32 = 26.0
+const BUTTON: f32 = 17.0
+const ICON: f32 = 9.0
+const EDGE: f32 = 6.0
+
+/// How far the shadow of the bar falls on what is under it.
+const BAR_SHADE: f32 = 7.0
 
 fn theme_of(dark: bool) -> ovel.visual.Theme {
-    if dark {
-        ovel.visual.Theme {
-            bg: 0x151517FF
-            surface: 0x1F1F22FF
-            surface_alt: 0x2E2E33FF
-            border: 0xFFFFFF1C
-            text: 0xEDEDEFFF
-            text_muted: 0xA0A0A8FF
-            accent: 0xC4402FFF
-            ..ovel.visual.Theme.crimson()
-        }
-    } else {
-        ovel.visual.Theme {
-            bg: 0xE4E4E7FF
-            surface: 0xFBFBFCFF
-            surface_alt: 0xE9E9EDFF
-            border: 0x0000001F
-            text: 0x1C1C1FFF
-            text_muted: 0x62626AFF
-            accent: 0xC23B2AFF
-            ..ovel.visual.Theme.pearl()
-        }
-    }
+    if dark { ovel.visual.Theme.indigo() } else { ovel.visual.Theme.daylight() }
 }
-
-/// White on the accent, in both themes.
-const ON_ACCENT: u32 = 0xFFFFFFFF
 
 /// A square button with an icon. Its name shows under it when the pointer rests on it.
 struct Key {

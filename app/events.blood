@@ -29,15 +29,22 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         }
         .PointerLost => {
             let _ = host.input.pointer_lost(host.tree)
+            r.n.touch.on_release()
             r.grasp = .None
         }
         .PointerDown { x, y, button, mods, time } => {
             let was = host.input.focused
-            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(hit) && button is .Left { r.press(mut host, hit, was, x, y, mods) }
+            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(hit) && button is .Left {
+                r.n.touch.on_press(host.tree, r.button_of(host.tree, hit))
+                r.press(mut host, hit, was, x, y, mods)
+            }
             r.by_key = false
         }
         .PointerUp { x, y, button, .. } => {
-            if button is .Left { r.grasp = .None }
+            if button is .Left {
+                r.n.touch.on_release()
+                r.grasp = .None
+            }
             if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left { r.click(mut host, n) }
             // The keys go on scrolling the page.
             if r.button_of(host.tree, host.input.focused) != NONE { host.input.focus(NONE) }
@@ -97,9 +104,8 @@ fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let id = r.button_of(host.tree, node)
     let writes = node == r.n.field.box_id || node == r.n.field.text_id || node == r.n.query.box_id || node == r.n.query.text_id
     host.cursor = if id != NONE || r.n.menu.is_open() { .Pointer } else if writes || r.over_text { .Text } else { .Default }
+    r.n.touch.on_hover(host.tree, id)
     if id == r.hot { return }
-    if r.hot != NONE && r.hot != r.n.choose { host.tree.set_bg(r.hot, 0) }
-    if id != NONE && id != r.n.choose { host.tree.set_bg(id, theme_of(r.dark).surface_alt) }
     r.hot = id
     r.n.tip.hide(mut host.tree)
     r.rest = if r.name_of_button(id).is_empty() { 0.0 } else { TIP_S }
@@ -113,7 +119,15 @@ fn Reader.tick(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool
         r.place_message(mut host)
     }
     let pulls = r.pull_on(mut host, dt)
-    if r.rest <= 0.0 { return opens || pulls }
+    let waits = r.tick_tip(mut host, dt)
+    // Last, so that it tints what the rest wrote in this frame.
+    let eases = r.n.touch.tick(mut host.tree, dt)
+    opens || pulls || waits || eases
+}
+
+/// Show the name of the button that the pointer rests on. True until then.
+fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool {
+    if r.rest <= 0.0 { return false }
     r.rest -= dt
     if r.rest > 0.0 { return true }
     r.rest = 0.0
