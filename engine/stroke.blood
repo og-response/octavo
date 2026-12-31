@@ -33,8 +33,8 @@ const SHORTEST_PATTERN: f64 = 0.1
 const MAX_ARC_LINES: f64 = 1000.0
 /// Longer patterns than this are no drawing, and take time for each dash.
 const MAX_PATTERN: u64 = 64
-/// Dashes of one path. The rest of it is solid.
-const MAX_DASHES: f64 = 400_000.0
+/// Pieces of one dashed path, with the lines of round caps. The rest is solid.
+const MAX_DASH_PIECES: f64 = 1_000_000.0
 
 /// The pen's half width as a transform: it takes a direction of the page to
 /// an offset in pixels, also when the page is stretched one way.
@@ -115,9 +115,12 @@ fn add_piece(mut r: Raster, corners: [Point]) {
     }
 }
 
+/// How many lines an arc turns into.
+fn Nib.arc_lines(n: Nib, sweep: f64) -> f64 { (sweep.abs() / n.step).ceil().max(1.0).min(MAX_ARC_LINES) }
+
 /// The pie from direction `a` to direction `b`, `sweep` radians apart.
 fn Nib.add_arc(n: Nib, mut r: Raster, at: Point, a: Way, sweep: f64) {
-    let count = (sweep.abs() / n.step).ceil().max(1.0).min(MAX_ARC_LINES)
+    let count = n.arc_lines(sweep)
     let from = n.offset(at, a)
     let i: f64 = 1.0
     while i <= count {
@@ -205,7 +208,7 @@ pub fn Raster.add_stroke(mut r: Raster, path: Path, pen: Pen, ctm: Matrix, dash:
     let solid = !(pattern > 0.0) || dash.len() > MAX_PATTERN || back is .None
     // An odd pattern runs twice before it repeats.
     let period = if dash.len() % 2 == 1 { pattern * 2.0 } else { pattern }
-    let d = Dasher { at: 0, room: 0.0, period, back: back ?? IDENTITY, seen: n.seen(r.clip), left: MAX_DASHES, run: [] }
+    let d = Dasher { at: 0, room: 0.0, period, back: back ?? IDENTITY, seen: n.seen(r.clip), left: MAX_DASH_PIECES, run: [] }
     for s in 0..path.subs.len() {
         let points = path.points.view_of()[path.subs[s].start..path.sub_end(s)]
         let closed = path.subs[s].closed
@@ -257,7 +260,7 @@ struct Dasher {
     /// From pixels to the units of the dashes.
     back: Matrix
     seen: Seen
-    /// How many more dashes this path may have.
+    /// How many more pieces this path may have.
     left: f64
     /// The points of the dash that is being drawn.
     run: Vec<Point>
@@ -273,6 +276,8 @@ fn Dasher.next(mut d: Dasher, dash: [f64]) {
 /// Move on by `len` without drawing.
 fn Dasher.skip(mut d: Dasher, len: f64, dash: [f64]) {
     let left = len - (len / d.period).floor() * d.period
+    // Of a length that has no digits left for the pattern, any part is right.
+    if !(left >= 0.0 && left < d.period) { left = 0.0 }
     while left > 0.0 && left >= d.room {
         left -= d.room
         d.next(dash)
@@ -288,7 +293,7 @@ fn Dasher.finish(mut d: Dasher, n: Nib, mut r: Raster, along: Option<Way>) {
 fn Dasher.add_dashes(mut d: Dasher, n: Nib, mut r: Raster, points: [Point], closed: bool, dash: [f64], phase: f64) {
     d.at = 0
     d.room = dash[0].max(0.0)
-    d.skip(phase - (phase / d.period).floor() * d.period, dash)
+    d.skip(phase, dash)
     let count = points.len()
     let from = points[0]
     for i in 1..=count {
@@ -323,29 +328,30 @@ fn Dasher.add_line(mut d: Dasher, n: Nib, mut r: Raster, from: Point, to: Point,
     let first = between(from, to, start)
     if d.on() && d.run.is_empty() { d.run.push(first) }
     let last = between(from, to, end)
-    let dashes = len * (end - start) / d.period * dash.len().to_f64()
+    let caps = if n.cap is .Round { 2.0 * n.arc_lines(std.f64.PI) } else { 2.0 }
+    let pieces = len * (end - start) / d.period * dash.len().to_f64() * (1.0 + caps)
     let px = (dx * dx + dy * dy).sqrt()
-    if dashes > d.left || px * d.period < SHORTEST_PATTERN * len {
+    if !(pieces <= d.left && px * d.period >= SHORTEST_PATTERN * len) {
         if d.run.is_empty() { d.run.push(first) }
         d.run.push(last)
         d.finish(n, mut r, .None)
         d.skip(len * (1.0 - start), dash)
         return
     }
-    d.left -= dashes
+    d.left -= pieces
     let along = n.way(from, to)
-    let done = len * start
-    let stop = len * end
-    while stop - done > d.room {
+    let done: f64 = 0.0
+    let shown = len * (end - start)
+    while shown - done > d.room {
         done += d.room
-        d.run.push(between(from, to, done / len))
+        d.run.push(between(from, to, start + done / len))
         if d.on() { d.finish(n, mut r, along) }
         d.next(dash)
     }
-    d.room -= stop - done
+    d.room -= shown - done
     if d.on() { d.run.push(last) }
     if end < 1.0 {
         d.finish(n, mut r, .None)
-        d.skip(len - stop, dash)
+        d.skip(len * (1.0 - end), dash)
     }
 }
