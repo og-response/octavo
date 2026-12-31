@@ -91,3 +91,17 @@ test "the last tab leaves an empty one when it is closed" {
     let _ = s.key('w', ovel.input.MOD_CTRL)
     assert s.t.list.len() == 1 && s.t.list[0].reader.state is .Empty
 }
+
+test "the menus work with the keys, and Exit asks about changes first" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let _ = s.key(ovel.input.KEY_F1 + 9, 0)
+    assert s.t.list[0].reader.open_menu_at() == .Some(0)
+    let _ = s.key(ovel.input.KEY_RIGHT, 0)
+    assert s.t.list[0].reader.open_menu_at() == .Some(1)
+    let _ = s.key(ovel.input.KEY_ESCAPE, 0)
+    assert s.t.list[0].reader.open_menu_at() is .None
+    s.changed(s.t.list[0].id, 2)
+    assert !quits(s.key('q', ovel.input.MOD_CTRL))
+    assert s.t.list[0].reader.confirm == .Some(.Quit)
+}

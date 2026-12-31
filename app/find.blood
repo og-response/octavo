@@ -60,6 +60,7 @@ fn Find.says(f: Find) -> str {
 
 fn Reader.open_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !r.has_pages() { return }
+    r.leave_organize(mut host, .None)
     r.find.open = true
     let query = r.n.query.box_id
     host.input.focus(query)

@@ -243,6 +243,8 @@ fn Reader.show_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Optio
 }
 
 fn Reader.toggle_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    // The tools are for the page that one reads.
+    if r.organizing { return r.leave_organize(mut host, .None) }
     r.show_tool(mut host, if r.n.tools.open is .None { .Some(.Menu) } else { .None })
 }
 

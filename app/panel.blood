@@ -57,6 +57,7 @@ fn Reader.view_start(r: Reader, host: ovel.host.HeadlessHost) -> f32 { r.tools_w
 /// Open the panel with `tab`, or close it when that is what it shows.
 fn Reader.pick_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, tab: u64) {
     if !r.has_pages() { return }
+    r.leave_organize(mut host, .None)
     if r.side && r.tab == tab { return r.toggle_side(mut host) }
     let was = r.side
     r.tab = tab

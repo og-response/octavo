@@ -105,6 +105,7 @@ fn putting(r: Reader, put: Put, sign: Sign, label: str) -> Entry {
 /// Choose what presses on the pages put there, or stop with the same again.
 fn Reader.choose_put(mut r: Reader, mut host: ovel.host.HeadlessHost, put: Put) {
     if !r.has_pages() { return }
+    r.leave_organize(mut host, .None)
     r.end_writing(mut host, true)
     if r.placing == .Some(put) {
         r.placing = .None

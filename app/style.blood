@@ -87,7 +87,8 @@ fn StyleNodes.all(n: StyleNodes) -> Vec<u32> {
 
 /// What the bar is for: nothing, colors only, or colors, size and face.
 fn Reader.styles(r: Reader) -> (bool, bool) {
-    if !r.has_pages() || r.organizing { return (false, false) }
+    // The search stands where the bar would.
+    if !r.has_pages() || r.organizing || r.find.open { return (false, false) }
     if r.writing is .Some(w) { return (w.field.is_empty(), w.field.is_empty()) }
     if r.picked_item() is .Some(i) {
         if i.art is .Ink(_) { return (true, false) }
