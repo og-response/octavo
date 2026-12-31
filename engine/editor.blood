@@ -34,6 +34,9 @@ pub struct Editor {
     priv rebuilt: bool
     /// Numbers of the pages that were deleted.
     priv removed: Set<u32>
+    /// Objects that the file has and that cannot be read. A change may leave
+    /// them where they are; a new file may not lose them.
+    priv unreadable: Set<u32>
     /// Pages whose first content is closed, so that more can follow it.
     priv closed: Set<u32>
     priv fonts: Vec<NewFont>
@@ -72,6 +75,7 @@ fn read_editor(move data: Vec<u8>) -> Editor fails { Unreadable } {
             next: std.num.max(size, 1)
             rebuilt: false
             removed: Set.new<u32>()
+            unreadable: Set.new<u32>()
             closed: Set.new<u32>()
             fonts: []
         }
@@ -92,8 +96,22 @@ fn Editor.check_page(e: Editor, i: u64) fails { EditError } {
 /// The object `num` as it is now.
 fn Editor.load(mut e: Editor, num: u32) -> Value {
     if e.objects.get_view(num) is .Some(c) { return c.value.clone() }
+    if e.unreadable.contains(num) { return .Null }
     let found = try pdf.get_obj(e.file.data, mut e.file.doc, num)
-    if found is .Ok(id) { e.file.value_of(id) } else { .Null }
+    if found is .Ok(id) { return e.file.value_of(id) }
+    e.unreadable.insert(num)
+    .Null
+}
+
+/// Whether `v` leads to an object that cannot be read, which looks like
+/// nothing there.
+fn Editor.is_lost(mut e: Editor, move v: Value) -> bool {
+    for _ in 0..MAX_REFERENCES {
+        let .Ref { num, .. } = v else { return false }
+        v = e.load(num)
+        if e.unreadable.contains(num) { return true }
+    }
+    false
 }
 
 /// `v` itself, or what it stands for when it is a reference.

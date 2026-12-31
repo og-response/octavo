@@ -35,7 +35,7 @@ fn Editor.appearance_of(mut e: Editor, dict: [Entry]) -> Option<(u32, Matrix)> {
 
 /// Draw the annotations of page `i` into its content and take them off it.
 /// The numbers of the boxes of forms that went are added to `gone`.
-fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) {
+fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails { EditError } {
     let dict = e.page_dict(i)
     let list = items_of(e.lookup(dict, "Annots"))
     if list.is_empty() { return }
@@ -81,7 +81,7 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) {
     if kept.is_empty() { drop_key(mut dict, "Annots") } else { set_key(mut dict, "Annots", .Array(kept)) }
     e.set_page_dict(i, move dict)
     let content = out.into_vec()
-    if !content.is_empty() { e.append_content(i, content, move resources, true) }
+    if !content.is_empty() { e.append_content(i, content, move resources, true)? }
 }
 
 /// Take the boxes in `gone` out of the form, and the form out of the document
@@ -99,7 +99,7 @@ fn Editor.shrink_form(mut e: Editor, gone: Set<u32>, all: bool) {
     let over: Map<u32, Changed> = Map.new()
     let seen: Set<u32> = Set.new()
     let top = items_of(e.lookup(form, "Fields"))
-    let left = if all { Vec.new<Value>() } else { e.pruned(top, stays, mut over, mut seen, 0) }
+    let left = if all { Vec.new<Value>() } else { e.pruned(top, stays, mut over, mut seen, true, 0) }
     for changed in over.keys() {
         if over.get_view(changed) is .Some(c) { e.put(changed, c.gen, c.value.clone()) }
     }
@@ -119,25 +119,27 @@ fn Editor.shrink_form(mut e: Editor, gone: Set<u32>, all: bool) {
 }
 
 /// Whether the form says that its pictures are out of date.
-fn Editor.wants_drawing(mut e: Editor) -> bool {
+fn Editor.redraw(mut e: Editor) -> Redraw {
     let form = e.form()
-    e.resolve(value_in(form, "NeedAppearances")) is .Bool(true)
+    if e.resolve(value_in(form, "NeedAppearances")) is .Bool(true) { .All } else { .Missing }
 }
 
 /// Draw what forms and annotations show into page `i`: it then looks the same
 /// and nothing of it can be changed. Links stay.
 pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.check_page(i)?
-    e.draw_missing("", e.wants_drawing())?
+    let redraw = e.redraw()
+    let _ = e.draw_missing("", redraw, true)?
     let gone: Set<u32> = Set.new()
-    e.flatten_annotations(i, mut gone)
+    e.flatten_annotations(i, mut gone)?
     if gone.len() > 0 { e.shrink_form(gone, false) }
 }
 
 /// The same for every page, after which the document has no form.
 pub fn Editor.flatten(mut e: Editor) needs { SystemFonts } fails { EditError } {
-    e.draw_missing("", e.wants_drawing())?
+    let redraw = e.redraw()
+    let _ = e.draw_missing("", redraw, true)?
     let gone: Set<u32> = Set.new()
-    for i in 0..e.pages.len() { e.flatten_annotations(i, mut gone) }
+    for i in 0..e.pages.len() { e.flatten_annotations(i, mut gone)? }
     e.shrink_form(gone, true)
 }

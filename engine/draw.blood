@@ -146,8 +146,11 @@ fn Editor.decoded_content(mut e: Editor, items: [Value]) -> Vec<u8> {
 
 /// Draw `body` over page `i`. It speaks of the page as the user sees it, or
 /// of the space of the page itself with `of_page`.
-fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool) {
+fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool) fails { EditError } {
     let dict = e.page_dict(i)
+    // What cannot be read would be replaced by what is added.
+    let lost = e.is_lost(value_in(dict, "Resources")) || e.is_lost(value_in(dict, "Contents"))
+    if lost { fail refused("a part of page ${i + 1} cannot be read") }
     if !resources.is_empty() {
         let all = entries_of(e.lookup(dict, "Resources"))
         for named in resources {
@@ -238,7 +241,7 @@ pub fn Editor.add_path(mut e: Editor, i: u64, path: [Segment], style: Style) fai
     }
     if !push_path(mut out, path) { fail refused("the path is empty") }
     out.push_str(if style.stroke is .None { "f\n" } else if style.fill is .None { "S\n" } else { "B\n" })
-    e.append_content(i, out.view_of(), move resources, false)
+    e.append_content(i, out.view_of(), move resources, false)?
 }
 
 /// A straight line on page `i`, `width` points thick.
@@ -331,15 +334,16 @@ pub fn Editor.add_text(mut e: Editor, i: u64, x: f64, y: f64, text: str, style: 
         e.push_shown(mut out, font, lines[k])?
     }
     out.push_str("ET\n")
-    e.append_content(i, out.view_of(), move resources, false)
+    e.append_content(i, out.view_of(), move resources, false)?
 }
 
 /// How wide `add_text` draws the longest line of `text`, in points.
 pub fn Editor.text_width(mut e: Editor, text: str, face: Face, size: f64) -> f64 needs { SystemFonts } fails { EditError } {
     let lines = lines_of(text)
-    let font = e.font_for(lines, face)?
+    // Measuring changes nothing: the font does not go into the document.
+    let font = e.new_font(lines, face)?
     let widest = 0.0f64
-    for line in lines { widest = widest.max(e.width_of(font, line) * size) }
+    for line in lines { widest = widest.max(font.width(line) * size) }
     widest
 }
 
@@ -448,13 +452,13 @@ fn picture_dict(width: u32, height: u32, space: str) -> Vec<Entry> {
 }
 
 /// Draw the picture of object `num` into `rect`, turned as `turn` says.
-fn Editor.place_picture(mut e: Editor, i: u64, rect: Rect, num: u32, turn: Matrix) {
+fn Editor.place_picture(mut e: Editor, i: u64, rect: Rect, num: u32, turn: Matrix) fails { EditError } {
     let out = std.bytes.Bytes.new()
     push_op(mut out, [rect.width(), 0.0, 0.0, -rect.height(), rect.x0, rect.y1], "cm")
     if turn != IDENTITY { push_op(mut out, [turn.a, turn.b, turn.c, turn.d, turn.e, turn.f], "cm") }
     let name = "OcI$num"
     out.push_str("/$name Do\n")
-    e.append_content(i, out.view_of(), [Named { kind: "XObject", name, value: ref_value(num) }], false)
+    e.append_content(i, out.view_of(), [Named { kind: "XObject", name, value: ref_value(num) }], false)?
 }
 
 /// Draw a JPEG or a PNG into `rect` of page `i`, stretched to fill it. A JPEG
@@ -468,7 +472,7 @@ pub fn Editor.add_image(mut e: Editor, i: u64, rect: Rect, bytes: [u8]) fails { 
         dict.push(entry_of("Filter", name_value("DCTDecode")))
         if h.components == 4 && h.adobe { dict.push(entry_of("Decode", numbers_value([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]))) }
         let num = e.add(.Stream(dict, bytes.to_vec()))
-        e.place_picture(i, rect, num, upright(h.orientation))
+        e.place_picture(i, rect, num, upright(h.orientation))?
         return
     }
     let decoded = try image.decode(bytes, .{ max_pixels: MAX_DRAWN_PICTURE })
@@ -498,5 +502,5 @@ pub fn Editor.add_pixels(mut e: Editor, i: u64, rect: Rect, width: u32, height: 
         dict.push(entry_of("SMask", ref_value(mask)))
     }
     let num = e.add(packed_stream(move dict, colors))
-    e.place_picture(i, rect, num, IDENTITY)
+    e.place_picture(i, rect, num, IDENTITY)?
 }

@@ -86,18 +86,25 @@ fn fill(mut e: octavo.Editor, pair: str) needs { octavo.SystemFonts } fails { oc
     let name = pair[0..at].clone()
     let value = pair[(at + 1)..pair.len()].clone()
     let kind = octavo.FieldKind.Unknown
+    // What a check box holds when it is on, which means on too.
+    let held: Vec<str> = []
     for f in move e.fields() {
         if f.name == name {
             kind = f.kind
+            for c in f.choices { held.push(c.value.clone()) }
             break
         }
     }
     match kind {
         .Checkbox => {
-            let on = match value.clone() {
-                "on" | "yes" | "true" | "1" => true
+            let word = value.lower()
+            let on = match word.clone() {
                 "off" | "no" | "false" | "0" | "" => false
-                _ => fail Usage {}
+                "on" | "yes" | "true" | "1" => true
+                _ => {
+                    if !held.contains(value) { fail Usage {} }
+                    true
+                }
             }
             e.set_checked(name, on)?
         }
@@ -112,7 +119,7 @@ fn fields(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     let e = octavo.Editor.open(std.sys.Fs.read(path)?)?
     let out = ""
     for f in move e.fields() {
-        out.push("${f.name}\t${kind_name(f.kind)}\t${f.value}")
+        out.push("${printable(f.name)}\t${kind_name(f.kind)}\t${printable(f.value)}")
         if f.read_only { out.push("\tread only") }
         for w in f.widgets {
             let r = w.rect
@@ -120,7 +127,7 @@ fn fields(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
         }
         if !f.choices.is_empty() {
             out.push("\tchoices:")
-            for c in f.choices { out.push(" ${c.value}") }
+            for c in f.choices { out.push(" ${printable(c.value)}") }
         }
         out.push("\n")
     }
@@ -138,6 +145,16 @@ fn kind_name(kind: octavo.FieldKind) -> str {
         .Signature => "signature"
         .Unknown => "unknown"
     }
+}
+
+/// Text of a file on one line, with nothing that would steer a terminal.
+fn printable(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 32 || (code >= 0x7F && code < 0xA0) { out.push(" ") } else { out.push_char(c) }
+    }
+    out
 }
 
 fn number(text: str) -> f64 fails { Usage } { std.num.parse_f64(text) catch { _ => fail Usage {} } }

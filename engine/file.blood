@@ -125,7 +125,7 @@ pub fn File.rect(mut f: File, array: pdf.ObjId) -> Option<Rect> {
 }
 
 /// A text string: UTF-16 with its byte order mark, UTF-8 with its mark, or
-/// the PDF's own encoding, read as Latin-1. It comes as one line: a control
+/// the PDF's own encoding. It comes as one line: a control
 /// character would do something to the terminal or the window that shows it.
 pub fn File.text(f: File, id: pdf.ObjId) -> Option<str> {
     let .Str(s) = f.value(id) else { return .None }
@@ -141,6 +141,21 @@ pub fn File.text_within(f: File, id: pdf.ObjId, most: u64) -> Option<str> {
     let out = decoded(b[..most])
     out.push("…")
     .Some(out)
+}
+
+/// The character of a byte in the encoding of text strings that say no other:
+/// Latin-1 but for the accents below the space and the signs from 0x80.
+fn doc_encoding(c: u8) -> u32 {
+    let low: [u32; 8] = [0x2D8, 0x2C7, 0x2C6, 0x2D9, 0x2DD, 0x2DB, 0x2DA, 0x2DC]
+    let high: [u32; 33] = [
+        0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203A, 0x2212,
+        0x2030, 0x201E, 0x201C, 0x201D, 0x2018, 0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x141,
+        0x152, 0x160, 0x178, 0x17D, 0x131, 0x142, 0x153, 0x161, 0x17E, 0xFFFD, 0x20AC,
+    ]
+    let code: u64 = c.to_u64()
+    if code >= 0x18 && code < 0x20 { return low[code - 0x18] }
+    if code >= 0x80 && code <= 0xA0 { return high[code - 0x80] }
+    c.to_u32()
 }
 
 fn decoded(b: [u8]) -> str {
@@ -164,7 +179,7 @@ fn decoded(b: [u8]) -> str {
             }
         }
     } else {
-        for c in b { push_char(mut out, c.to_u32()) }
+        for c in b { push_char(mut out, doc_encoding(c)) }
     }
     out
 }

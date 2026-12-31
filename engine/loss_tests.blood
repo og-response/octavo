@@ -1,0 +1,196 @@
+namespace octavo
+
+/// Whether `out` holds the bytes of `what` anywhere.
+fn holds(out: [u8], what: str) -> bool { std.bytes.find(out, 0, out.len(), what) != out.len() }
+
+/// A form on a page of 200 x 100 points: `fields` are the objects from number
+/// 4 on, `boxes` the annotations of the page.
+fn page_form(form: str, boxes: str, fields: [str]) -> Vec<u8> {
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << $form >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [$boxes] >>",
+    ]
+    for f in fields { bodies.push(f.clone()) }
+    bodies.push("<< /Title (Loss) >>")
+    pdf_of(bodies)
+}
+
+fn Editor.value_of_field(mut e: Editor, name: str) -> str {
+    for f in move e.fields() { if f.name == name { return f.value.clone() } }
+    "no such field"
+}
+
+/// How many pixels of the box `[x, x + 20] x [10, 30]` are not white.
+fn inked(out: [u8], x: u64) -> u64 needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    let b = d.render(0, 1.0)
+    let n: u64 = 0
+    for y in 10..30u64 {
+        for at in x..(x + 20) { if b.pixels[y * b.width.to_u64() + at] != 0xFFFF_FFFF { n += 1 } }
+    }
+    n
+}
+
+test "a new file is refused when an object cannot be read" {
+    provide { SystemFonts.None } {
+        let body = "BT /F 12 Tf 10 10 Td (KEEP) Tj ET"
+        let file = pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+            "<< /Length ${body.len()} >>\nstream\n$body\nendstream",
+            "<< /Title (Loss) >>",
+        ])
+        // The place of object 4 in the table no longer leads to it.
+        let at = std.bytes.find(file, 0, file.len(), "4 0 obj")
+        file[at] = '9'
+        let e = Editor.open(file.clone())?
+        assert (try e.save_compact()).is_err()
+        assert (try e.extract([0])).is_err()
+        // Changes that leave the object where it is are saved.
+        e.rotate(0, 90)?
+        assert holds(e.save()?, "KEEP")
+    }
+}
+
+test "flattening keeps the mark of a box that has no pictures and no state" {
+    provide { SystemFonts.None } {
+        let file = page_form("/Fields [4 0 R]", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /Rect [10 70 30 90] >>",
+        ])
+        let e = Editor.open(file)?
+        e.flatten()?
+        assert inked(e.save()?, 10)? > 20
+    }
+}
+
+test "each button of a group without pictures has a state of its own" {
+    provide { SystemFonts.None } {
+        let file = page_form("/Fields [4 0 R]", "5 0 R 6 0 R", [
+            "<< /FT /Btn /Ff 32768 /T (size) /Kids [5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 70 30 90] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [40 70 60 90] >>",
+        ])
+        let e = Editor.open(file)?
+        e.set_radio("size", "1")?
+        let out = e.save()?
+        assert inked(out, 10)? == 0
+        assert inked(out, 40)? > 20
+        let again = Editor.open(out)?
+        assert again.value_of_field("size") == "1"
+    }
+}
+
+test "a new file holds nothing of the fields of a deleted page" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] >> /StructTreeRoot << /K 5 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (gone) /V (SECRET) /P 3 0 R /Rect [10 70 90 90] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (stays) /V (PLAIN) /Rect [10 70 90 90] >>",
+        "<< /FT /Tx /T (unseen) /V (HIDDEN) >>",
+        "<< /Title (Loss) >>",
+    ])
+    let e = Editor.open(file)?
+    e.delete(0)?
+    let out = e.save_compact()?
+    assert !holds(out, "SECRET")
+    assert holds(out, "PLAIN") && holds(out, "HIDDEN")
+}
+
+test "flattening does not write a stored password out" {
+    provide { SystemFonts.None } {
+        let file = page_form("/Fields [4 0 R]", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (key) /V (hunter2) /Rect [10 70 90 90] >>",
+        ])
+        let e = Editor.open(file)?
+        e.flatten()?
+        let out = e.save()?
+        let d = Document.open(out)?
+        let t = d.read_text(0)
+        assert t.string(0, t.letters.len()) == "*******"
+    }
+}
+
+test "a field that cannot be drawn keeps its picture and does not stop the others" {
+    provide { SystemFonts.None } {
+        let odd = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (odd) /V <FEFF4E00> /Rect [100 70 190 90] /AP << /N 6 0 R >> >>"
+        let empty = "<< /Type /XObject /Subtype /Form /BBox [0 0 90 20] /Length 0 >>\nstream\n\nendstream"
+        let file = page_form("/Fields [4 0 R 5 0 R] /NeedAppearances true", "4 0 R 5 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [10 70 90 90] >>",
+            odd,
+            empty,
+        ])
+        let e = Editor.open(file)?
+        e.set_text("name", "Ada")?
+        let out = e.save()?
+        let again = Editor.open(out)?
+        again.flatten()?
+        let flat = again.save()?
+        let d = Document.open(flat)?
+        let t = d.read_text(0)
+        assert t.string(0, t.letters.len()) == "Ada"
+        // With no picture to keep, the value would be lost.
+        let bare = page_form("/Fields [4 0 R]", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (odd) /V <FEFF4E00> /Rect [100 70 190 90] >>",
+        ])
+        let other = Editor.open(bare)?
+        assert (try other.flatten()).is_err()
+    }
+}
+
+test "what cannot be written or only measured changes nothing" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(page_form("/Fields [4 0 R]", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [10 70 90 90] >>",
+        ]))?
+        assert e.text_width("abc", Face { family: .Sans, bold: false, italic: false }, 10.0)? > 0.0
+        assert (try e.set_text("name", "\u{4E00}")).is_err()
+        assert !e.is_changed()
+    }
+}
+
+test "text strings without a mark are in the encoding of PDF" {
+    let e = Editor.open(page_form("/Fields [4 0 R]", "4 0 R", [
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cost) /V <A0208D> /Rect [10 70 90 90] >>",
+    ]))?
+    assert e.value_of_field("cost") == "\u{20AC} \u{201C}"
+}
+
+test "extracted pages keep which layers show" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R] /D << /OFF [4 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /OCG /Name (Draft) >>",
+        "<< /Title (Loss) >>",
+    ])
+    let e = Editor.open(file)?
+    let out = e.extract([0])?
+    assert holds(out, "/OCProperties") && holds(out, "Draft")
+}
+
+test "a change does not replace content that cannot be read" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Title (Loss) >>",
+    ])
+    let at = std.bytes.find(file, 0, file.len(), "4 0 obj")
+    file[at] = '9'
+    let e = Editor.open(file)?
+    assert (try e.add_mark(0, .Dot, Rect { x0: 0.0, y0: 0.0, x1: 9.0, y1: 9.0 }, Color.rgb(0, 0, 0))).is_err()
+}
+
+test "names of the states of buttons carry no control characters" {
+    let e = Editor.open(page_form("/Fields [4 0 R]", "4 0 R", [
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (odd) /Rect [10 70 30 90] /AP << /N << /a#1Bb 5 0 R >> >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream",
+    ]))?
+    let fields = e.fields()
+    assert fields[0].choices[0].value == "a b"
+}
