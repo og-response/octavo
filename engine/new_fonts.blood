@@ -62,6 +62,43 @@ fn is_standard(lines: [str], face: Face) -> bool {
     true
 }
 
+/// `lines` with `?` in place of each character that the font which would
+/// write them lacks, and those characters, each once.
+fn writable(lines: [str], face: Face) -> (Vec<str>, str) needs { SystemFonts } {
+    let out: Vec<str> = [l.clone() for l in lines]
+    let unshown = ""
+    if is_standard(lines, face) { return (out, unshown) }
+    let outlines: Option<Sfnt> = .None
+    if SystemFonts.read(face) is .Some(bytes) {
+        if may_embed(bytes) { outlines = Sfnt.parse(move bytes) }
+    }
+    // A standard font writes them when it lacks only what no font here has.
+    let plain = has_standard(face)
+    for line in lines {
+        for c in line.chars() {
+            let code: u32 = c
+            if win_ansi_code(code) is .None && outlines is .Some(o) && o.glyph_of_unicode(code) != 0 { plain = false }
+        }
+    }
+    let stands = plain || (outlines is .Some(o) && o.glyph_of_unicode('?') != 0)
+    let lost: Set<u32> = Set.new()
+    for k in 0..lines.len() {
+        let line = ""
+        for c in lines[k].chars() {
+            let code: u32 = c
+            let written = if plain { win_ansi_code(code) is .Some(_) } else { outlines is .Some(o) && o.glyph_of_unicode(code) != 0 }
+            if written {
+                line.push_char(c)
+                continue
+            }
+            if lost.insert(code) { unshown.push_char(c) }
+            if stands { line.push("?") }
+        }
+        out[k] = line
+    }
+    (out, unshown)
+}
+
 /// The glyphs of `lines` with their characters. All are found, or it fails.
 fn NewFont.glyphs(f: NewFont, lines: [str]) -> Vec<(u32, u32)> fails { EditError } {
     let out: Vec<(u32, u32)> = []

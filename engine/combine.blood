@@ -261,7 +261,12 @@ fn Editor.bring_form(mut e: Editor, mut b: Bringing) fails { EditError } {
         if !part.is_empty() { set_key(mut resources, kind.key, .Dict(part)) }
     }
     if !resources.is_empty() { set_key(mut ours, "DR", .Dict(resources)) }
-    if b.from.resolve(value_in(theirs, "NeedAppearances")) is .Bool(true) { set_key(mut ours, "NeedAppearances", .Bool(true)) }
+    if b.from.resolve(value_in(theirs, "NeedAppearances")) is .Bool(true) {
+        // Out-of-date pictures on either side mean that all are drawn anew.
+        let only_lacking = has_key(theirs, ASKED) && (has_key(ours, ASKED) || !(e.resolve(value_in(ours, "NeedAppearances")) is .Bool(true)))
+        set_key(mut ours, "NeedAppearances", .Bool(true))
+        if only_lacking { set_key(mut ours, ASKED, .Bool(true)) } else { drop_key(mut ours, ASKED) }
+    }
     let order = items_of(b.from.lookup(theirs, "CO"))
     if !order.is_empty() {
         let joined = items_of(e.lookup(ours, "CO"))

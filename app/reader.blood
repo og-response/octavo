@@ -616,7 +616,12 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .SavedWithRemains { path, why } => {
             r.hear_saved(path)
             if why.is_empty() {
-                r.say(.Done, "Saved ${r.name}; removed content is still in the file", folder_of(path))
+                let said = "Saved ${r.name}; removed content is still in the file"
+                if r.unshown_said() is .Some(lacking) {
+                    r.say(.Bad, "$said. $lacking", folder_of(path))
+                } else {
+                    r.say(.Done, said, folder_of(path))
+                }
             } else {
                 // It is not to be missed: a window that waits to close stays.
                 r.after = .None
