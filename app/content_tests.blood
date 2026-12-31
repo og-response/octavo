@@ -1,0 +1,482 @@
+/// The window and the worker together, over files that live in memory.
+namespace octavo_app
+
+fn line_of(s: str, x: u64, y: u64) -> str { "BT /F 12 Tf $x $y Td ($s) Tj ET\n" }
+
+fn stream_of(content: str) -> str { "<< /Length ${content.len()} >>\nstream\n$content\nendstream" }
+
+/// Two pages of 300 by 400 points, each with words and links.
+fn worded_pages() -> Vec<u8> {
+    let page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 7 0 R >> >>"
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+        "$page /Contents 5 0 R /Annots [8 0 R 9 0 R] >>",
+        "$page /Contents 6 0 R >>",
+        stream_of("${line_of("Secret words", 40, 340)}${line_of("Other line", 40, 200)}"),
+        stream_of(line_of("Second page", 40, 340)),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /Widths [${"500 ".repeat(224)}] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [40 100 140 120] /A << /S /URI /URI (https://example.org/) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [40 60 140 80] /A << /S /URI /URI (file:///c:/x.exe) >> >>",
+    ])
+}
+
+/// Hand the worker what the reader asks of it, and the reader its answers,
+/// until neither has more. What is for the program around them comes back.
+fn pump(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Wish> needs { octavo.SystemFonts, std.sys.Fs } {
+    let rest: Vec<Wish> = []
+    while !r.wishes.is_empty() {
+        for wish in std.mem.take(mut r.wishes) {
+            let ask: Option<Ask> = match wish {
+                .Open(path) => .Some(.Open(path.clone()))
+                .Blocks(page) => .Some(.Blocks(page))
+                .Links(page) => .Some(.Links(page))
+                .Change(c) => .Some(.Change(c.clone()))
+                .Undo => .Some(.Undo)
+                .Redo => .Some(.Redo)
+                .Erase(erase) => .Some(.Erase(erase))
+                .Save { path, fresh, flatten } => .Some(.Save { path: path.clone(), fresh, flatten })
+                .Draw { .. } | .Title(_) | .Read(_) | .Thumbs(_) => .None
+                _ => {
+                    rest.push(wish.clone())
+                    .None
+                }
+            }
+            if ask is .Some(a) && w.take(a.clone()) is .Some(told) { r.hear(mut h, move told) }
+        }
+        while !w.is_idle() { if w.go_on() is .Some(told) { r.hear(mut h, move told) } }
+    }
+    rest
+}
+
+fn opened(mut h: ovel.host.HeadlessHost, mut w: Worker) -> Reader needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("a.pdf", worded_pages())?
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("a.pdf"))
+    let _ = pump(mut r, mut h, mut w)
+    // The whole page shows, so that every point of it can be pressed.
+    r.set_fit(h, .Page)
+    r.settle(mut h)
+    let _ = pump(mut r, mut h, mut w)
+    r
+}
+
+/// The middle of a part of the first page, in the window.
+fn Reader.middle(r: Reader, host: ovel.host.HeadlessHost, rect: octavo.Rect) -> (f32, f32) {
+    r.on_window(host, 0, (rect.x0 + rect.x1) / 2.0, (rect.y0 + rect.y1) / 2.0)
+}
+
+fn Reader.block_spot(r: Reader, host: ovel.host.HeadlessHost, says: str) -> (f32, f32) {
+    let i = r.blocks_of(0) ?? 99
+    let out = (0.0f32, 0.0f32)
+    if i < r.blocks.len() { for b in r.blocks[i].list { if b.text == says { out = r.middle(host, b.rect) } } }
+    out
+}
+
+fn Reader.says_text(r: Reader) -> Vec<str> {
+    if r.blocks_of(0) is .Some(i) { return [b.text.clone() for b in r.blocks[i].list] }
+    []
+}
+
+fn Reader.click_at(mut r: Reader, mut h: ovel.host.HeadlessHost, x: f32, y: f32) {
+    r.press_at(mut h, x, y)
+    r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+}
+
+fn Reader.drag_between(mut r: Reader, mut h: ovel.host.HeadlessHost, from: (f32, f32), to: (f32, f32)) {
+    r.press_at(mut h, from.0, from.1)
+    r.on_event(mut h, .PointerMove { x: to.0, y: to.1 })
+    r.on_event(mut h, .PointerUp { x: to.0, y: to.1, button: .Left, mods: 0 })
+}
+
+fn holds(bytes: [u8], what: str) -> bool { std.bytes.find(bytes, 0, bytes.len(), what) < bytes.len() }
+
+fn Reader.enter_text_mode(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    r.show_tool(mut h, .Some(.Edit))
+    r.run_deed(mut h, .EditText)
+    r.settle(mut h)
+    let _ = pump(mut r, mut h, mut w)
+}
+
+test "a block of text is picked, deleted, undone, and gone from the saved file" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.enter_text_mode(mut h, mut w)
+        assert r.says_text() == ["Secret words", "Other line"]
+        assert h.tree.shown(r.n.parts[0])
+        let (x, y) = r.block_spot(h, "Secret words")
+        r.click_at(mut h, x, y)
+        assert r.chosen_part == .Some(Part { page: 0, n: 0 })
+        r.press_key(mut h, ovel.input.KEY_DELETE, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.says_text() == ["Other line"] && r.dirty && r.can_undo && r.chosen_part is .None
+        r.press_key(mut h, 'z', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.says_text() == ["Secret words", "Other line"]
+        r.press_key(mut h, 'y', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        let saved = std.sys.Fs.read("a.pdf")?
+        assert !r.dirty && r.removed
+        assert !holds(saved, "Secret words") && holds(saved, "Other line")
+    }
+}
+
+test "typing over a picked block replaces it, and dragging moves it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.enter_text_mode(mut h, mut w)
+        let (x, y) = r.block_spot(h, "Other line")
+        r.click_at(mut h, x, y)
+        r.on_event(mut h, .Text("New"))
+        assert r.writing is .Some(_) && r.n.writer.content().eq("New")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.says_text().contains("New") && !r.says_text().contains("Other line")
+        let (x, y) = r.block_spot(h, "New")
+        r.drag_between(mut h, (x, y), (x + 20.0, y + 15.0))
+        let _ = pump(mut r, mut h, mut w)
+        let (nx, ny) = r.block_spot(h, "New")
+        assert (nx - x - 20.0).abs() < 2.0 && (ny - y - 15.0).abs() < 2.0
+    }
+}
+
+test "a number from an older list is not applied" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", worded_pages())?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Change(.Text { page: 0, block: 0, stamp: 0, op: .Delete })) is .Some(.Changed(_))
+        let Option.Some(.Refused(why)) = w.take(.Change(.Text { page: 0, block: 0, stamp: 0, op: .Delete })) else { assert false; return }
+        assert why.contains("changed first")
+        assert w.take(.Change(.RemoveLink { page: 0, n: 0, stamp: 0 })) is .Some(.Refused(_))
+    }
+}
+
+test "a web link is followed by a click, others are not" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        assert r.links_of(0) is .Some(_)
+        let (x, y) = r.middle(h, r.links[r.links_of(0) ?? 0].list[0].rect)
+        r.click_at(mut h, x, y)
+        assert pump(mut r, mut h, mut w).contains(.Follow("https://example.org/"))
+        // A drag from the link selects and follows nothing.
+        r.drag_between(mut h, (x, y), (x + 40.0, y))
+        assert !pump(mut r, mut h, mut w).contains(.Follow("https://example.org/"))
+        let (x, y) = r.middle(h, r.links[r.links_of(0) ?? 0].list[1].rect)
+        r.click_at(mut h, x, y)
+        assert pump(mut r, mut h, mut w).is_empty()
+    }
+}
+
+test "a link is drawn, told where to go, and removed" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.show_tool(mut h, .Some(.Edit))
+        r.run_deed(mut h, .EditLinks)
+        r.settle(mut h)
+        let from = r.on_window(h, 0, 160.0, 40.0)
+        let to = r.on_window(h, 0, 250.0, 90.0)
+        r.drag_between(mut h, from, to)
+        assert r.dialog is .Some(.Link { .. })
+        r.on_event(mut h, .Text("2"))
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        let i = r.links_of(0) ?? 0
+        assert r.dialog is .None && r.links[i].list.len() == 3 && r.links[i].list[2].target == .Page(1)
+        let (x, y) = r.middle(h, r.links[i].list[2].rect)
+        r.click_at(mut h, x, y)
+        r.press_key(mut h, ovel.input.KEY_DELETE, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.links[r.links_of(0) ?? 0].list.len() == 2
+    }
+}
+
+test "a watermark and a footer are added and taken away, and a refusal is said" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Unmark(true))
+        let _ = pump(mut r, mut h, mut w)
+        assert r.notice is .Some(said) && said.text.contains("no watermark") && !r.dirty
+        r.run_deed(mut h, .Watermark)
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.dirty
+        r.enter_text_mode(mut h, mut w)
+        assert r.says_text().contains("DRAFT")
+        r.run_deed(mut h, .Running)
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        r.run_deed(mut h, .Unmark(true))
+        r.run_deed(mut h, .Unmark(false))
+        let _ = pump(mut r, mut h, mut w)
+        assert !r.says_text().contains("DRAFT") && r.says_text() == ["Secret words", "Other line"]
+    }
+}
+
+test "pages of another file come in where the dialog says" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        std.sys.Fs.write("b.pdf", worded_pages())?
+        r.run_deed(mut h, .Combine)
+        assert pump(mut r, mut h, mut w).contains(.ChooseInsert)
+        r.on_event(mut h, .File("b.pdf"))
+        assert r.dialog is .Some(.Insert { .. }) && r.path.eq("a.pdf")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.sheets.sizes.len() == 4 && r.dirty
+        r.press_key(mut h, 'z', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.sheets.sizes.len() == 2
+        // A file that is no PDF is refused in words.
+        std.sys.Fs.write("c.pdf", std.bytes.of_str("no"))?
+        r.run_deed(mut h, .Combine)
+        let _ = pump(mut r, mut h, mut w)
+        r.on_event(mut h, .File("c.pdf"))
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.notice is .Some(said) && said.text.contains("other file") && r.sheets.sizes.len() == 2
+    }
+}
+
+/// The two pages with more in the catalog, and objects after the ninth.
+fn pages_with(catalog: str, more: [str]) -> Vec<u8> {
+    let page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 7 0 R >> >>"
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R $catalog >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+        "$page /Contents 5 0 R >>",
+        "$page /Contents 6 0 R >>",
+        stream_of("${line_of("Secret words", 40, 340)}${line_of("Other line", 40, 200)}"),
+        stream_of(line_of("Second page", 40, 340)),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /Widths [${"500 ".repeat(224)}] >>",
+    ]
+    for body in more { bodies.push(body.clone()) }
+    octavo.pdf_of(bodies)
+}
+
+fn signed_pages() -> Vec<u8> {
+    pages_with("/AcroForm << /Fields [8 0 R] /SigFlags 3 >>", ["<< /FT /Sig /T (s) /V 9 0 R >>", "<< /Type /Sig >>"])
+}
+
+/// The first block of a fresh file is deleted.
+fn without_secret(mut w: Worker, bytes: Vec<u8>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("a.pdf", bytes)?
+    assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+    assert w.take(.Change(.Text { page: 0, block: 0, stamp: 0, op: .Delete })) is .Some(.Changed(_))
+}
+
+const SAVE: Ask = .Save { path: "a.pdf", fresh: false, flatten: false }
+
+test "a file too damaged to be written anew is saved, and the remains are said" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        without_secret(mut w, pages_with("/Metadata 8 0 R", [")))"]))?
+        let Option.Some(.SavedWithRemains { why, .. }) = w.take(SAVE.clone()) else { assert false; return }
+        assert !why.is_empty()
+        let saved = std.sys.Fs.read("a.pdf")?
+        assert holds(saved, "Secret words")
+        assert octavo.Editor.open(saved)?.page_count() == 2
+    }
+}
+
+test "a signed file asks before what was removed is erased" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let w = Worker.new()
+        without_secret(mut w, signed_pages())?
+        assert w.take(SAVE.clone()) is .Some(.AskErase { .. })
+        assert std.sys.Fs.read("a.pdf")?.len() == signed_pages().len()
+        assert w.take(.Erase(false)) is .None
+        let Option.Some(.SavedWithRemains { why, .. }) = w.take(SAVE.clone()) else { assert false; return }
+        let kept = std.sys.Fs.read("a.pdf")?
+        // The signed bytes stand as they were, with the change after them.
+        assert why.is_empty() && kept.len() > signed_pages().len() && holds(kept, "Secret words")
+        for i in 0..signed_pages().len() { assert kept[i] == signed_pages()[i] }
+
+        let w = Worker.new()
+        without_secret(mut w, signed_pages())?
+        assert w.take(.Erase(true)) is .None
+        assert w.take(SAVE.clone()) is .Some(.Saved(_))
+        assert !holds(std.sys.Fs.read("a.pdf")?, "Secret words")
+    }
+}
+
+test "the question about a signature can be called off or answered in the window" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", signed_pages())?
+        let r = Reader.new(mut h, true)
+        r.on_event(mut h, .File("a.pdf"))
+        let _ = pump(mut r, mut h, mut w)
+        r.run_deed(mut h, .Watermark)
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        r.run_deed(mut h, .Unmark(true))
+        let _ = pump(mut r, mut h, mut w)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.erase_ask is .Some(_) && h.tree.shown(r.n.erase.back) && h.input.focused == r.n.erase.drop
+        r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+        assert r.erase_ask is .None && !r.saving && r.dirty && !h.tree.shown(r.n.erase.back)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert !r.dirty && r.notice is .Some(said) && said.text.contains("still in the file")
+    }
+}
+
+test "a refused replacement comes back in its field" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.enter_text_mode(mut h, mut w)
+        let (x, y) = r.block_spot(h, "Other line")
+        r.click_at(mut h, x, y)
+        r.on_event(mut h, .Text("漢字"))
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.notice is .Some(_) && !r.dirty
+        assert r.writing is .Some(_) && r.n.writer.content().eq("漢字")
+        r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+        assert r.writing is .None
+    }
+}
+
+test "a link says where it leads while the pointer is on it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        let (x, y) = r.middle(h, r.links[r.links_of(0) ?? 0].list[0].rect)
+        r.on_event(mut h, .PointerMove { x, y })
+        assert r.over_link.eq("To https://example.org/") && h.tree.shown(r.n.address)
+        assert pump(mut r, mut h, mut w).is_empty()
+        r.on_event(mut h, .PointerLeave)
+        assert r.over_link.is_empty() && !h.tree.shown(r.n.address)
+    }
+}
+
+test "header or footer is picked with the keys" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Running)
+        let back = ovel.input.MOD_SHIFT
+        r.press_key(mut h, ovel.input.KEY_TAB, back)
+        assert h.input.focused == r.n.dialog.bottom
+        r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+        assert r.dialog == .Some(.Running { footer: true })
+        r.press_key(mut h, ovel.input.KEY_TAB, back)
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        assert r.dialog == .Some(.Running { footer: false })
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        assert h.input.focused == r.n.dialog.fields[0].box_id
+    }
+}
+
+test "a file dropped after the insert dialog was called off is opened" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Combine)
+        // The dialog takes the keys and gives them back; the user goes elsewhere.
+        for e in [ovel.host.Event.Focus(false), .Focus(true), .Focus(false)] { r.on_event(mut h, e) }
+        r.on_event(mut h, .File("b.pdf"))
+        assert r.dialog is .None && r.wishes.contains(.Open("b.pdf"))
+        std.sys.Fs.write("b.pdf", worded_pages())?
+        let _ = pump(mut r, mut h, mut w)
+        // A chosen file comes right after the keys do, and is inserted.
+        r.run_deed(mut h, .Combine)
+        for e in [ovel.host.Event.Focus(false), .Focus(true), .File("b.pdf")] { r.on_event(mut h, e) }
+        assert r.dialog is .Some(.Insert { .. })
+    }
+}
+
+/// A block is typed over with letters that no font here has, and not yet sent.
+fn Reader.type_unwritable(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    r.enter_text_mode(mut h, mut w)
+    let (x, y) = r.block_spot(h, "Other line")
+    r.click_at(mut h, x, y)
+    r.on_event(mut h, .Text("漢字"))
+}
+
+test "a refused text does not keep the window from closing without it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.type_unwritable(mut h, mut w)
+        r.on_event(mut h, .CloseRequest)
+        let _ = pump(mut r, mut h, mut w)
+        // The refusal came while the question was open: it keeps the keys.
+        assert r.writing is .Some(_) && r.confirm is .Some(_) && h.input.focused == r.n.ask.save
+        r.answer_confirm(mut h, 1)
+        assert r.writing is .None && r.wishes.contains(.Quit)
+        assert !pump(mut r, mut h, mut w).is_empty()
+    }
+}
+
+test "a refused text is said when its field cannot come back" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.type_unwritable(mut h, mut w)
+        r.set_mode(mut h, .Links)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.writing is .None && r.notice is .Some(said) && said.text.contains("漢字")
+    }
+}
+
+test "a signed file asks even when the page of the signature is gone" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let w = Worker.new()
+        let box = "<< /FT /Sig /T (s) /V 9 0 R /Type /Annot /Subtype /Widget /Rect [10 10 90 40] >>"
+        let bytes = octavo.pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< >>",
+            "<< >>",
+            "<< >>",
+            box,
+            "<< /Type /Sig >>",
+        ])
+        std.sys.Fs.write("a.pdf", bytes)?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Change(.Delete([0]))) is .Some(.Changed(_))
+        assert w.take(SAVE.clone()) is .Some(.AskErase { .. })
+    }
+}
+
+test "the keys show their ring in a dialog that the mouse opened" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Running)
+        r.by_key = false
+        r.press_key(mut h, ovel.input.KEY_TAB, ovel.input.MOD_SHIFT)
+        assert r.by_key && h.input.focused == r.n.dialog.bottom
+    }
+}

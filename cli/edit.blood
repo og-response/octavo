@@ -1,0 +1,185 @@
+/// The commands that change a PDF. Each one reads IN and writes OUT whole or
+/// not at all.
+namespace octavo_cli
+
+fn edit(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage } {
+    if args.len() < 3 { fail Usage {} }
+    let command = args[0].clone()
+    let e = octavo.Editor.open(std.sys.Fs.read(args[1])?)?
+    let out: Vec<u8> = []
+    match command {
+        "compact" if args.len() == 3 => out = e.save_compact()?
+        "extract" if args.len() == 4 => out = e.extract(page_list(args[3], e.page_count())?)?
+        _ => {
+            change(mut e, args)?
+            out = e.save()?
+        }
+    }
+    std.sys.Fs.write_atomic(args[2], out)?
+}
+
+/// Make the change that `args` ask for.
+fn change(mut e: octavo.Editor, args: [str]) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.EditError, Usage } {
+    let command = args[0].clone()
+    let n = args.len()
+    let black = octavo.Color.rgb(0, 0, 0)
+    match command {
+        "rotate" if n == 5 => {
+            let degrees = std.num.parse_i64(args[4]) catch { _ => fail Usage {} }
+            e.rotate(one_page(args[3])?, degrees)?
+        }
+        "delete" if n == 4 => {
+            let pages = page_list(args[3], e.page_count())?
+            pages.sort()
+            // From the last one, so that the others keep their places.
+            for k in 0..pages.len() {
+                let i = pages[pages.len() - 1 - k]
+                if k == 0 || i != pages[pages.len() - k] { e.delete(i)? }
+            }
+        }
+        "reorder" if n == 4 => e.reorder(page_list(args[3], e.page_count())?)?
+        "insert" if n == 4 || n == 6 => {
+            let at = one_page(args[3])?
+            let size = if n == 6 {
+                octavo.PageSize { width: number(args[4])?, height: number(args[5])? }
+            } else {
+                e.page_size(std.num.min(at, e.page_count() - 1))?
+            }
+            e.insert_blank(at, size)?
+        }
+        "add-text" if n == 8 => {
+            let style = octavo.TextStyle { face: octavo.Face { family: .Sans, bold: false, italic: false }, size: number(args[6])?, color: black }
+            e.add_text(one_page(args[3])?, number(args[4])?, number(args[5])?, args[7], style)?
+        }
+        "add-line" if n == 8 || n == 9 => {
+            let width = if n == 9 { number(args[8])? } else { 1.0 }
+            e.add_line(one_page(args[3])?, number(args[4])?, number(args[5])?, number(args[6])?, number(args[7])?, black, width)?
+        }
+        "add-mark" if n == 8 => {
+            let mark = match args[4].clone() {
+                "check" => octavo.Mark.Check
+                "cross" => octavo.Mark.Cross
+                "dot" => octavo.Mark.Dot
+                _ => fail Usage {}
+            }
+            let (x, y, side) = (number(args[5])?, number(args[6])?, number(args[7])?)
+            e.add_mark(one_page(args[3])?, mark, octavo.Rect { x0: x, y0: y, x1: x + side, y1: y + side }, black)?
+        }
+        "add-image" if n == 8 => {
+            let bytes = std.sys.Fs.read(args[7])?
+            let (x, y, width) = (number(args[4])?, number(args[5])?, number(args[6])?)
+            // As high as its own proportions make it.
+            let height = if octavo.picture_size(bytes) is .Some((w, h)) && w > 0 { width * h.to_f64() / w.to_f64() } else { width }
+            e.add_image(one_page(args[3])?, octavo.Rect { x0: x, y0: y, x1: x + width, y1: y + height }, bytes)?
+        }
+        "fill" if n >= 4 => {
+            for k in 3..n { fill(mut e, args[k])? }
+        }
+        "flatten" if n == 3 => e.flatten()?
+        _ => { if !change_content(mut e, args)? { fail Usage {} } }
+    }
+}
+
+/// Fill the field that `pair`, `NAME=VALUE`, names, as its kind takes a value.
+fn fill(mut e: octavo.Editor, pair: str) needs { octavo.SystemFonts } fails { octavo.EditError, Usage } {
+    let at = pair.find("=") catch { _ => fail Usage {} }
+    let name = pair[0..at].clone()
+    let value = pair[(at + 1)..pair.len()].clone()
+    let kind = octavo.FieldKind.Unknown
+    // What a check box holds when it is on, which means on too.
+    let held: Vec<str> = []
+    for f in move e.fields() {
+        if f.name == name {
+            kind = f.kind
+            for c in f.choices { held.push(c.value.clone()) }
+            break
+        }
+    }
+    match kind {
+        .Checkbox => {
+            let word = value.lower()
+            let on = match word.clone() {
+                "off" | "no" | "false" | "0" | "" => false
+                "on" | "yes" | "true" | "1" => true
+                _ => {
+                    if !held.contains(value) { fail Usage {} }
+                    true
+                }
+            }
+            e.set_checked(name, on)?
+        }
+        .Radio => e.set_radio(name, value)?
+        .Combo | .List => e.set_choice(name, [value])?
+        .Text | .Button | .Signature | .Unknown => e.set_text(name, value)?
+    }
+}
+
+/// One line for each field of the form.
+fn fields(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable } {
+    let e = octavo.Editor.open(std.sys.Fs.read(path)?)?
+    let out = ""
+    for f in move e.fields() {
+        out.push("${printable(f.name)}\t${kind_name(f.kind)}\t${printable(f.value)}")
+        if f.read_only { out.push("\tread only") }
+        for w in f.widgets {
+            let r = w.rect
+            out.push("\tpage ${w.page + 1} at ${r.x0} ${r.y0} size ${r.width()} ${r.height()}")
+        }
+        if !f.choices.is_empty() {
+            out.push("\tchoices:")
+            for c in f.choices { out.push(" ${printable(c.value)}") }
+        }
+        out.push("\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+fn kind_name(kind: octavo.FieldKind) -> str {
+    match kind {
+        .Text => "text"
+        .Checkbox => "checkbox"
+        .Radio => "radio"
+        .Button => "button"
+        .Combo => "combo"
+        .List => "list"
+        .Signature => "signature"
+        .Unknown => "unknown"
+    }
+}
+
+/// Text of a file on one line, with nothing that would steer a terminal.
+fn printable(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 32 || (code >= 0x7F && code < 0xA0) { out.push(" ") } else { out.push_char(c) }
+    }
+    out
+}
+
+fn number(text: str) -> f64 fails { Usage } { std.num.parse_f64(text) catch { _ => fail Usage {} } }
+
+/// The page that `text` names, counted from 0.
+fn one_page(text: str) -> u64 fails { Usage } {
+    let page = std.num.parse_u64(text) catch { _ => fail Usage {} }
+    if page == 0 { fail Usage {} }
+    page - 1
+}
+
+/// Pages such as `1,4-6` or `3-1`, counted from 0 in the order given.
+fn page_list(text: str, count: u64) -> Vec<u64> fails { Usage } {
+    let out: Vec<u64> = []
+    for part in text.split(",") {
+        let ends = part.split("-")
+        if ends.len() > 2 { fail Usage {} }
+        let first = one_page(ends[0])?
+        let last = one_page(ends[ends.len() - 1])?
+        if first >= count || last >= count || out.len() > count { fail Usage {} }
+        if first <= last {
+            for i in first..=last { out.push(i) }
+        } else {
+            for k in 0..=(first - last) { out.push(first - k) }
+        }
+    }
+    out
+}

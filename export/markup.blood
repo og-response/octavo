@@ -1,0 +1,86 @@
+/// What the writers of the formats share: the text of a paragraph, and the
+/// signs that their markup must not hold.
+namespace octavo_export
+
+/// The text of a block as one paragraph: its lines joined, a word that the end
+/// of a line cut made whole, and neighbours that look alike made one.
+fn paragraph_of(b: Block) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for line in b.lines {
+        if !out.is_empty() { join_words(mut out[out.len() - 1].text, line.spans[0].text) }
+        for s in line.spans {
+            if !out.is_empty() && look_alike(out[out.len() - 1].style, s.style) {
+                out[out.len() - 1].text.push(s.text)
+            } else if !s.text.is_empty() {
+                out.push(Span { text: s.text.clone(), style: s.style })
+            }
+        }
+    }
+    out
+}
+
+fn look_alike(a: octavo.LetterStyle, b: octavo.LetterStyle) -> bool {
+    a.bold == b.bold && a.italic == b.italic && a.color == b.color && a.family == b.family && (a.size - b.size).abs() < 0.5
+}
+
+/// Change the end of a line for the next one: a space, or none after a word
+/// that was cut with a hyphen and between signs of East Asia.
+fn join_words(mut before: str, after: str) {
+    let bytes = std.bytes.of_str(before)
+    let n = bytes.len()
+    let first = if after.is_empty() { 0u8 } else { after.byte(0) }
+    if n > 1 && bytes[n - 1] == '-' && is_letter(bytes[n - 2]) && first >= 'a' && first <= 'z' {
+        before = before[..n - 1].clone()
+    } else if !(n > 0 && bytes[n - 1] >= 0xE3 || n > 2 && bytes[n - 3] >= 0xE3 && first >= 0xE3) && n > 0 && bytes[n - 1] != ' ' {
+        before.push(" ")
+    }
+}
+
+fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80 }
+
+/// The color of text as `0xRRGGBB`, `.None` for black and for white: the
+/// white text of a page stands on a shape that no format here keeps.
+fn ink(color: u32) -> Option<u32> {
+    let rgb = color >> 8
+    let (r, g, b) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF)
+    if rgb == 0 || r > 232 && g > 232 && b > 232 { .None } else { .Some(rgb) }
+}
+
+fn hex_color(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for shift in [20u32, 16, 12, 8, 4, 0] {
+        let d = (rgb >> shift & 0xF).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// Text for XML and HTML, without the signs that XML does not allow.
+fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            _ => {
+                if c < 0x20 && c != '\t' || c == 0xFFFE || c == 0xFFFF { continue }
+                let one = ""
+                std.text.push_char(mut one, c)
+                out.push_str(one)
+            }
+        }
+    }
+}
+
+fn font_name(family: octavo.Family) -> str {
+    match family {
+        .Serif => "Times New Roman"
+        .Mono => "Courier New"
+        _ => "Arial"
+    }
+}
+
+/// A length in points as a whole number of parts, `per_point` of them in one.
+fn units(points: f64, per_point: f64) -> i64 { (points * per_point).round().to_i64() }

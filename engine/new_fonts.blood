@@ -1,0 +1,297 @@
+/// Fonts that changes add to a document. A text that the standard fonts of
+/// PDF can write names one of them. Any other one takes a TrueType font of
+/// the computer, of which the used glyphs go into the file.
+namespace octavo
+
+struct NewFont {
+    /// The number of its object.
+    num: u32
+    face: Face
+    /// The font of the computer: it writes an embedded font, and measures a
+    /// standard one. Its glyphs stand in for those of the reader.
+    outlines: Option<Sfnt>
+    embedded: bool
+    /// The character of each used glyph.
+    used: Map<u32, u32>
+    /// The descendant, the descriptor, the file and the map of an embedded font.
+    parts: [u32; 4]
+}
+
+/// The code of a character in the encoding of the standard fonts.
+fn win_ansi_code(c: u32) -> Option<u8> {
+    if (c >= 32 && c < 127) || (c >= 0xA1 && c <= 0xFF && c != 0xAD) { return .Some(c.to_u8()) }
+    if c == 0xA0 { return .Some(32) }
+    if c < 0x100 { return .None }
+    for code in 128..160u64 {
+        if unicode_of(WIN_ANSI_NAMES[code].clone()) == c { return .Some(code.to_u8()) }
+    }
+    .None
+}
+
+/// The character `c` for a message.
+fn letter_of(c: u32) -> str {
+    let out = ""
+    out.push_char(std.text.Char.check(c) ?? '?')
+    out
+}
+
+fn has_standard(face: Face) -> bool { face.family is .Sans || face.family is .Serif || face.family is .Mono }
+
+/// Whether the font may go into a document: its `OS/2` table can forbid it.
+fn may_embed(data: [u8]) -> bool {
+    let table = find_table(data, "OS/2")
+    table == EMPTY || be16(data, table.start + 8) & 0xF != 2
+}
+
+/// The font that writes `lines` in `face`, not yet in any document.
+fn new_font(lines: [str], face: Face, standard: bool) -> NewFont needs { SystemFonts } fails { EditError } {
+    let outlines: Option<Sfnt> = .None
+    if SystemFonts.read(face) is .Some(bytes) {
+        if standard || may_embed(bytes) { outlines = Sfnt.parse(move bytes) }
+    }
+    if !standard && outlines is .None { fail refused("no font of this computer can go into the file with these letters") }
+    NewFont { num: 0, face, outlines, embedded: !standard, used: Map.new<u32, u32>(), parts: [0, 0, 0, 0] }
+}
+
+/// Whether the standard fonts write all of `lines` in `face`.
+fn is_standard(lines: [str], face: Face) -> bool {
+    if !has_standard(face) { return false }
+    for line in lines {
+        for c in line.chars() { if win_ansi_code(c) is .None { return false } }
+    }
+    true
+}
+
+/// The glyphs of `lines` with their characters. All are found, or it fails.
+fn NewFont.glyphs(f: NewFont, lines: [str]) -> Vec<(u32, u32)> fails { EditError } {
+    let out: Vec<(u32, u32)> = []
+    if !f.embedded { return out }
+    for line in lines {
+        for c in line.chars() {
+            let code: u32 = c
+            let glyph = if f.outlines is .Some(o) { o.glyph_of_unicode(code) } else { 0 }
+            if glyph == 0 { fail refused("the font of the computer has no glyph for '${letter_of(code)}'") }
+            out.push((glyph, code))
+        }
+    }
+    out
+}
+
+/// A font that `lines` could be measured with, without a change.
+fn Editor.new_font(e: Editor, lines: [str], face: Face) -> NewFont needs { SystemFonts } fails { EditError } {
+    let font = new_font(lines, face, is_standard(lines, face))?
+    let _ = font.glyphs(lines)?
+    font
+}
+
+/// The place in `fonts` of a font that writes all of `lines` in `face`. A text
+/// that cannot be written leaves the document as it was.
+fn Editor.font_for(mut e: Editor, lines: [str], face: Face) -> u64 needs { SystemFonts } fails { EditError } {
+    let standard = is_standard(lines, face)
+    let at: u64 = e.fonts.len()
+    for k in 0..e.fonts.len() {
+        if e.fonts[k].face == face && e.fonts[k].embedded != standard { at = k }
+    }
+    if at == e.fonts.len() {
+        let font = new_font(lines, face, standard)?
+        let glyphs = font.glyphs(lines)?
+        // Numbers are taken when they are asked for.
+        font.num = e.allocate()
+        e.put(font.num, 0, .Null)
+        if !standard {
+            for k in 0..font.parts.len() {
+                font.parts[k] = e.allocate()
+                e.put(font.parts[k], 0, .Null)
+            }
+        }
+        for (glyph, code) in glyphs { font.used.insert(glyph, code) }
+        e.fonts.push(font)
+    } else {
+        for (glyph, code) in e.fonts[at].glyphs(lines)? { e.fonts[at].used.insert(glyph, code) }
+    }
+    at
+}
+
+fn Editor.font_resource(e: Editor, font: u64) -> Named {
+    let num = e.fonts[font].num
+    Named { kind: "Font", name: "OcF$num", value: ref_value(num) }
+}
+
+/// The width of `line` for a size of 1.
+fn Editor.width_of(e: Editor, font: u64, line: str) -> f64 { e.fonts[font].width(line) }
+
+/// How wide `line` is at a size of 1.
+fn NewFont.width(f: NewFont, line: str) -> f64 {
+    let fixed = f.face.family is .Mono
+    let sum = 0.0f64
+    for c in line.chars() {
+        let code: u32 = c
+        sum += if fixed && !f.embedded {
+            0.6
+        } else if f.outlines is .Some(o) {
+            o.advance(o.glyph_of_unicode(code)) / o.units
+        } else {
+            0.5
+        }
+    }
+    sum
+}
+
+/// The operator that shows `line` in the font that `font_for` gave for it.
+fn Editor.push_shown(e: Editor, mut out: std.bytes.Bytes, font: u64, line: str) fails { EditError } {
+    out.push_byte('<')
+    for c in line.chars() {
+        let code: u32 = c
+        if e.fonts[font].embedded {
+            let glyph = if e.fonts[font].outlines is .Some(f) { f.glyph_of_unicode(code) } else { 0 }
+            push_hex_byte(mut out, (glyph >> 8 & 0xFF).to_u8())
+            push_hex_byte(mut out, (glyph & 0xFF).to_u8())
+        } else {
+            let .Some(b) = win_ansi_code(code) else { fail refused("the font has no letter '${letter_of(code)}'") }
+            push_hex_byte(mut out, b)
+        }
+    }
+    out.push_str("> Tj\n")
+}
+
+fn standard_name(face: Face) -> str {
+    let (plain, bold, italic, both) = match face.family {
+        .Serif => ("Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic")
+        .Mono => ("Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique")
+        _ => ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique")
+    }
+    if face.bold && face.italic { both } else if face.bold { bold } else if face.italic { italic } else { plain }
+}
+
+/// A signed number of a font file, in thousandths of its em.
+fn metric(data: [u8], at: u64, units: f64) -> f64 { (signed16(data, at).to_f64() * 1000.0 / units).round() }
+
+/// A UTF-16 unit, or a glyph number, as four digits.
+fn push_unit(mut out: std.bytes.Bytes, v: u32) {
+    push_hex_byte(mut out, (v >> 8 & 0xFF).to_u8())
+    push_hex_byte(mut out, (v & 0xFF).to_u8())
+}
+
+/// Which characters the glyphs mean, so that text can be copied and found.
+fn unicode_cmap(glyphs: [u32], used: Map<u32, u32>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    let from: u64 = 0
+    while from < glyphs.len() {
+        let to = std.num.min(from + 100, glyphs.len())
+        out.push_u64(to - from)
+        out.push_str(" beginbfchar\n")
+        for k in from..to {
+            let c = used.lookup(glyphs[k]) ?? 0xFFFD
+            out.push_byte('<')
+            push_unit(mut out, glyphs[k])
+            out.push_str("> <")
+            if c >= 0x10000 {
+                push_unit(mut out, 0xD800 + ((c - 0x10000) >> 10))
+                push_unit(mut out, 0xDC00 + ((c - 0x10000) & 0x3FF))
+            } else {
+                push_unit(mut out, c)
+            }
+            out.push_str(">\n")
+        }
+        out.push_str("endbfchar\n")
+        from = to
+    }
+    out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    out.into_vec()
+}
+
+/// Write the objects of the added fonts, with the glyphs used up to now.
+fn Editor.write_fonts(mut e: Editor) {
+    for k in 0..e.fonts.len() {
+        if e.fonts[k].embedded {
+            e.write_embedded(k)
+        } else {
+            let dict: Vec<Entry> = [
+                entry_of("Type", name_value("Font")),
+                entry_of("Subtype", name_value("Type1")),
+                entry_of("BaseFont", name_value(standard_name(e.fonts[k].face))),
+                entry_of("Encoding", name_value("WinAnsiEncoding")),
+            ]
+            e.put(e.fonts[k].num, 0, .Dict(dict))
+        }
+    }
+}
+
+fn Editor.write_embedded(mut e: Editor, k: u64) {
+    let glyphs = e.fonts[k].used.keys()
+    glyphs.sort()
+    let face = e.fonts[k].face
+    let parts = e.fonts[k].parts
+    let num = e.fonts[k].num
+    let widths: Vec<Value> = []
+    let file: Vec<u8> = []
+    let box = [0.0f64, 0.0, 1000.0, 1000.0]
+    let ascent = 900.0f64
+    let descent = -200.0f64
+    let cmap = unicode_cmap(glyphs, e.fonts[k].used)
+    if e.fonts[k].outlines is .Some(f) {
+        for g in glyphs {
+            widths.push(.Int(g.to_i64()))
+            widths.push(.Array([number_value((f.advance(g) * 1000.0 / f.units).round())]))
+        }
+        file = subset(f.data, glyphs)
+        let head = find_table(f.data, "head")
+        for i in 0..box.len() { box[i] = metric(f.data, head.start + 36 + i * 2, f.units) }
+        let hhea = find_table(f.data, "hhea")
+        ascent = metric(f.data, hhea.start + 4, f.units)
+        descent = metric(f.data, hhea.start + 6, f.units)
+    }
+    // Six capitals before the name say that only some glyphs are inside.
+    let tag = std.bytes.Bytes.new()
+    let n = num
+    for _ in 0..6 {
+        tag.push_byte('A' + (n % 26).to_u8())
+        n /= 26
+    }
+    tag.push_str("+Octavo")
+    tag.push_str(if face.family is .Serif { "Serif" } else if face.family is .Mono { "Mono" } else { "Sans" })
+    if face.bold { tag.push_str("Bold") }
+    if face.italic { tag.push_str("Italic") }
+    let name = tag.into_vec()
+    let top: Vec<Entry> = [
+        entry_of("Type", name_value("Font")),
+        entry_of("Subtype", name_value("Type0")),
+        entry_of("BaseFont", name_value(name)),
+        entry_of("Encoding", name_value("Identity-H")),
+        entry_of("DescendantFonts", .Array([ref_value(parts[0])])),
+        entry_of("ToUnicode", ref_value(parts[3])),
+    ]
+    e.put(num, 0, .Dict(top))
+    let system: Vec<Entry> = [
+        entry_of("Registry", .Str(std.bytes.of_str("Adobe"))),
+        entry_of("Ordering", .Str(std.bytes.of_str("Identity"))),
+        entry_of("Supplement", .Int(0)),
+    ]
+    let inner: Vec<Entry> = [
+        entry_of("Type", name_value("Font")),
+        entry_of("Subtype", name_value("CIDFontType2")),
+        entry_of("BaseFont", name_value(name)),
+        entry_of("CIDSystemInfo", .Dict(system)),
+        entry_of("FontDescriptor", ref_value(parts[1])),
+        entry_of("W", .Array(widths)),
+        entry_of("CIDToGIDMap", name_value("Identity")),
+    ]
+    e.put(parts[0], 0, .Dict(inner))
+    let flags: i64 = 4 | (if face.family is .Mono { 1 } else { 0 }) | (if face.family is .Serif { 2 } else { 0 })
+    let descriptor: Vec<Entry> = [
+        entry_of("Type", name_value("FontDescriptor")),
+        entry_of("FontName", name_value(name)),
+        entry_of("Flags", .Int(flags)),
+        entry_of("FontBBox", numbers_value(box)),
+        entry_of("ItalicAngle", .Int(if face.italic { -12 } else { 0 })),
+        entry_of("Ascent", number_value(ascent)),
+        entry_of("Descent", number_value(descent)),
+        entry_of("CapHeight", number_value(ascent)),
+        entry_of("StemV", .Int(if face.bold { 140 } else { 80 })),
+        entry_of("FontFile2", ref_value(parts[2])),
+    ]
+    e.put(parts[1], 0, .Dict(descriptor))
+    e.put(parts[2], 0, packed_stream([entry_of("Length1", .Int(file.len().to_i64()))], file))
+    e.put(parts[3], 0, packed_stream([], cmap))
+}

@@ -1,0 +1,347 @@
+namespace octavo
+
+/// A font of the file with all widths half an em.
+fn half_font() -> str {
+    let widths = ""
+    for _ in 32..127u64 { widths.push("500 ") }
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [$widths] >>"
+}
+
+fn part_of(dict: str, content: str) -> str { "<< $dict /Length ${content.len()} >>\nstream\n$content\nendstream" }
+
+/// A page of 300 x 200 points with `content`, a font `F`, a form `X` that
+/// writes a word, and marked content that spells out another one.
+fn text_page(content: str, more: str) -> Vec<u8> {
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Thumb 6 0 R /Resources << /Font << /F 5 0 R >> /XObject << /X 6 0 R >> $more >> >>",
+        part_of("", content),
+        half_font(),
+        part_of("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources << /Font << /F 5 0 R >> >>", "BT /F 10 Tf 200 20 Td (Stamp) Tj ET"),
+        "<< /Title (Text) >>",
+    ])
+}
+
+const PAGE_TEXT: str = "1 0 0 rg 250 5 20 8 re f 0 g BT /F 10 Tf 12 TL 20 160 Td [(Hel) -20 (lo wor) 10 (ld)] TJ (second line) ' 0 -60 Td (Alone) Tj 100 0 Td (Aside) Tj ET"
+
+/// The characters of the page with the left and top of each.
+fn placed(out: [u8]) -> Vec<str> needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    let t = d.read_text(0)
+    let all: Vec<str> = []
+    for l in t.letters {
+        if l.code <= ' ' { continue }
+        let one = ""
+        one.push_char(l.code)
+        all.push("$one ${(l.area.x0 * 100.0).round().to_i64()} ${(l.area.y0 * 100.0).round().to_i64()}")
+    }
+    all
+}
+
+fn words_of(out: [u8]) -> str needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    let t = d.read_text(0)
+    t.string(0, t.letters.len())
+}
+
+fn texts(blocks: [TextBlock]) -> Vec<str> { [b.text.clone() for b in blocks] }
+
+test "the text of a page comes in blocks" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(text_page("$PAGE_TEXT /X Do", ""))?
+        let blocks = e.text_blocks(0)?
+        assert texts(blocks) == ["Hello world\nsecond line", "Alone", "Aside", "Stamp"]
+        assert blocks[0].size == 10.0 && blocks[0].color == Color.rgb(0, 0, 0) && blocks[0].angle == 0.0
+        assert blocks[0].rect.x0 == 20.0 && blocks[1].locked.is_empty()
+        assert blocks[3].locked == IN_FORM
+        assert !e.is_changed()
+    }
+}
+
+test "a block that goes leaves every other letter where it was" {
+    provide { SystemFonts.None } {
+        let file = text_page("$PAGE_TEXT /X Do", "")
+        let e = Editor.open(file.clone())?
+        e.delete_block(0, 1)?
+        let out = e.save()?
+        let before = placed(file)?
+        let after = placed(out)?
+        assert after.len() == before.len() - 5
+        for letter in after { assert before.contains(letter.clone()) }
+        assert !words_of(out)?.contains("Alone")
+        assert words_of(out)?.contains("Aside")
+        let small = e.save_compact()?
+        assert std.bytes.find(small, 0, small.len(), "Alone") == small.len()
+        assert std.bytes.find(small, 0, small.len(), "/Thumb") == small.len()
+        assert texts(e.text_blocks(0)?) == ["Hello world\nsecond line", "Aside", "Stamp"]
+    }
+}
+
+test "a moved block keeps its letters, and the next ones their places" {
+    provide { SystemFonts.None } {
+        let file = text_page(PAGE_TEXT, "")
+        for n in 0..3u64 {
+            let e = Editor.open(text_page(PAGE_TEXT, ""))?
+            let old = e.text_blocks(0)?
+            e.move_block(0, n, 7.0, 11.0)?
+            let blocks = e.text_blocks(0)?
+            assert blocks.len() == 3
+            let found = false
+            for b in blocks {
+                if b.text != old[n].text { continue }
+                found = true
+                assert (b.rect.x0 - old[n].rect.x0 - 7.0).abs() < 0.001 && (b.rect.y0 - old[n].rect.y0 - 11.0).abs() < 0.001
+            }
+            assert found
+            let before = placed(file)?
+            let still: u64 = 0
+            for letter in placed(e.save()?)? { if before.contains(letter) { still += 1 } }
+            assert still == before.len() - old[n].text.replace(" ", "").replace("\n", "").len()
+        }
+        let e = Editor.open(file)?
+        assert (try e.move_block(0, 0, 4000.0, 0.0)).is_err()
+        assert !e.is_changed()
+    }
+}
+
+test "new text takes the place of a block, in its font" {
+    provide { SystemFonts.None } {
+        let file = text_page(PAGE_TEXT, "")
+        let e = Editor.open(file.clone())?
+        e.replace_block(0, 0, "Howdy there,\nwe all do\nrun on.")?
+        let out = e.save()?
+        let blocks = e.text_blocks(0)?
+        assert texts(blocks).contains("Howdy there,\nwe all do\nrun on.")
+        let before = placed(file)?
+        let kept: u64 = 0
+        for letter in placed(out.clone())? { if before.contains(letter) { kept += 1 } }
+        assert kept >= 10
+        assert !words_of(out.clone())?.contains("Hello")
+        // No font had to be added.
+        assert std.bytes.find(out, 0, out.len(), "/OcF") == out.len()
+        e.replace_block(0, 0, "  ")?
+        assert e.text_blocks(0)?.len() == 2
+    }
+}
+
+test "what cannot be done safely is refused, and leaves the document alone" {
+    provide { SystemFonts.None } {
+        let spelled = "/Span /P0 BDC BT /F 10 Tf 20 100 Td (fi) Tj ET EMC"
+        let hidden = "BT /F 10 Tf 3 Tr 20 60 Td (scanned) Tj ET"
+        let clipped = "q 0 100 80 20 re W n BT /F 10 Tf 20 105 Td (cut) Tj ET Q"
+        let e = Editor.open(text_page("$spelled $hidden $clipped /X Do", "/Properties << /P0 << /ActualText (fine) >> >>"))?
+        let blocks = e.text_blocks(0)?
+        assert texts(blocks) == ["fi", "scanned", "cut", "Stamp"]
+        assert blocks[0].locked == SPELLED && blocks[1].locked == IN_HIDDEN
+        e.move_block(0, 0, 1.0, 1.0)?
+        e = Editor.open(text_page("$spelled $hidden $clipped /X Do", "/Properties << /P0 << /ActualText (fine) >> >>"))?
+        assert (try e.delete_block(0, 0)).is_err() && (try e.replace_block(0, 0, "x")).is_err()
+        for n in [1u64, 3] {
+            assert (try e.delete_block(0, n)).is_err()
+            assert (try e.move_block(0, n, 1.0, 1.0)).is_err()
+            assert (try e.replace_block(0, n, "x")).is_err()
+        }
+        assert (try e.move_block(0, 2, 100.0, 0.0)).is_err()
+        assert (try e.replace_block(0, 2, "a far longer line than there is room for in the little box")).is_err()
+        // Letters that no font here has.
+        assert (try e.replace_block(0, 2, "\u{416}")).is_err()
+        assert (try e.delete_block(0, 9)).is_err()
+        assert (try e.delete_block(1, 0)).is_err()
+        assert !e.is_changed()
+    }
+}
+
+test "text stays where it was in turned and scaled spaces" {
+    provide { SystemFonts.None } {
+        let content = "q 2 0 0 2 10 10 cm BT /F 1 Tf 0 10 -10 0 60 10 Tm 0.1 Tc (Up) Tj (ward) Tj 0 1 TD (x) Tj ET Q BT /F 10 Tf 150 150 Td (after) Tj ET"
+        let file = text_page(content, "")
+        let e = Editor.open(file.clone())?
+        let blocks = e.text_blocks(0)?
+        assert blocks[0].angle == -90.0 && blocks[0].size == 20.0
+        if (try e.move_block(0, 0, 5.0, -3.0)) is .Err(why) { assert why.reason == "" }
+        let moved_to = e.text_blocks(0)?
+        assert (moved_to[0].rect.x0 - blocks[0].rect.x0 - 5.0).abs() < 0.001 && (moved_to[0].rect.y0 - blocks[0].rect.y0 + 3.0).abs() < 0.001
+        assert moved_to[1].rect == blocks[1].rect
+        if (try e.replace_block(0, 0, "drawn")) is .Err(why) { assert why.reason == "" }
+        let now = e.text_blocks(0)?
+        assert now[0].text == "drawn" && now[0].angle == -90.0 && now[1].rect == blocks[1].rect
+    }
+}
+
+test "words that are spelled out in place lose that when they go" {
+    provide { SystemFonts.None } {
+        let content = "BT /F 10 Tf 20 100 Td (a) Tj /Span << /MCID 3 /ActualText (fi) >> BDC (bc) Tj EMC (d) Tj ET"
+        let e = Editor.open(text_page(content, ""))?
+        assert texts(e.text_blocks(0)?) == ["abcd"]
+        e.replace_block(0, 0, "new")?
+        let small = e.save_compact()?
+        assert std.bytes.find(small, 0, small.len(), "ActualText") == small.len()
+        assert texts(e.text_blocks(0)?) == ["new"]
+    }
+}
+
+test "pieces of a line in other styles stand for themselves and are not run into" {
+    provide { SystemFonts.None } {
+        let content = "BT /F 10 Tf 20 100 Td (plain words) Tj 1 0 0 rg ( red) Tj 0 g -0 -12 Td (under it) Tj ET"
+        let e = Editor.open(text_page(content, ""))?
+        assert texts(e.text_blocks(0)?) == ["plain words", "red", "under it"]
+        assert (try e.replace_block(0, 0, "plain words and many more")).is_err()
+        e.replace_block(0, 0, "short")?
+        assert texts(e.text_blocks(0)?).contains("red")
+    }
+}
+
+/// A page with the content in the streams `parts`, a font `F`, a state `G` that
+/// chooses it, a state `H` that fades, and a form `X` with a long content.
+fn parts_page(parts: [str], more: str) -> Vec<u8> {
+    let form = "$more BT /F 10 Tf 200 20 Td (Stamp) Tj ET"
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "",
+        half_font(),
+        part_of("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources << /Font << /F 4 0 R >> >>", form),
+    ]
+    let names = ""
+    for part in parts {
+        bodies.push(part_of("", part))
+        names.push("${bodies.len()} 0 R ")
+    }
+    bodies[2] = "<< /Type /Page /Parent 2 0 R /Contents [$names] /Resources << /Font << /F 4 0 R >> /XObject << /X 5 0 R >> /ExtGState << /G << /Font [4 0 R 10] >> /H << /ca 0.5 >> >> >> >>"
+    bodies.push("<< /Title (Parts) >>")
+    pdf_of(bodies)
+}
+
+test "a font of a drawing is not chosen with the bytes of the page" {
+    provide { SystemFonts.None } {
+        let spaces = ""
+        for _ in 0..600u64 { spaces.push(" ") }
+        let e = Editor.open(parts_page(["/X Do BT /F 10 Tf 20 100 Td (Title) Tj ET"], spaces))?
+        assert texts(e.text_blocks(0)?) == ["Stamp", "Title"]
+        e.replace_block(0, 1, "Tile")?
+        assert texts(e.text_blocks(0)?) == ["Stamp", "Tile"]
+    }
+}
+
+test "words drawn twice are one block, and go together" {
+    provide { SystemFonts.None } {
+        let bold = "BT /F 24 Tf 20 100 Td (USER GUIDE) Tj ET BT /F 24 Tf 20.4 100 Td (USER GUIDE) Tj ET"
+        let shadow = "BT /F 24 Tf 0.6 g 22 98 Td (USER GUIDE) Tj 0 g -2 2 Td (USER GUIDE) Tj ET"
+        let far = "BT /F 24 Tf 0.6 g 29 94 Td (USER GUIDE) Tj 0 g -9 6 Td (USER GUIDE) Tj ET"
+        let partly = "BT /F 24 Tf 20 100 Td (USER GUIDE) Tj ET BT /F 24 Tf 80 100 Td (GUIDE) Tj ET"
+        for content in [bold.clone(), shadow.clone(), far, partly.clone()] {
+            let e = Editor.open(text_page(content, ""))?
+            assert texts(e.text_blocks(0)?) == ["USER GUIDE"]
+            e.delete_block(0, 0)?
+            assert words_of(e.save()?)? == ""
+            let other = Editor.open(text_page(content, ""))?
+            other.move_block(0, 0, 0.0, 50.0)?
+            let blocks = other.text_blocks(0)?
+            assert texts(blocks) == ["USER GUIDE"] && blocks[0].rect.y0 > 120.0
+        }
+        let e = Editor.open(text_page(bold, ""))?
+        e.replace_block(0, 0, "Manual")?
+        assert texts(e.text_blocks(0)?) == ["Manual"]
+        assert placed(e.save()?)?.len() == 12
+        for content in [shadow, partly] {
+            let other = Editor.open(text_page(content, ""))?
+            assert (try other.replace_block(0, 0, "Manual")).is_err() && !other.is_changed()
+        }
+        // The same letter twice is not drawn twice.
+        let e = Editor.open(text_page("BT /F 10 Tf 20 100 Td (llama) Tj ET", ""))?
+        assert texts(e.text_blocks(0)?) == ["llama"]
+    }
+}
+
+test "a move repeats no state that chose the font" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(parts_page(["BT /G gs /H gs 20 100 Td (Move) Tj 0 -40 Td (stay) Tj ET"], ""))?
+        e.move_block(0, 0, 0.0, 10.0)?
+        assert texts(e.text_blocks(0)?) == ["Move", "stay"]
+        let small = e.save_compact()?
+        assert std.bytes.find(small, 0, small.len(), "/ca") != small.len()
+        // Its own font needs no choosing; another one would need it.
+        e.replace_block(0, 0, "vote")?
+        assert (try e.replace_block(0, 0, "\u{416}")).is_err()
+    }
+}
+
+test "marked content that is cut in two streams keeps its words" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(parts_page(["BT /F 10 Tf /Span << /ActualText", "(xx) >> BDC 20 100 Td (B) Tj EMC 0 -40 Td (keep) Tj ET"], ""))?
+        assert texts(e.text_blocks(0)?) == ["B", "keep"]
+        assert (try e.delete_block(0, 0)).is_err() && (try e.replace_block(0, 0, "e")).is_err()
+        assert !e.is_changed()
+        e.move_block(0, 0, 5.0, 0.0)?
+        assert texts(e.text_blocks(0)?) == ["B", "keep"]
+    }
+}
+
+test "a page of many pieces, or of one drawing many times, is read in good time" {
+    provide { SystemFonts.None } {
+        // Each a block of its own: compared all with all, this would not end.
+        let content = std.bytes.Bytes.new()
+        content.push_str("BT /F 1 Tf ")
+        for k in 0..10000u64 { content.push_str("1 0 0 1 ${k % 140 * 2} ${190 - k / 140 * 2} Tm (a) Tj ") }
+        content.push_str("ET")
+        let words = content.to_str()?
+        let e = Editor.open(text_page(words, ""))?
+        assert e.text_blocks(0)?.len() == 10000
+        let long = ""
+        for _ in 0..40000u64 { long.push("0 0 m ") }
+        let draws = ""
+        for _ in 0..2000u64 { draws.push("/X Do ") }
+        let often = Editor.open(parts_page([draws], long))?
+        assert (try often.text_blocks(0)).is_err()
+    }
+}
+
+test "words that the structure spells for readers are kept, however often asked" {
+    provide { SystemFonts.None } {
+        let marks = ""
+        for k in 0..2000u64 { marks.push("/P << /MCID 0 >> BDC BT /F 10 Tf 20 ${100 - k % 2 * 40} Td (a) Tj ET EMC ") }
+        let e = Editor.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /StructParents 0 /Resources << /Font << /F 4 0 R >> >> >>",
+            half_font(),
+            part_of("", marks),
+            "<< /Type /StructTreeRoot /ParentTree 7 0 R >>",
+            "<< /Nums [0 [8 0 R]] >>",
+            "<< /Type /StructElem /S /P /ActualText (b) >>",
+        ]))?
+        assert e.text_blocks(0)?[0].locked.len() > 0
+        assert (try e.delete_block(0, 0)).is_err() && !e.is_changed()
+    }
+}
+
+test "a small label under a big word of the same letters is its own block" {
+    provide { SystemFonts.None } {
+        let small = "BT /F 9 Tf 90 100 Td (DRAFT) Tj ET"
+        let big = "BT 0.8 g /F 90 Tf 20 80 Td (DRAFT) Tj ET"
+        for content in ["$small $big", "$big 0 g $small"] {
+            let e = Editor.open(text_page(content, ""))?
+            let blocks = e.text_blocks(0)?
+            assert blocks.len() == 2
+            let at = if blocks[0].size < 20.0 { 0u64 } else { 1u64 }
+            e.delete_block(0, at)?
+            assert texts(e.text_blocks(0)?) == ["DRAFT"] && e.text_blocks(0)?[0].size > 80.0
+        }
+        // Nor does text go into a mark of Octavo that covers it.
+        let e = Editor.open(text_page("BT /F 24 Tf 120 92 Td (DRAFT) Tj ET", ""))?
+        e.add_text_watermark([0], "DRAFT", TextStyle { face: Face { family: .Sans, bold: false, italic: false }, size: 24.0, color: Color.rgb(90, 90, 90) }, 1.0, 0.0)?
+        let free: u64 = 0
+        for b in e.text_blocks(0)? { if b.locked.is_empty() { free += 1 } }
+        assert free == 1
+    }
+}
+
+test "letters that are kerned tightly are not drawn twice" {
+    provide { SystemFonts.None } {
+        for content in ["BT /F 24 Tf 20 100 Td [(al) 250 (l)] TJ ET", "BT /F 24 Tf -5 Tc 20 100 Td (all) Tj ET", "BT /F 24 Tf 20 100 Td (al) Tj 19 0 Td (l) Tj ET"] {
+            let e = Editor.open(text_page(content, ""))?
+            assert texts(e.text_blocks(0)?) == ["all"]
+        }
+    }
+}

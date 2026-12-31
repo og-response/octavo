@@ -1,0 +1,115 @@
+/// Makes a TrueType font smaller: the glyphs that are not used lose their
+/// outlines. Every glyph keeps its number.
+namespace octavo
+
+/// The tables that a PDF needs of a TrueType font, sorted as a font lists them.
+const SUBSET_TABLES: [str; 9] = ["cvt ", "fpgm", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "prep"]
+
+/// The glyphs that a compound glyph is made of.
+fn parts_of(glyph: [u8], mut out: Vec<u32>) {
+    if glyph.len() < 10 || signed16(glyph, 0) >= 0 { return }
+    let at: u64 = 10
+    while at + 4 <= glyph.len() {
+        let flags = be16(glyph, at)
+        out.push(be16(glyph, at + 2).to_u32())
+        at += if flags & 0x1 != 0 { 8 } else { 6 }
+        if flags & 0x8 != 0 { at += 2 } else if flags & 0x40 != 0 { at += 4 } else if flags & 0x80 != 0 { at += 8 }
+        if flags & 0x20 == 0 { break }
+    }
+}
+
+@overflow(wrap)
+fn table_sum(d: [u8]) -> u32 {
+    let sum: u32 = 0
+    for i in 0..d.len() { sum += d[i].to_u32() << (24 - 8 * (i % 4).to_u32()) }
+    sum
+}
+
+/// Where the outline of glyph `g` lies.
+fn glyph_bytes(data: [u8], loca: Range, glyf: Range, long: bool, g: u64) -> Range {
+    let (from, to) = if long {
+        (be32(data, loca.start + g * 4), be32(data, loca.start + g * 4 + 4))
+    } else {
+        (be16(data, loca.start + g * 2) * 2, be16(data, loca.start + g * 2 + 2) * 2)
+    }
+    let start = std.num.min(glyf.start + from, glyf.end)
+    Range { start, end: std.num.max(start, std.num.min(glyf.start + to, glyf.end)) }
+}
+
+/// The font `data` with the outlines of `used`, of their parts and of the
+/// glyph for what is missing.
+fn subset(data: [u8], used: [u32]) -> Vec<u8> {
+    let head = find_table(data, "head")
+    let loca = find_table(data, "loca")
+    let glyf = find_table(data, "glyf")
+    let count = be16(data, find_table(data, "maxp").start + 4)
+    let long = be16(data, head.start + 50) == 1
+    let keep: Vec<bool> = Vec.filled(count, false)
+    let todo: Vec<u32> = [0]
+    for g in used { todo.push(g) }
+    let i: u64 = 0
+    while i < todo.len() {
+        let g = todo[i].to_u64()
+        i += 1
+        if g >= count || keep[g] { continue }
+        keep[g] = true
+        let r = glyph_bytes(data, loca, glyf, long, g)
+        parts_of(data[r.start..r.end], mut todo)
+    }
+    let outlines: Vec<u8> = []
+    let places: Vec<u8> = []
+    for g in 0..count {
+        places.push_u32_be(outlines.len().to_u32())
+        if !keep[g] { continue }
+        let r = glyph_bytes(data, loca, glyf, long, g)
+        outlines.push_bytes(data[r.start..r.end])
+        while outlines.len() % 4 != 0 { outlines.push(0) }
+    }
+    places.push_u32_be(outlines.len().to_u32())
+
+    let tables: Vec<(str, Vec<u8>)> = []
+    for tag in SUBSET_TABLES {
+        let body: Vec<u8> = []
+        if tag == "glyf" {
+            body = outlines.clone()
+        } else if tag == "loca" {
+            body = places.clone()
+        } else {
+            let r = find_table(data, tag)
+            if r == EMPTY { continue }
+            body = data[r.start..r.end].to_vec()
+            if tag == "head" && body.len() >= 52 {
+                body[8] = 0
+                body[9] = 0
+                body[10] = 0
+                body[11] = 0
+                body[50] = 0
+                body[51] = 1
+            }
+        }
+        tables.push((tag.clone(), body))
+    }
+    let n = tables.len()
+    let power: u64 = 1
+    let selector: u64 = 0
+    while power * 2 <= n {
+        power *= 2
+        selector += 1
+    }
+    let out: Vec<u8> = []
+    out.push_u32_be(0x0001_0000)
+    for v in [n, power * 16, selector, n * 16 - power * 16] { out.push_u16_be(v.to_u16()) }
+    let at = 12 + n * 16
+    for k in 0..n {
+        out.push_bytes(tables[k].0)
+        out.push_u32_be(table_sum(tables[k].1))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(tables[k].1.len().to_u32())
+        at += (tables[k].1.len() + 3) / 4 * 4
+    }
+    for k in 0..n {
+        out.push_bytes(tables[k].1)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out
+}

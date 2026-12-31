@@ -12,7 +12,7 @@ fn reading(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("C:\\books\\bread.pdf"))
     let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
-    r.hear(mut h, .Opened { path: "", title: .None, sizes })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes, fields: [] })
     r
 }
 
@@ -81,7 +81,7 @@ test "a file that opens slowly says that it opens" {
     assert r.tick(mut h, 0.1) && !h.tree.shown(r.n.why)
     let _ = r.tick(mut h, SLOW_S)
     assert h.tree.shown(r.n.why) && h.tree.text(r.n.why).eq("Opening…") && !r.tick(mut h, 0.1)
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: 9.0, height: 9.0 }] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: 9.0, height: 9.0 }], fields: [] })
     assert !h.tree.shown(r.n.why)
 }
 
@@ -159,11 +159,11 @@ test "keys go through the document" {
     r.press_key(mut h, ovel.input.KEY_LEFT, 0)
     assert r.page(h) == 0
     r.press_key(mut h, ovel.input.KEY_END, 0)
-    assert r.page(h) == 8 && r.y == r.sheets.height() - view_size(h).1
+    assert r.page(h) == 8 && r.y == r.sheets.height() - r.view_size(h).1
     r.press_key(mut h, ovel.input.KEY_HOME, 0)
     assert r.y == 0.0
     r.press_key(mut h, ovel.input.KEY_SPACE, 0)
-    assert r.y == view_size(h).1 - KEEP
+    assert r.y == r.view_size(h).1 - KEEP
     r.press_key(mut h, ovel.input.KEY_SPACE, ovel.input.MOD_SHIFT)
     assert r.y == 0.0
 }
@@ -223,7 +223,7 @@ test "the page keeps its fit when the window changes" {
     h.resize(1600, 1200)
     r.on_event(mut h, .Resize { width: 800.0, height: 600.0 })
     assert r.sheets.zoom > small
-    assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - view_size(h).1).abs() < 0.001
+    assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - r.view_size(h).1).abs() < 0.001
 }
 
 test "another theme keeps the pictures and the place" {
@@ -235,7 +235,7 @@ test "another theme keeps the pictures and the place" {
     r.on_event(mut h, .Theme { dark: false })
     assert r.wishes == [.SystemTheme] && r.y == y && h.draw_list.images.bytes_used() == held
     let _ = h.step_frame(0.0)
-    assert h.fb.pixel_at(4, 4) == theme_of(false).surface
+    assert h.fb.pixel_at(1, 2 * BAR_TOP.to_u32() + 4) == theme_of(false).surface
     r.wishes.clear()
     r.run(mut h, r.n.light.node)
     assert r.wishes == [.OwnTheme { dark: true }] && r.dark
@@ -262,7 +262,7 @@ fn window_of(width: u32, height: u32) -> ovel.host.HeadlessHost {
 fn zoomed(mut h: ovel.host.HeadlessHost, pages: u64, size: octavo.PageSize, zoom: f64) -> Reader {
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("bread.pdf"))
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [size for _ in 0..pages] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [size for _ in 0..pages], fields: [] })
     r.fit = .Free
     r.zoom_to(h, zoom, 0.0, 0.0)
     r.settle(mut h)
@@ -278,7 +278,7 @@ test "of two files that are opened at once the last one counts" {
     r.on_event(mut h, .File("a.pdf"))
     r.on_event(mut h, .File("b.pdf"))
     r.wishes.clear()
-    r.hear(mut h, .Opened { path: "a.pdf", title: .Some("Book A"), sizes: [A4, A4] })
+    r.hear(mut h, .Opened { path: "a.pdf", title: .Some("Book A"), sizes: [A4, A4], fields: [] })
     // Nothing of it is asked for: the worker is at the other file by then.
     assert !r.has_pages() && r.wishes.is_empty()
     r.hear(mut h, .Failed { path: "b.pdf", reason: "It is not a PDF" })
@@ -367,7 +367,7 @@ test "a picture on its way counts from when the list was made" {
     let h = small_window()
     let r = reading(mut h, 9)
     let list = r.asks()
-    r.press_key(mut h, ovel.input.KEY_PAGE_DOWN, 0)
+    r.press_key(mut h, ovel.input.KEY_END, 0)
     r.hear(mut h, .Drawn { want: list[0], picture: blank(list[0]) })
     let first = [w.clone() for w in r.wishes if w is .Draw { .. }]
     assert first[0] is .Draw { taken: 0, .. } && r.taken == 1

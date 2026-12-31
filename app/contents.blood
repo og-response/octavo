@@ -1,0 +1,258 @@
+/// The outline of a document as rows that fold, each with its page at the
+/// right. Only the rows in view have nodes.
+namespace octavo_app
+
+const ROW: f32 = 16.0
+const INDENT: f32 = 9.0
+/// The room of the sign that folds, before a title.
+const FOLD_W: f32 = 11.0
+const NO_ENTRY: u64 = 18446744073709551615
+
+struct Contents {
+    list: ovel.list.VirtualList
+    /// The tint under the entry one is at.
+    mark: u32
+    /// What shows how far the list is scrolled, and can be dragged.
+    thumb: u32
+    /// For each row that there is: its sign, its title and its page.
+    folds: Vec<u32>
+    titles: Vec<u32>
+    pages: Vec<u32>
+    names: Vec<str>
+    /// What stands at the right of each entry.
+    numbers: Vec<str>
+    depth: Vec<u8>
+    open: Vec<bool>
+    /// The entries that no closed branch hides, in order, and as many empty
+    /// texts for the list.
+    shown: Vec<u64>
+    blank: Vec<str>
+    selected: u64
+}
+
+fn contents(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Contents {
+    let spec = ovel.list.ListSpec { row_h: ROW, gap: 0.0, pad: 3.0, overscan: 2 }
+    // As high as a window may be, so that no row is made after the menu.
+    let list = ovel.list.virtual_list(mut t, NONE, 0, theme, ovel.layout.Rect { x: 0.0, y: 0.0, w: SIDE, h: TALLEST }, spec, [])
+    list.row_bg = 0
+    let view = list.view.node_id
+    t.set_bg(view, theme.surface)
+    t.set_focusable(view, true)
+    let layer = list.view.layer_id
+    let mark = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, ROW, ovel.display.with_alpha(theme.tinting(), 56), theme.text)
+    t.set_radius(mark, theme.radius)
+    t.set_visible(mark, false)
+    let folds: Vec<u32> = []
+    let titles: Vec<u32> = []
+    let pages: Vec<u32> = []
+    for row in list.slots {
+        folds.push(ovel.display.smooth_icon(mut t, row, layer, ovel.icons.CHEVRON_RIGHT, 0.0, 0.0, ICON, theme.text_muted))
+        titles.push(t.add_node(row, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text))
+        pages.push(t.add_node(row, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text_muted))
+    }
+    let thumb = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0x80, 0)
+    t.set_radius(thumb, 1.5)
+    t.set_visible(thumb, false)
+    Contents { list, mark, thumb, folds, titles, pages, names: [], numbers: [], depth: [], open: [], shown: [], blank: [], selected: 0 }
+}
+
+fn Contents.view(c: Contents) -> u32 { c.list.view.node_id }
+
+fn Contents.count(c: Contents) -> u64 { c.depth.len() }
+
+/// Show these entries from the top, every branch closed.
+fn Contents.set_items(mut c: Contents, mut t: ovel.core.Tree, names: [str], depths: [u8], numbers: [str]) {
+    c.names = [n.clone() for n in names]
+    c.numbers = [n.clone() for n in numbers]
+    c.depth = [d for d in depths]
+    c.open = [false for _ in depths]
+    c.selected = 0
+    let _ = c.scroll_to(mut t, 0.0)
+    c.relist(mut t)
+}
+
+fn Contents.has_kids(c: Contents, i: u64) -> bool { i + 1 < c.depth.len() && c.depth[i + 1] > c.depth[i] }
+
+/// The parent of entry `i`, or the count for a top one.
+fn Contents.parent_of(c: Contents, i: u64) -> u64 {
+    let j = i
+    while j > 0 {
+        j -= 1
+        if c.depth[j] < c.depth[i] { return j }
+    }
+    c.count()
+}
+
+/// Where entry `i` is among those shown.
+fn Contents.place_of(c: Contents, i: u64) -> Option<u64> {
+    let (low, high) = (0u64, c.shown.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if c.shown[middle] < i { low = middle + 1 } else { high = middle }
+    }
+    if low < c.shown.len() && c.shown[low] == i { .Some(low) } else { .None }
+}
+
+fn Contents.relist(mut c: Contents, mut t: ovel.core.Tree) {
+    c.shown.clear()
+    c.blank.clear()
+    // Entries deeper than a closed one are hidden.
+    let under: u32 = 256
+    for i in 0..c.depth.len() {
+        let d = c.depth[i].to_u32()
+        if d > under { continue }
+        under = if c.open[i] { 256 } else { d }
+        c.shown.push(i)
+        c.blank.push("")
+    }
+    c.list.set_rows(mut t, c.blank)
+    c.paint(mut t)
+}
+
+fn Contents.set_open(mut c: Contents, mut t: ovel.core.Tree, i: u64, on: bool) {
+    if !c.has_kids(i) || c.open[i] == on { return }
+    c.open[i] = on
+    c.relist(mut t)
+}
+
+fn Contents.set_rect(mut c: Contents, mut t: ovel.core.Tree, x: f32, y: f32, w: f32, h: f32) {
+    let view = c.view()
+    let i = view.to_u64()
+    if t.x[i] != x || t.y[i] != y {
+        t.move_to(view, x, y)
+        for k in 0..c.list.slots.len() {
+            let r = c.list.bound[k]
+            if r != ovel.list.NO_ROW { let _ = t.set_rect(c.list.slots[k], x + c.list.spec.pad, c.list.row_y(t, r), w - 2.0 * c.list.spec.pad, ROW) }
+        }
+    }
+    c.list.resize(mut t, w, h, c.blank)
+    c.paint(mut t)
+}
+
+/// Write what each row in view shows.
+fn Contents.paint(mut c: Contents, mut t: ovel.core.Tree) {
+    let line = ovel.widgets.text_height(t, 1)
+    for k in 0..c.list.slots.len() {
+        let r = c.list.bound[k]
+        if r == ovel.list.NO_ROW || r >= c.shown.len() { continue }
+        let i = c.shown[r]
+        let row = c.list.slots[k].to_u64()
+        let (x, y, w) = (t.x[row], t.y[row], t.w[row])
+        let number = c.numbers[i]
+        let number_w = ovel.widgets.text_width(t, number)
+        // A very deep entry stops indenting while there is still room to read it.
+        let deepest = ((w - FOLD_W - 50.0) / INDENT).floor().max(0.0)
+        let left = x + 1.0 + c.depth[i].to_f32().min(deepest) * INDENT
+        let fold = c.folds[k]
+        t.move_to(fold, left, y + (ROW - ICON) / 2.0)
+        ovel.display.set_smooth_icon(mut t, fold, if c.open[i] { ovel.icons.CHEVRON_DOWN } else { ovel.icons.CHEVRON_RIGHT })
+        t.set_visible(fold, c.has_kids(i))
+        let line_y = y + (ROW - line) / 2.0
+        let room = (x + w - number_w - 6.0 - left - FOLD_W).max(1.0)
+        let _ = write_note(mut t, c.titles[k], c.names[i], left + FOLD_W, line_y, room)
+        t.set_text(c.pages[k], number)
+        let _ = t.set_rect(c.pages[k], x + w - number_w - 3.0, line_y, number_w, line)
+    }
+    let place = c.place_of(c.selected)
+    t.set_visible(c.mark, place is .Some(_))
+    let view = c.view().to_u64()
+    if place is .Some(p) { let _ = t.set_rect(c.mark, t.x[view] + c.list.spec.pad, c.list.row_y(t, p), t.w[view] - 2.0 * c.list.spec.pad, ROW) }
+    let most = c.list.max_scroll(t)
+    let shows = t.shown(c.view()) && most > 0.0
+    t.set_visible(c.thumb, shows)
+    if shows {
+        let h = t.h[view]
+        let tall = (h * h / c.list.content_h()).max(12.0).min(h)
+        let _ = t.set_rect(c.thumb, t.x[view] + t.w[view] - 3.5, t.y[view] + c.list.scroll_px / most * (h - tall), 3.0, tall)
+    }
+}
+
+fn Contents.scroll_to(mut c: Contents, mut t: ovel.core.Tree, y: f32) -> bool {
+    let was = c.list.scroll_px
+    c.list.scroll_by(mut t, y - was, c.blank)
+    c.list.scroll_px != was
+}
+
+/// Keep what `paint` hides and shows right after the list moved.
+fn Contents.wheel(mut c: Contents, mut t: ovel.core.Tree, w: ovel.input.Wheel) {
+    if c.list.on_wheel(mut t, w, c.blank) { c.paint(mut t) }
+}
+
+/// The thumb, `grip` under its top, was dragged to `y` of the window.
+fn Contents.drag(mut c: Contents, mut t: ovel.core.Tree, y: f32, grip: f32) {
+    let view = c.view().to_u64()
+    let room = t.h[view] - t.h[c.thumb.to_u64()]
+    if room <= 0.0 { return }
+    let _ = c.scroll_to(mut t, (y - grip - t.y[view]) / room * c.list.max_scroll(t))
+    c.paint(mut t)
+}
+
+/// The row that `node` is or is on: its place among the rows there are.
+fn Contents.slot_at(c: Contents, t: ovel.core.Tree, node: u32) -> Option<u64> {
+    if node == NONE { return .None }
+    let up = t.parents[node.to_u64()]
+    for k in 0..c.list.slots.len() {
+        let row = c.list.slots[k]
+        if (row == node || row == up) && c.list.bound[k] < c.shown.len() { return .Some(k) }
+    }
+    .None
+}
+
+/// A click: the sign folds, the rest of a row picks its entry. Returns the
+/// entry that was picked, or the count for none; `.None` when the click was
+/// not on a row.
+fn Contents.on_click(mut c: Contents, mut t: ovel.core.Tree, node: u32) -> Option<u64> {
+    let .Some(k) = c.slot_at(t, node) else { return .None }
+    let i = c.shown[c.list.bound[k]]
+    if node == c.folds[k] {
+        c.set_open(mut t, i, !c.open[i])
+        return .Some(c.count())
+    }
+    c.selected = i
+    c.paint(mut t)
+    .Some(i)
+}
+
+/// Scroll as little as shows the entry at place `p`.
+fn Contents.reveal(mut c: Contents, mut t: ovel.core.Tree, p: u64) {
+    let top = p.to_f32() * ROW
+    let h = t.h[c.view().to_u64()] - 2.0 * c.list.spec.pad
+    if top < c.list.scroll_px { let _ = c.scroll_to(mut t, top) } else if top + ROW > c.list.scroll_px + h { let _ = c.scroll_to(mut t, top + ROW - h) }
+}
+
+/// Arrows go from entry to entry, open and close. Returns the entry that was
+/// picked, or the count for none; `.None` for a key it has no use for.
+fn Contents.on_key(mut c: Contents, mut t: ovel.core.Tree, key: u32) -> Option<u64> {
+    if c.count() == 0 { return .None }
+    // A fold may hide the selection: then the keys go from what hides it.
+    let i = c.selected
+    while c.place_of(i) is .None { i = c.parent_of(i) }
+    let .Some(p) = c.place_of(i) else { return .None }
+    let n = c.shown.len()
+    let page = std.num.max((t.h[c.view().to_u64()] / ROW).floor().to_u64(), 2) - 1
+    let to = i
+    let picks = true
+    if key == ovel.input.KEY_DOWN { to = c.shown[std.num.min(p + 1, n - 1)] }
+    else if key == ovel.input.KEY_UP { to = c.shown[if p > 0 { p - 1 } else { 0 }] }
+    else if key == ovel.input.KEY_HOME { to = c.shown[0] }
+    else if key == ovel.input.KEY_END { to = c.shown[n - 1] }
+    else if key == ovel.input.KEY_PAGE_DOWN { to = c.shown[std.num.min(p + page, n - 1)] }
+    else if key == ovel.input.KEY_PAGE_UP { to = c.shown[if p > page { p - page } else { 0 }] }
+    else if key == ovel.input.KEY_RIGHT {
+        if c.has_kids(i) && !c.open[i] {
+            c.set_open(mut t, i, true)
+            picks = false
+        } else if c.has_kids(i) { to = i + 1 }
+    } else if key == ovel.input.KEY_LEFT {
+        if c.has_kids(i) && c.open[i] {
+            c.set_open(mut t, i, false)
+            picks = false
+        } else if c.parent_of(i) < c.count() { to = c.parent_of(i) }
+    } else if key != ovel.input.KEY_ENTER && key != ovel.input.KEY_SPACE {
+        return .None
+    }
+    c.selected = to
+    if c.place_of(to) is .Some(at) { c.reveal(mut t, at) }
+    c.paint(mut t)
+    .Some(if picks { to } else { c.count() })
+}

@@ -1,0 +1,103 @@
+/// Marking pages in the panel of small pictures, and dragging one to another
+/// place.
+namespace octavo_app
+
+@derive(Copy)
+struct PageDrag {
+    from: u64
+    /// The place before which it would go, while it is dragged.
+    before: Option<u64>
+}
+
+fn drop_line_node(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> u32 {
+    let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 2.0, theme.accent, 0)
+    t.set_visible(line, false)
+    line
+}
+
+/// The cell of `page` on the screen, when it has one.
+fn Reader.cell_rect(r: Reader, t: ovel.core.Tree, page: u64) -> Option<ovel.layout.Rect> {
+    for k in 0..r.n.grid.cells.len() {
+        if r.n.grid.bound[k] != page { continue }
+        let i = r.n.grid.cells[k].to_u64()
+        if !t.shown(r.n.grid.cells[k]) { return .None }
+        let dy = t.layer_view(t.layer_ids[i]).dy
+        return .Some(ovel.layout.Rect { x: t.x[i], y: t.y[i] - dy, w: t.w[i], h: t.h[i] })
+    }
+    .None
+}
+
+/// Tint the cells of the marked pages, and draw where a dragged one would go.
+fn Reader.place_page_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let shows = r.side_shows() && r.tab == PAGES_TAB
+    let (_, h) = host.size()
+    let tint = ovel.display.with_alpha(theme_of(r.dark).tinting(), 110)
+    // Only the cells that were tinted are touched again: the grid has its own use for the others.
+    let tinted: Vec<u32> = []
+    for k in 0..r.n.grid.cells.len() {
+        let cell = r.n.grid.cells[k]
+        if shows && r.marks.contains(r.n.grid.bound[k]) {
+            host.tree.set_bg(cell, tint)
+            tinted.push(cell)
+        } else if r.tinted.contains(cell) {
+            host.tree.set_bg(cell, 0)
+        }
+    }
+    r.tinted = tinted
+    let line: Option<(f32, f32, f32)> = if shows && r.page_drag is .Some(d) && d.before is .Some(at) { r.line_at(host.tree, at) } else { .None }
+    host.tree.set_visible(r.n.drop_line, line is .Some(_))
+    if line is .Some((x, y, tall)) { let _ = host.tree.set_rect(r.n.drop_line, x, y.max(BELOW), 2.0, tall.min(h - y.max(BELOW))) }
+}
+
+/// Where the line stands that says "before page `at`".
+fn Reader.line_at(r: Reader, t: ovel.core.Tree, at: u64) -> Option<(f32, f32, f32)> {
+    if r.cell_rect(t, at) is .Some(c) { return .Some((c.x - 1.0, c.y, c.h)) }
+    if at == 0 { return .None }
+    let .Some(c) = r.cell_rect(t, at - 1) else { return .None }
+    .Some((c.x + c.w - 1.0, c.y, c.h))
+}
+
+/// A press on a cell, with the keys held. True when it only marked.
+fn Reader.press_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32, mods: u8) -> bool {
+    if !r.side_shows() || r.tab != PAGES_TAB { return false }
+    let hit = ovel.input.hit_test(host.tree, x, y)
+    if hit == NONE { return false }
+    let page = r.n.grid.item_at(hit)
+    if page >= r.sheets.sizes.len() { return false }
+    r.marking = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_SHIFT)) != 0
+    if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
+        if r.marks.is_empty() && r.n.grid.chosen != page { r.marks.push(r.n.grid.chosen) }
+        if r.marks.contains(page) { r.marks = [p for p in r.marks if p != page] } else { r.marks.push(page) }
+        r.marks.sort()
+        return true
+    }
+    if (mods & ovel.input.MOD_SHIFT) != 0 {
+        let from = r.n.grid.chosen
+        r.marks = [p for p in std.num.min(from, page)..(std.num.max(from, page) + 1)]
+        return true
+    }
+    if !r.marks.contains(page) { r.marks.clear() }
+    r.page_drag = .Some(PageDrag { from: page, before: .None })
+    host.input.capture(hit, 4.0)
+    false
+}
+
+/// Where the pointer that drags a small page is.
+fn Reader.drag_thumb(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    let .Some(d) = r.page_drag else { return }
+    let before = d.before
+    for page in r.n.grid.bound {
+        if page >= r.sheets.sizes.len() { continue }
+        let .Some(c) = r.cell_rect(host.tree, page) else { continue }
+        // The pages stand in two columns, from left to right.
+        if x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h { before = .Some(if x < c.x + c.w / 2.0 { page } else { page + 1 }) }
+    }
+    r.page_drag = .Some(PageDrag { from: d.from, before })
+}
+
+fn Reader.drop_thumb(mut r: Reader) {
+    let .Some(d) = std.mem.replace(mut r.page_drag, .None) else { return }
+    let .Some(before) = d.before else { return }
+    let to = if before > d.from { before - 1 } else { before }
+    if to != d.from { r.change(.Move { from: d.from, to }) }
+}

@@ -1,0 +1,301 @@
+/// Puts the pages of another PDF into this one, with what they use: their
+/// fonts, pictures, annotations, the fields of their forms and their layers.
+namespace octavo
+
+/// Objects that one other file may bring.
+const MAX_BROUGHT: u64 = 1_000_000
+/// Values inside values.
+const MAX_NESTING: u64 = 256
+
+/// The objects of the other document, which get numbers of this one.
+struct Bringing {
+    from: Editor
+    /// The new number of each old one.
+    numbers: Map<u32, u32>
+    /// Old numbers whose objects are still to be copied.
+    queue: Vec<u32>
+    /// Something lies too deep, or there is too much.
+    too_much: bool
+}
+
+/// The new form of a reference into the other document.
+fn Editor.brought_ref(mut e: Editor, mut b: Bringing, num: u32) -> Value {
+    if b.numbers.get_view(num) is .Some(n) { return ref_value(n) }
+    let target = b.from.load(num)
+    if target is .Null { return .Null }
+    let kind = value_in(entries_of(target), "Type")
+    // The pages are known before; a tree or a catalog of the other file is not wanted.
+    if is_name_value(kind, "Page") || is_name_value(kind, "Pages") || is_name_value(kind, "Catalog") { return .Null }
+    if b.queue.len() >= MAX_BROUGHT {
+        b.too_much = true
+        return .Null
+    }
+    let new = e.allocate()
+    e.put(new, 0, .Null)
+    b.numbers.insert(num, new)
+    b.queue.push(num)
+    ref_value(new)
+}
+
+fn Editor.brought(mut e: Editor, mut b: Bringing, v: Value, depth: u64) -> Value {
+    if depth > MAX_NESTING {
+        b.too_much = true
+        return .Null
+    }
+    match v {
+        .Ref { num, .. } => e.brought_ref(mut b, num)
+        .Array(items) => {
+            let out: Vec<Value> = []
+            for item in items { out.push(e.brought(mut b, item, depth + 1)) }
+            .Array(out)
+        }
+        .Dict(d) => .Dict(e.brought_entries(mut b, d, depth + 1))
+        .Stream(d, data) => .Stream(e.brought_entries(mut b, d, depth + 1), data.clone())
+        _ => v.clone()
+    }
+}
+
+fn Editor.brought_entries(mut e: Editor, mut b: Bringing, d: [Entry], depth: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for entry in d {
+        let key = entry.key.view_of()
+        // The length is written from the data. The places in the tree of the
+        // structure of the other file would point into this one's.
+        if key.eq("Length") && entry.value is .Ref { .. } { continue }
+        if key.eq("StructParent") || key.eq("StructParents") { continue }
+        out.push(Entry { key: entry.key.clone(), value: e.brought(mut b, entry.value, depth) })
+    }
+    out
+}
+
+/// Copy what was referred to, and what that refers to.
+fn Editor.bring_queued(mut e: Editor, mut b: Bringing) {
+    let done: u64 = 0
+    while done < b.queue.len() {
+        let old = b.queue[done]
+        done += 1
+        let value = b.from.load(old)
+        let copy = e.brought(mut b, value, 0)
+        if b.numbers.lookup(old) is .Some(new) { e.put(new, 0, copy) }
+    }
+}
+
+/// Write each link of the pages at `indices` that goes to a named place with
+/// the place itself: the names stay behind, and may mean another place here.
+fn Editor.spell_destinations(mut e: Editor, mut d: Document, indices: [u64]) fails { EditError } {
+    let .Some(catalog) = d.catalog() else { fail refused("the other document cannot be read") }
+    let names: Option<Map<Vec<u8>, pdf.ObjId>> = .None
+    for i in indices {
+        let dict = e.page_dict(i)
+        for item in items_of(e.lookup(dict, "Annots")) {
+            let .Ref { num, gen } = item else { continue }
+            let annot = entries_of(e.load(num))
+            if !is_name_value(e.lookup(annot, "Subtype"), "Link") { continue }
+            let target = value_in(annot, "Dest")
+            if target is .Null {
+                let action = entries_of(e.lookup(annot, "A"))
+                if is_name_value(e.lookup(action, "S"), "GoTo") { target = value_in(action, "D") }
+            }
+            let name: Option<Vec<u8>> = match e.resolve(target) {
+                .Name(s) => .Some(s.clone())
+                .Str(s) => .Some(s.clone())
+                _ => .None
+            }
+            let .Some(key) = name else { continue }
+            if names is .None { names = .Some(d.read_names(catalog)) }
+            let place = Value.Null
+            if names is .Some(all) && all.lookup(key.clone()) is .Some(raw) {
+                place = d.file.value_of(raw)
+                if place is .Ref { .. } { place = e.resolve(place) }
+                if place is .Dict(inner) { place = e.resolve(value_in(inner, "D")) }
+            }
+            drop_key(mut annot, "A")
+            if place is .Array(_) { set_key(mut annot, "Dest", place) } else { drop_key(mut annot, "Dest") }
+            e.put(num, gen, .Dict(annot))
+        }
+    }
+}
+
+/// Put the pages of the PDF in `data` so that the first of them stands at `at`,
+/// after the last page when `at` is the number of pages. `indices` names the
+/// pages, counted from 0, in the order they come; none means all of them.
+///
+/// Their outline, names, attachments, scripts and the tags for screen readers
+/// stay behind.
+pub fn Editor.insert_pages(mut e: Editor, at: u64, move data: Vec<u8>, indices: [u64]) fails { EditError } {
+    if at > e.pages.len() { fail refused("there is no place ${at + 1} for a page") }
+    let extracted = e.pages_of_other(move data, indices)?
+    e.begin_change()
+    let done = try e.insert_pages_now(at, move extracted)
+    e.end_change(done)?
+}
+
+/// The chosen pages of the other file, in a document of their own.
+fn Editor.pages_of_other(e: Editor, move data: Vec<u8>, indices: [u64]) -> Vec<u8> fails { EditError } {
+    let opened = try Document.open(data.clone())
+    let .Ok(names) = opened else { fail refused("the other file cannot be opened: ${opening_reason(data)}") }
+    let read = try Editor.open(move data)
+    let .Ok(other) = read else { fail refused("the other file cannot be edited") }
+    let chosen: Vec<u64> = []
+    if indices.is_empty() {
+        for i in 0..other.page_count() { chosen.push(i) }
+    } else {
+        for i in indices { chosen.push(i) }
+    }
+    for i in chosen { other.check_page(i)? }
+    let widgets = false
+    for i in chosen {
+        let dict = other.page_dict(i)
+        for item in items_of(other.lookup(dict, "Annots")) {
+            if is_name_value(other.lookup(entries_of(other.resolve(item.clone())), "Subtype"), "Widget") { widgets = true }
+        }
+    }
+    if widgets && has_key(other.form(), "XFA") { fail refused("the form of the other file is an XFA form, which cannot be combined") }
+    other.begin_change()
+    let spelled = try other.spell_destinations(mut names, chosen)
+    other.end_change(spelled)?
+    other.extract(chosen)?
+}
+
+fn opening_reason(data: [u8]) -> str {
+    let opened = try Document.open(data.to_vec())
+    if opened is .Err(why) { why.reason } else { "it cannot be read" }
+}
+
+fn Editor.insert_pages_now(mut e: Editor, at: u64, move data: Vec<u8>) fails { EditError } {
+    let read = try Editor.open(move data)
+    let .Ok(from) = read else { fail refused("the pages of the other file cannot be read") }
+    let count = from.page_count()
+    if e.pages.len() + count > MAX_EDIT_PAGES { fail refused("there are too many pages") }
+    let b = Bringing { from, numbers: Map.new<u32, u32>(), queue: [], too_much: false }
+    // The pages get their numbers first: links between them go on working.
+    let added: Vec<u32> = []
+    for k in 0..count {
+        let num = e.allocate()
+        e.put(num, 0, .Null)
+        b.numbers.insert(b.from.pages[k].num, num)
+        added.push(num)
+    }
+    for k in 0..count {
+        let dict = b.from.page_dict(k)
+        drop_key(mut dict, "Parent")
+        drop_key(mut dict, "B")
+        let page = e.brought_entries(mut b, dict, 0)
+        // It says all that it would else take from the tree of pages here.
+        let (shown, turn) = b.from.geometry(k)
+        if !has_key(page, "MediaBox") { set_key(mut page, "MediaBox", rect_value(shown)) }
+        if !has_key(page, "CropBox") { set_key(mut page, "CropBox", value_in(page, "MediaBox")) }
+        set_key(mut page, "Rotate", .Int(turn))
+        if !has_key(page, "Resources") { set_key(mut page, "Resources", .Dict([])) }
+        e.put(added[k], 0, .Dict(page))
+    }
+    e.bring_form(mut b)?
+    e.bring_layers(mut b)?
+    e.bring_queued(mut b)
+    if b.too_much { fail refused("the other file holds too much, or too deeply") }
+    if b.from.stumbled { fail refused("a part of the other file cannot be read, and it would be lost") }
+    e.raise_version(b.from)
+    let pages: Vec<PageRef> = []
+    for k in 0..e.pages.len() {
+        if k == at { for num in added { pages.push(PageRef { num, gen: 0, inherited: [] }) } }
+        pages.push(e.copy_of_page(k))
+    }
+    if at == e.pages.len() { for num in added { pages.push(PageRef { num, gen: 0, inherited: [] }) } }
+    if e.stumbled { fail refused("a part of the file cannot be read, and the change could lose it") }
+    e.pages = pages
+    e.rebuilt = true
+}
+
+/// Say that the file follows the newer version of the two.
+fn Editor.raise_version(mut e: Editor, from: Editor) {
+    let (mine, theirs) = (e.file.doc.version, from.file.doc.version)
+    if theirs.major.to_u64() * 100 + theirs.minor.to_u64() <= mine.major.to_u64() * 100 + mine.minor.to_u64() { return }
+    let (num, gen, catalog) = e.catalog()
+    set_key(mut catalog, "Version", name_value(std.bytes.of_str("${theirs.major}.${theirs.minor}")))
+    e.put(num, gen, .Dict(catalog))
+}
+
+/// The names of the fields at the top of a form.
+fn Editor.top_names(mut e: Editor, form: [Entry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items_of(e.lookup(form, "Fields")) {
+        let dict = entries_of(e.resolve(item.clone()))
+        if has_key(dict, "T") { out.push(e.string_of(value_in(dict, "T"))) }
+    }
+    out
+}
+
+/// Join the form of the other document to this one's.
+fn Editor.bring_form(mut e: Editor, mut b: Bringing) fails { EditError } {
+    let theirs = b.from.form()
+    let fields = items_of(b.from.lookup(theirs, "Fields"))
+    if fields.is_empty() { return }
+    let ours = e.form()
+    if has_key(ours, "XFA") { fail refused("this document has an XFA form, which new fields cannot join") }
+    let mine = e.top_names(ours)
+    for name in b.from.top_names(theirs) {
+        if mine.contains(name) { fail refused("both documents have a form field named '$name', and they would share one value") }
+    }
+    let all = items_of(e.lookup(ours, "Fields"))
+    for item in fields {
+        let .Ref { num, .. } = item else { continue }
+        // What the form of the other file gave all its fields goes with each.
+        let dict = entries_of(b.from.load(num))
+        for key in ["DA", "Q"] {
+            if !has_key(dict, key) && has_key(theirs, key) { dict.push(entry_of(key, value_in(theirs, key))) }
+        }
+        b.from.put(num, 0, .Dict(dict))
+        all.push(e.brought_ref(mut b, num))
+    }
+    set_key(mut ours, "Fields", .Array(all))
+    // The fonts and other resources of the fields, unless this form has the name.
+    let given = b.from.lookup(theirs, "DR")
+    let resources = entries_of(e.lookup(ours, "DR"))
+    for kind in entries_of(given) {
+        let held = e.lookup(resources, kind.key)
+        if !(held is .Null || held is .Dict(_)) { continue }
+        let part = entries_of(held)
+        for entry in entries_of(b.from.resolve(kind.value.clone())) {
+            if !has_key(part, entry.key) { part.push(Entry { key: entry.key.clone(), value: e.brought(mut b, entry.value, 0) }) }
+        }
+        if !part.is_empty() { set_key(mut resources, kind.key, .Dict(part)) }
+    }
+    if !resources.is_empty() { set_key(mut ours, "DR", .Dict(resources)) }
+    if b.from.resolve(value_in(theirs, "NeedAppearances")) is .Bool(true) { set_key(mut ours, "NeedAppearances", .Bool(true)) }
+    let order = items_of(b.from.lookup(theirs, "CO"))
+    if !order.is_empty() {
+        let joined = items_of(e.lookup(ours, "CO"))
+        for item in order { joined.push(e.brought(mut b, item, 0)) }
+        set_key(mut ours, "CO", .Array(joined))
+    }
+    e.put_form(move ours)
+}
+
+/// Join the layers of the other document to this one's, so that what it hides
+/// stays hidden.
+fn Editor.bring_layers(mut e: Editor, mut b: Bringing) fails { EditError } {
+    let (_, _, other) = b.from.catalog()
+    let theirs = entries_of(b.from.lookup(other, "OCProperties"))
+    if theirs.is_empty() { return }
+    let their_choice = entries_of(b.from.lookup(theirs, "D"))
+    if is_name_value(b.from.lookup(their_choice, "BaseState"), "OFF") { fail refused("the other file hides layers in a way that cannot be combined") }
+    let (num, gen, catalog) = e.catalog()
+    let ours = entries_of(e.lookup(catalog, "OCProperties"))
+    let groups = items_of(e.lookup(ours, "OCGs"))
+    for item in items_of(b.from.lookup(theirs, "OCGs")) { groups.push(e.brought(mut b, item, 0)) }
+    set_key(mut ours, "OCGs", .Array(groups))
+    let choice = entries_of(e.lookup(ours, "D"))
+    for key in ["ON", "OFF", "Order", "Locked", "RBGroups"] {
+        let more = items_of(b.from.lookup(their_choice, key))
+        if more.is_empty() { continue }
+        let list = items_of(e.lookup(choice, key))
+        for item in more {
+            let resolved = item.clone()
+            list.push(e.brought(mut b, resolved, 0))
+        }
+        set_key(mut choice, key, .Array(list))
+    }
+    set_key(mut ours, "D", .Dict(choice))
+    set_key(mut catalog, "OCProperties", .Dict(ours))
+    e.put(num, gen, .Dict(catalog))
+}

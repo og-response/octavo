@@ -26,7 +26,7 @@ fn Reader.serve_text(mut r: Reader, mut h: ovel.host.HeadlessHost) {
 fn Reader.spot(r: Reader, h: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> (f32, f32) {
     let (left, top) = r.corner(h, page)
     let px = h.tree.zoom.to_f64()
-    ((left / px + x * r.sheets.scale()).to_f32(), BAR + (top / px + y * r.sheets.scale()).to_f32())
+    (r.view_start(h) + (left / px + x * r.sheets.scale()).to_f32(), BAR + (top / px + y * r.sheets.scale()).to_f32())
 }
 
 fn Reader.press_on(mut r: Reader, mut h: ovel.host.HeadlessHost, at: (f32, f32), mods: u8, time: u32) {
@@ -203,7 +203,7 @@ test "a new file closes the search and gives the keys back" {
     r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
     r.on_event(mut h, .Text("bread"))
     r.on_event(mut h, .File("milk.pdf"))
-    r.hear(mut h, .Opened { path: "milk.pdf", title: .None, sizes: [octavo.PageSize { width: 300.0, height: 4000.0 }] })
+    r.hear(mut h, .Opened { path: "milk.pdf", title: .None, sizes: [octavo.PageSize { width: 300.0, height: 4000.0 }], fields: [] })
     assert !r.find.open && !h.tree.shown(r.n.query.box_id) && h.input.focused == NONE
     r.press_key(mut h, ovel.input.KEY_END, 0)
     assert r.y > 0.0

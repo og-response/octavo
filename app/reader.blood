@@ -11,10 +11,16 @@ const NO_PAGE: u64 = 18446744073709551615
 enum Wish {
     /// Ask the user for a file.
     Choose
+    /// What the two buttons of a window without a title bar do, pressed by a key.
+    WindowMin
+    WindowMax
     Open(str)
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
     Read(Vec<u64>)
+    /// The small pictures, instead of the ones asked for before.
+    Thumbs(Vec<Want>)
+    Outline
     Find { what: str, from: u64 }
     /// Copy this from the document.
     Copy(Stretch)
@@ -23,10 +29,44 @@ enum Wish {
     /// Type in what the clipboard has.
     Paste
     Title(str)
+    /// Ask where to save a file of this kind, with `name` filled in.
+    AskSave { title: str, name: str, kind: str }
+    Export(ExportJob)
+    Change(Change)
+    Undo
+    Redo
+    Save { path: str, fresh: bool, flatten: bool }
+    Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
+    /// Ask the user for a picture, which comes back as a `File` event.
+    ChoosePicture
+    ReadPicture(str)
+    /// List the text blocks, or the links, of a page.
+    Blocks(u64)
+    /// The answer about the signature, for the save that follows.
+    Erase(bool)
+    Links(u64)
+    /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
+    ChooseInsert
+    /// Open a web or mail address with the system.
+    Follow(str)
+    /// Keep a signature for the next run; no bytes forget it.
+    Keep { initials: bool, bytes: Vec<u8> }
+    /// Close the window: nothing would be lost.
+    Quit
+    /// Show a folder in the file manager.
+    Reveal(str)
     /// Give the title bar the theme that the user chose.
     OwnTheme { dark: bool }
     /// Let it follow the system again.
     SystemTheme
+    /// Show another tab, close one, or open a file in a new one.
+    PickTab(u64)
+    CloseTab(u64)
+    NewTab
+    /// The tab is closed: what was read for it can go.
+    Forget
+    /// Close the window, once nothing would be lost.
+    Exit
 }
 
 enum State {
@@ -88,6 +128,139 @@ struct Reader {
     by_key: bool
     /// Where in the thumb of the scroll bar it is held.
     grip: f32
+    /// The panel beside the pages is open, and which of its tabs.
+    side: bool
+    tab: u64
+    /// The grid of the panel has the pages of this document.
+    side_ready: bool
+    /// The page that the grid followed to.
+    side_page: u64
+    thumbs: Vec<Thumb>
+    /// The small pictures the worker is at.
+    thumbs_asked: Vec<Want>
+    outline: Option<Vec<octavo.OutlineEntry>>
+    outline_asked: bool
+    /// What the card at the foot says.
+    notice: Option<Notice>
+    /// What the dialog that asks where to save is open for, and was before
+    /// the last question.
+    asking: Option<Purpose>
+    asking_before: Option<Purpose>
+    /// Where the document is saved.
+    path: str
+    dirty: bool
+    can_undo: bool
+    can_redo: bool
+    /// A change, or a save, is on its way.
+    changing: bool
+    saving: bool
+    /// The version that the pictures are of.
+    stamp: u64
+    /// The question before changes are lost, and what waits for its answer or for a save.
+    confirm: Option<After>
+    /// The path of a save that waits to hear what may break the signature, and
+    /// whether it must be a new file.
+    erase_ask: Option<(str, bool)> = .None
+    /// Where the link under the pointer leads, empty over none.
+    over_link: str = ""
+    /// The window has had the keys again since the dialog for a file to insert.
+    insert_back: bool = false
+    after: Option<After>
+    /// Pages that are marked in the panel, in order.
+    marks: Vec<u64>
+    page_drag: Option<PageDrag>
+    /// The press only marked, so its click goes nowhere.
+    marking: bool
+    tinted: Vec<u32>
+    /// What presses on the pages put there.
+    placing: Option<Put>
+    /// What is on the pages, and the one that is picked, 0 for none.
+    items: Vec<Item>
+    picked: u64
+    hold: Option<Hold>
+    writing: Option<Writing>
+    signing: Option<Signing>
+    signature: Option<Signature>
+    initials: Option<Signature>
+    picture_for: Option<PictureFor>
+    /// The picture that the next press puts down.
+    picture: Option<Vec<u8>>
+    fields: Vec<octavo.Field>
+    /// Saving fixes what was put on the pages, and the form, into them.
+    flatten: bool
+    today: str
+    /// The box of the form that the keys are on, and the list that is open.
+    field_at: Option<BoxAt>
+    choosing: Option<Choosing>
+    /// The field to type in is the one of several lines.
+    tall: bool
+    /// What waits for the change on its way, and that change; `.None` for an
+    /// undo or a redo.
+    queue: Vec<Wish>
+    flying: Option<Change>
+    exporting: bool
+    /// Ctrl+S came while a save was on its way.
+    save_again: bool
+    /// The user asked to save before what `after` holds, or said not to.
+    keeping: bool
+    discard: bool
+    /// What the strip of tabs says, and which of them this reader is.
+    labels: Vec<TabLabel>
+    tab_at: u64
+    /// The card of Help that shows.
+    card: Option<u8>
+    /// The user closed the column beside the pages, so no file opens it.
+    side_off: bool
+    /// How much of what is being written is done, in eighths.
+    done_eighths: u64
+    appear: Appear
+    /// The window has no title bar of the system, so the top row is one, and
+    /// it may fill the screen.
+    framed: bool
+    maximized: bool
+    /// The hand drags the pages, from where the pointer took them.
+    hand: bool
+    panning: Option<Panning>
+    /// The drawing that is made, in points of its page.
+    pen: Vec<Dab>
+    /// What new items look like.
+    ink: u8
+    face: u8
+    size: f64
+    /// The pages are shown as a grid to put in order.
+    organizing: bool
+    /// How far the grid is scrolled, the page the keys are on, the one that a
+    /// range starts at, and a page that is dragged.
+    org_scroll: f32
+    org_at: u64
+    org_from: u64
+    org_drag: Option<PageDrag>
+    /// What a press on a page is for: reading, its text, or its links.
+    mode: Mode
+    /// What was listed of pages, and what the worker is at.
+    blocks: Vec<PageBlocks>
+    links: Vec<PageLinks>
+    listing: Vec<Listed>
+    /// The block or link that is picked, and a press that is dragged.
+    chosen_part: Option<Part>
+    sweep: Option<Sweep>
+    /// The link that a press was on, and where the pointer was.
+    pressed_link: Option<Followed>
+    /// The dialog that is open, and a drawn link that waits for one.
+    dialog: Option<Dialog>
+    new_link: Option<NewLink>
+    /// The dialog of the system was asked for a file to insert.
+    inserting: bool
+    /// What was taken out leaves the file with the next save.
+    removed: bool
+}
+
+@derive(Copy)
+struct Panning {
+    x: f32
+    y: f32
+    from_x: f64
+    from_y: f64
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -118,6 +291,82 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         opening: 0.0
         by_key: false
         grip: 0.0
+        side: false
+        tab: PAGES_TAB
+        side_ready: false
+        side_page: NO_PAGE
+        thumbs: []
+        thumbs_asked: []
+        outline: .None
+        outline_asked: false
+        notice: .None
+        asking: .None
+        asking_before: .None
+        path: ""
+        dirty: false
+        can_undo: false
+        can_redo: false
+        changing: false
+        saving: false
+        stamp: 0
+        confirm: .None
+        after: .None
+        marks: []
+        page_drag: .None
+        marking: false
+        tinted: []
+        placing: .None
+        items: []
+        picked: 0
+        hold: .None
+        writing: .None
+        signing: .None
+        signature: .None
+        initials: .None
+        picture_for: .None
+        picture: .None
+        fields: []
+        flatten: false
+        today: ""
+        field_at: .None
+        choosing: .None
+        tall: false
+        queue: []
+        flying: .None
+        exporting: false
+        save_again: false
+        keeping: false
+        discard: false
+        labels: []
+        tab_at: 0
+        card: .None
+        side_off: false
+        done_eighths: 0
+        appear: Appear.new()
+        framed: false
+        maximized: false
+        hand: false
+        panning: .None
+        pen: []
+        ink: 0
+        face: 0
+        size: TEXT_SIZE
+        organizing: false
+        org_scroll: 0.0
+        org_at: 0
+        org_from: 0
+        org_drag: .None
+        mode: .Read
+        blocks: []
+        links: []
+        listing: []
+        chosen_part: .None
+        sweep: .None
+        pressed_link: .None
+        dialog: .None
+        new_link: .None
+        inserting: false
+        removed: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -132,10 +381,32 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     let old = std.mem.replace(mut host.tree, ovel.core.Tree.with_capacity(256))
     host.tree.set_scale(old.scale)
     host.tree.set_zoom(ZOOM)
+    // The fonts of the headings come after the two of the text.
+    let heads: Option<(ovel.font.Font, ovel.font.Font)> = .None
+    if old.fonts.len() >= 4 {
+        let title = old.fonts.pop() ?? ovel.font.Font.bitmap()
+        let strong = old.fonts.pop() ?? ovel.font.Font.bitmap()
+        heads = .Some((strong, title))
+    }
     let mono = old.fonts.pop() ?? ovel.font.Font.bitmap()
     let ui = old.fonts.pop() ?? ovel.font.Font.bitmap()
     host.tree.set_fonts(move ui, move mono)
+    if heads is .Some((strong, title)) { host.tree.set_heading_fonts(move strong, move title) }
+    // What is typed and not yet taken goes on to the new fields.
+    let typed = r.n.writer.content().clone()
+    let named = r.n.sign.name.content().clone()
+    let filled: Vec<str> = [f.content().clone() for f in r.n.dialog.fields]
     let n = build(mut host.tree, theme_of(dark))
+    if r.tall { std.mem.swap(mut n.writer, mut n.form.area) }
+    n.writer.set_content(mut host.tree, typed)
+    n.sign.name.set_content(mut host.tree, named)
+    for i in 0..filled.len() { n.dialog.fields[i].set_content(mut host.tree, filled[i]) }
+    let grid_at = r.n.grid.bar.aim
+    let (tool, tool_at) = (r.n.tools.open, r.n.tools.scroll)
+    let chosen = r.n.grid.chosen
+    let folds = r.n.toc.open.clone()
+    let (entry, toc_at) = (r.n.toc.selected, r.n.toc.list.scroll_px)
+    let (ready, followed) = (r.side_ready, r.side_page)
     for i in 0..SLOTS {
         let s = r.n.slots[i]
         host.tree.set_image(n.slots[i].sheet, s.image)
@@ -144,22 +415,87 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
         n.slots[i].shows = s.shows
     }
     n.query.set_content(mut host.tree, r.n.query.content())
+    n.tools.open = tool
+    n.tools.scroll = tool_at
     r.n = n
+    r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
     host.draw_list.clear()
     host.full = true
     r.hot = NONE
     r.rest = 0.0
+    // The panel as it was: its folds and where it is scrolled to.
+    if r.outline is .Some(entries) {
+        r.show_outline(mut host, entries.clone())
+        for i in 0..std.num.min(folds.len(), r.n.toc.count()) { if folds[i] { r.n.toc.set_open(mut host.tree, i, true) } }
+    }
+    // The grid stands where it stood before the pictures are sorted out.
+    if ready {
+        r.size_grid(mut host)
+        r.ready_grid(mut host)
+        r.n.grid.choose(mut host.tree, chosen)
+        let _ = r.n.grid.scroll_by(mut host.tree, grid_at - r.n.grid.bar.aim)
+        r.side_page = followed
+    }
+    r.n.toc.selected = entry
     r.settle(mut host)
+    let _ = r.n.toc.scroll_to(mut host.tree, toc_at)
+    r.n.toc.paint(mut host.tree)
 }
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.name = name_of(path)
+    r.path = path.clone()
+    r.dirty = false
+    r.can_undo = false
+    r.can_redo = false
+    r.changing = false
+    r.saving = false
+    r.stamp = 0
+    r.confirm = .None
+    r.erase_ask = .None
+    r.over_link = ""
+    r.after = .None
+    r.marks.clear()
+    r.page_drag = .None
+    r.placing = .None
+    r.items.clear()
+    r.picked = 0
+    r.hold = .None
+    r.writing = .None
+    r.picture_for = .None
+    r.picture = .None
+    r.pen.clear()
+    r.panning = .None
+    r.organizing = false
+    r.org_scroll = 0.0
+    r.org_drag = .None
+    r.mode = .Read
+    r.dialog = .None
+    r.new_link = .None
+    r.inserting = false
+    r.removed = false
+    r.forget_lists()
+    r.fields.clear()
+    r.flatten = false
+    r.queue.clear()
+    r.flying = .None
+    r.exporting = false
+    r.save_again = false
+    r.keeping = false
+    r.discard = false
+    r.field_at = .None
+    r.choosing = .None
     r.state = .Opening
     r.opening = 0.0
     r.waits += 1
-    r.n.menu.close(mut host.tree)
+    r.card = .None
+    r.close_menus(mut host)
+    // An answer that comes now is not for the document that was open.
+    r.asking = .None
+    r.asking_before = .None
+    r.notice = .None
     r.drop_pages(mut host)
     r.wishes.push(.Open(path.clone()))
     r.wishes.push(.Title("${r.name} - Octavo"))
@@ -183,14 +519,15 @@ fn Reader.drop_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.grasp = .None
     r.find = Find.new()
     for i in 0..SLOTS { r.free_slot(mut host, i) }
+    r.drop_thumbs(mut host)
+    r.drop_outline(mut host)
 }
 
 fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     let s = r.n.slots[i]
     if s.page == NO_PAGE { return }
     let _ = host.draw_list.images.remove(s.image)
-    host.tree.set_visible(s.paper, false)
-    host.tree.set_visible(s.sheet, false)
+    for id in [s.shade, s.paper, s.sheet] { host.tree.set_visible(id, false) }
     r.n.slots[i].page = NO_PAGE
     r.n.slots[i].image = ovel.image.NO_IMAGE
     r.n.slots[i].shows = NO_WANT
@@ -203,24 +540,83 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
     // Before the last file is open, all that comes is from the ones that were left.
     if r.waits > 0 { return }
     match told {
-        .Opened { sizes, title, .. } => {
+        .Opened { sizes, title, fields, .. } => {
+            r.fields = fields.clone()
             r.sheets = Sheets.new(move sizes)
             r.state = .Pages
             r.fit = .Auto
             r.x = 0.0
             r.y = 0.0
             r.at = 0
+            let (window_w, _) = host.size()
+            // A wide window shows the small pages beside the document.
+            if !r.side_off && window_w >= WIDE { r.side = true }
             if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
             r.refit(host)
+            // The middle of the document in the middle of the view, though a
+            // wide page further down makes the document wider than that.
+            let (w, _) = r.view_size(host)
+            r.scroll_to(host, (r.sheets.width() - w) / 2.0, 0.0)
         }
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
+        .Thumb { want, picture } => {
+            if r.organizing { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
+        }
+        .Outline(entries) => r.show_outline(mut host, move entries)
         .Read { page, text } => {
             r.reading = [p for p in r.reading if p != page]
             if r.words(page) is .None { r.texts.push(PageWords { page, text }) }
         }
         .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
+        .Exporting { done, total } => {
+                r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
+                r.done_eighths = done * 8 / std.num.max(total, 1)
+            }
+        .Exported(result) => {
+            r.exporting = false
+            r.hear_export(result)
+            r.proceed(mut host)
+        }
+        .Changed(c) => {
+            r.hear_changed(mut host, move c)
+            r.proceed(mut host)
+        }
+        .Refused(reason) => {
+            let typed: Option<Change> = if r.changing { r.flying.clone() } else { .None }
+            r.changing = false
+            r.after = .None
+            r.save_again = false
+            r.say(.Bad, reason.clone(), .None)
+            r.type_again(mut host, typed, reason)
+            r.drain()
+        }
+        .Saved(path) => {
+            r.hear_saved(path)
+            r.proceed(mut host)
+        }
+        .Picture(result) => r.hear_picture(mut host, result)
+        .Blocks { page, stamp, list } => r.hear_blocks(page, stamp, move list)
+        .Links { page, stamp, list } => r.hear_links(page, stamp, move list)
+        .SavedWithRemains { path, why } => {
+            r.hear_saved(path)
+            if why.is_empty() {
+                r.say(.Done, "Saved ${r.name}; removed content is still in the file", folder_of(path))
+            } else {
+                // It is not to be missed: a window that waits to close stays.
+                r.after = .None
+                r.say(.Bad, "Saved, but removed content is still in the file: $why", .None)
+            }
+            r.proceed(mut host)
+        }
+        .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
+        .NotSaved(reason) => {
+            r.saving = false
+            r.after = .None
+            r.save_again = false
+            r.say(.Bad, reason, .None)
+        }
     }
     r.settle(mut host)
 }
@@ -241,17 +637,16 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
     }
 }
 
-/// The size of the view, in units.
-fn view_size(host: ovel.host.HeadlessHost) -> (f64, f64) {
-    let (w, h) = host.size()
-    (w.to_f64(), (h - BAR).max(1.0).to_f64())
+/// The size of the view of the pages, in units.
+fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
+    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (r.view_bottom(host) - BAR).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }
 
 /// How far the document can go right and down.
 fn Reader.most(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     ((r.sheets.width() - w).max(0.0), (r.sheets.height() - h).max(0.0))
 }
 
@@ -265,7 +660,7 @@ fn Reader.scroll_to(mut r: Reader, host: ovel.host.HeadlessHost, x: f64, y: f64)
 /// Zoom so that what is `across` and `down` in the view stays there.
 fn Reader.zoom_to(mut r: Reader, host: ovel.host.HeadlessHost, zoom: f64, across: f64, down: f64) {
     if !r.has_pages() { return }
-    let (w, _) = view_size(host)
+    let (w, _) = r.view_size(host)
     let spot = r.sheets.spot(r.y + down)
     let from_middle = (r.x + across - r.sheets.width().max(w) / 2.0) / r.sheets.scale()
     r.sheets.zoom = zoom.max(MIN_ZOOM).min(MAX_ZOOM)
@@ -273,7 +668,7 @@ fn Reader.zoom_to(mut r: Reader, host: ovel.host.HeadlessHost, zoom: f64, across
 }
 
 fn Reader.step_zoom(mut r: Reader, host: ovel.host.HeadlessHost, larger: bool) {
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     r.fit = .Free
     r.zoom_to(host, next_zoom(r.sheets.zoom, larger), w / 2.0, h / 2.0)
 }
@@ -286,7 +681,7 @@ fn Reader.set_fit(mut r: Reader, host: ovel.host.HeadlessHost, fit: Fit) {
 /// Follow the size of the view.
 fn Reader.refit(mut r: Reader, host: ovel.host.HeadlessHost) {
     if !r.has_pages() { return }
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     let page = r.at
     let zoom = match r.fit {
         .Free => r.sheets.zoom
@@ -300,7 +695,7 @@ fn Reader.refit(mut r: Reader, host: ovel.host.HeadlessHost) {
 
 /// The page that one reads: the one a third down the view, but at the end the last.
 fn Reader.page(r: Reader, host: ovel.host.HeadlessHost) -> u64 {
-    let (_, h) = view_size(host)
+    let (_, h) = r.view_size(host)
     let (_, most) = r.most(host)
     if most > 0.0 && r.y >= most { return r.sheets.sizes.len() - 1 }
     let top = r.sheets.page_at(r.y)

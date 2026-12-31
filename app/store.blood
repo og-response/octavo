@@ -1,0 +1,45 @@
+/// Where the signature and the initials are kept from one run to the next.
+namespace octavo_app
+
+/// The folder of the user's data for this program, when the system names one.
+fn data_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("APPDATA") is .Some(roaming) && !roaming.is_empty() { return .Some("$roaming/Octavo") }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) && !data.is_empty() { return .Some("$data/octavo") }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if home.is_empty() { return .None }
+    let support = "$home/Library/Application Support"
+    let mac = std.sys.Fs.exists(support) catch {
+        std.sys.IoError { .. } => false
+    }
+    .Some(if mac { "$support/Octavo" } else { "$home/.local/share/octavo" })
+}
+
+fn kept_path(folder: str, initials: bool) -> str { "$folder/${if initials { "initials" } else { "signature" }}" }
+
+/// Keep `bytes`, or forget what was kept when there are none. False when the
+/// folder can't be written.
+fn keep_signature(folder: str, initials: bool, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        let path = kept_path(folder, initials)
+        if !bytes.is_empty() {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write_atomic(path, bytes)?
+        } else if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// What was kept, when it is there and reads.
+fn kept_signature(folder: str, initials: bool) -> Option<Signature> needs { std.sys.Fs } {
+    try {
+        let path = kept_path(folder, initials)
+        if !std.sys.Fs.exists(path)? { return .None }
+        decode_signature(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}

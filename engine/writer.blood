@@ -1,0 +1,316 @@
+/// Writes PDFs: changes after the bytes of a file, or a whole new one.
+namespace octavo
+
+/// Objects of a new file.
+const MAX_WRITTEN: u64 = 1_000_000
+
+/// An object and where it was written.
+@derive(Copy)
+struct Row {
+    num: u32
+    gen: u16
+    at: u64
+}
+
+fn push_object(mut out: std.bytes.Bytes, num: u32, gen: u16, value: Value) {
+    out.push_u64(num.to_u64())
+    out.push_byte(' ')
+    out.push_u64(gen.to_u64())
+    out.push_str(" obj\n")
+    write_value(mut out, value)
+    out.push_str("\nendobj\n")
+}
+
+fn push_padded(mut out: std.bytes.Bytes, v: u64, width: u64) {
+    let digits = "$v"
+    for _ in digits.len()..width { out.push_byte('0') }
+    out.push_str(digits)
+}
+
+/// A table of the objects in `rows`, which are sorted by number.
+fn push_table(mut out: std.bytes.Bytes, rows: [Row]) {
+    out.push_str("xref\n")
+    let i: u64 = 0
+    while i < rows.len() {
+        let end = i + 1
+        while end < rows.len() && rows[end].num == rows[end - 1].num + 1 { end += 1 }
+        out.push_u64(rows[i].num.to_u64())
+        out.push_byte(' ')
+        out.push_u64(end - i)
+        out.push_byte('\n')
+        for k in i..end {
+            // The first entry of a file heads the list of free numbers.
+            let free = rows[k].num == 0
+            push_padded(mut out, rows[k].at, 10)
+            out.push_byte(' ')
+            push_padded(mut out, rows[k].gen.to_u64(), 5)
+            out.push_str(if free { " f \n" } else { " n \n" })
+        }
+        i = end
+    }
+}
+
+fn push_end(mut out: std.bytes.Bytes, table_at: u64) {
+    out.push_str("startxref\n")
+    out.push_u64(table_at)
+    out.push_str("\n%%EOF\n")
+}
+
+/// Where the last cross-reference section of a file says it starts.
+fn last_start(data: [u8]) -> Option<u64> {
+    let from = if data.len() > 4096 { data.len() - 4096 } else { 0 }
+    let .Some(at) = std.bytes.rfind(data[from..], "startxref") else { return .None }
+    let scan = Scanner { at: from + at + 9 }
+    let .Number(n) = scan.next(data) else { return .None }
+    if n >= 0.0 && n < data.len().to_f64() { .Some(n.to_u64()) } else { .None }
+}
+
+/// The dictionary that ends the section at `at`, and whether it is a stream.
+fn Editor.trailer_at(mut e: Editor, at: u64) -> Option<(Vec<Entry>, bool)> {
+    let data = e.file.data.view_of()
+    if at >= data.len() { return .None }
+    let table = data[at..].starts_with("xref")
+    let from = if table {
+        std.bytes.find(data, at, data.len(), "trailer") + 7
+    } else {
+        std.bytes.find(data, at, data.len(), "<<")
+    }
+    if from >= data.len() { return .None }
+    let lex = pdf.Lexer.new(from, data.len())
+    let parsed = try pdf.parse_value(e.file.data, e.file.doc.objstm_pool.view_of(), .Main, mut lex, mut e.file.doc.arena, 0)
+    let .Ok(id) = parsed else { return .None }
+    let dict = entries_of(e.file.value_of(id))
+    if !has_key(dict, "Root") { return .None }
+    .Some((dict, !table))
+}
+
+/// The changes after the file, `.None` when it does not read back with them.
+fn Editor.appended(mut e: Editor) -> Option<Vec<u8>> {
+    let .Some(start) = last_start(e.file.data) else { return .None }
+    let header = std.bytes.find(e.file.data, 0, std.num.min(e.file.data.len(), 1024), "%PDF-")
+    // Bytes before the header may or may not count in the places of a file.
+    for shift in [0u64, header] {
+        let .Some((trailer, as_stream)) = e.trailer_at(start + shift) else { continue }
+        let out = e.increment(trailer, as_stream, start, shift)
+        if e.reads_back(out) { return .Some(out) }
+        if header == 0 { break }
+    }
+    .None
+}
+
+fn Editor.increment(mut e: Editor, old: [Entry], as_stream: bool, previous: u64, shift: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(e.file.data.len() + 4096)
+    out.push_bytes(e.file.data)
+    if !e.file.data.view_of().ends_with("\n") { out.push_byte('\n') }
+    let nums = e.objects.keys()
+    nums.sort()
+    let rows: Vec<Row> = []
+    for num in nums {
+        if e.objects.get_view(num) is .Some(c) {
+            rows.push(Row { num, gen: c.gen, at: out.len() - shift })
+            push_object(mut out, num, c.gen, c.value)
+        }
+    }
+    let highest = if rows.is_empty() { 0 } else { rows[rows.len() - 1].num.to_u64() }
+    let size = std.num.max(e.file.doc.declared_size, highest + 1)
+    let trailer: Vec<Entry> = []
+    for key in ["Root", "Info", "ID"] {
+        if has_key(old, key) { trailer.push(entry_of(key, value_in(old, key))) }
+    }
+    trailer.push(entry_of("Prev", .Int(previous.to_i64())))
+    let table_at = out.len() - shift
+    if as_stream {
+        // The table is an object of its own, past all others.
+        let own = std.num.max(size, e.next.to_u64()).to_u32()
+        rows.push(Row { num: own, gen: 0, at: table_at })
+        let index: Vec<Value> = []
+        let packed: Vec<u8> = []
+        for r in rows {
+            index.push(.Int(r.num.to_i64()))
+            index.push(.Int(1))
+            packed.push(1)
+            packed.push_u32_be(r.at.to_u32())
+            packed.push_u16_be(r.gen)
+        }
+        set_key(mut trailer, "Type", name_value("XRef"))
+        set_key(mut trailer, "Size", .Int(own.to_i64() + 1))
+        set_key(mut trailer, "Index", .Array(index))
+        set_key(mut trailer, "W", .Array([Value.Int(1), .Int(4), .Int(2)]))
+        push_object(mut out, own, 0, packed_stream(move trailer, packed))
+    } else {
+        // Some readers count the numbers of a table from its first entry, which therefore is that of 0.
+        if rows.is_empty() || rows[0].num != 0 {
+            let all: Vec<Row> = [Row { num: 0, gen: 65535, at: 0 }]
+            for r in rows { all.push(r) }
+            rows = all
+        }
+        push_table(mut out, rows)
+        set_key(mut trailer, "Size", .Int(size.to_i64()))
+        out.push_str("trailer\n")
+        write_dict(mut out, trailer, .None)
+        out.push_byte('\n')
+    }
+    push_end(mut out, table_at)
+    out.into_vec()
+}
+
+/// Whether a reader finds the pages and every changed object in `out`.
+fn Editor.reads_back(e: Editor, out: [u8]) -> bool {
+    let opened = try pdf.parse_doc(out)
+    let .Ok(doc) = opened else { return false }
+    let listed = try pdf.collect_pages(out, mut doc)
+    let .Ok(pages) = listed else { return false }
+    if pages.len() != e.pages.len() { return false }
+    for i in 0..pages.len() { if pages[i].obj_num != e.pages[i].num { return false } }
+    for num in e.objects.keys() {
+        if (try pdf.get_obj(out, mut doc, num)).is_err() { return false }
+    }
+    true
+}
+
+/// The objects of a new file, which names them anew.
+struct Copying {
+    /// The new number of each old one.
+    numbers: Map<u32, u32>
+    /// Old numbers in the order of the new ones.
+    queue: Vec<u32>
+    /// Objects that stand in place of the old ones.
+    over: Map<u32, Changed>
+    /// The pages and the tree of pages that the new file has.
+    kept: Set<u32>
+    /// An object that the new file needs and that cannot be read.
+    lost: Option<u32>
+}
+
+fn Copying.new(move over: Map<u32, Changed>) -> Copying {
+    Copying { numbers: Map.new<u32, u32>(), queue: [], over, kept: Set.new<u32>(), lost: .None }
+}
+
+fn Editor.copy_load(mut e: Editor, c: Copying, num: u32) -> Value {
+    if c.over.get_view(num) is .Some(o) { return o.value.clone() }
+    e.load(num)
+}
+
+/// The new name of a reference. A page that the new file does not have is
+/// left out, with all that only it uses.
+fn Editor.renumber(mut e: Editor, mut c: Copying, num: u32) -> Value {
+    if c.numbers.get_view(num) is .Some(n) { return ref_value(n) }
+    let target = e.copy_load(c, num)
+    if target is .Null {
+        if e.unreadable.contains(num) && !c.over.contains(num) { c.lost = .Some(num) }
+        return .Null
+    }
+    let kind = value_in(entries_of(target), "Type")
+    if (is_name_value(kind, "Page") || is_name_value(kind, "Pages")) && !c.kept.contains(num) { return .Null }
+    if is_name_value(kind, "Catalog") { return .Null }
+    let new = c.queue.len().to_u32() + 2
+    c.numbers.insert(num, new)
+    c.queue.push(num)
+    ref_value(new)
+}
+
+fn Editor.renamed(mut e: Editor, mut c: Copying, v: Value) -> Value {
+    match v {
+        .Ref { num, .. } => e.renumber(mut c, num)
+        .Array(items) => {
+            let out: Vec<Value> = []
+            for item in items { out.push(e.renamed(mut c, item)) }
+            .Array(out)
+        }
+        .Dict(d) => .Dict(e.renamed_entries(mut c, d))
+        .Stream(d, data) => .Stream(e.renamed_entries(mut c, d), data.clone())
+        _ => v.clone()
+    }
+}
+
+fn Editor.renamed_entries(mut e: Editor, mut c: Copying, d: [Entry]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for entry in d {
+        // The length is written from the data, so the object of the old one stays behind.
+        if entry.key.view_of().eq("Length") && entry.value is .Ref { .. } { continue }
+        out.push(Entry { key: entry.key.clone(), value: e.renamed(mut c, entry.value) })
+    }
+    out
+}
+
+/// A new file from a catalog and all that it leads to.
+fn Editor.write_new(mut e: Editor, mut c: Copying, catalog: [Entry], with_info: bool) -> Vec<u8> fails { EditError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-")
+    let version = e.file.doc.version
+    out.push_str("${version.major}.${version.minor}\n")
+    out.push_bytes([0x25u8, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A])
+    let root = Value.Dict(e.renamed_entries(mut c, catalog))
+    let info: Option<Value> = .None
+    if with_info && e.file.doc.info_ref is .Some((num, _)) {
+        let value = e.renumber(mut c, num)
+        if !(value is .Null) { info = .Some(value) }
+    }
+    let rows: Vec<Row> = [Row { num: 0, gen: 65535, at: 0 }, Row { num: 1, gen: 0, at: out.len() }]
+    push_object(mut out, 1, 0, root)
+    let i: u64 = 0
+    while i < c.queue.len() {
+        if i >= MAX_WRITTEN || out.len() > pdf.MAX_FILE_SIZE { fail refused("the new file would be too large") }
+        let old = c.queue[i]
+        i += 1
+        let value = e.copy_load(c, old)
+        let new = i.to_u32() + 1
+        rows.push(Row { num: new, gen: 0, at: out.len() })
+        let renamed = e.renamed(mut c, value)
+        push_object(mut out, new, 0, renamed)
+    }
+    if out.len() > pdf.MAX_FILE_SIZE { fail refused("the new file would be too large") }
+    if c.lost is .Some(_) { fail refused("a part of the file cannot be read, and a new file would lose it") }
+    let table_at = out.len()
+    push_table(mut out, rows)
+    let trailer: Vec<Entry> = [entry_of("Size", .Int(rows.len().to_i64())), entry_of("Root", ref_value(1))]
+    if info is .Some(v) { trailer.push(entry_of("Info", v.clone())) }
+    out.push_str("trailer\n")
+    write_dict(mut out, trailer, .None)
+    out.push_byte('\n')
+    push_end(mut out, table_at)
+    out.into_vec()
+}
+
+/// The whole document in a new file.
+fn Editor.rewrite_all(mut e: Editor) -> Vec<u8> fails { EditError } {
+    let c = Copying.new(Map.new<u32, Changed>())
+    for i in 0..e.pages.len() { c.kept.insert(e.pages[i].num) }
+    let (_, _, catalog) = e.catalog()
+    if value_in(catalog, "Pages") is .Ref { num, .. } {
+        c.kept.insert(num)
+        // Nodes under the root go on while a page names one of them as its parent.
+        if !e.rebuilt { e.keep_nodes(mut c) }
+    }
+    e.write_new(mut c, catalog, true)?
+}
+
+/// Keep the nodes of the tree of pages that stand above the pages.
+fn Editor.keep_nodes(mut e: Editor, mut c: Copying) {
+    for i in 0..e.pages.len() {
+        let dict = entries_of(e.load(e.pages[i].num))
+        let parent = value_in(dict, "Parent")
+        for _ in 0..MAX_REFERENCES {
+            let .Ref { num, .. } = parent else { break }
+            if !c.kept.insert(num) { break }
+            parent = value_in(entries_of(e.load(num)), "Parent")
+        }
+    }
+}
+
+/// A new document of some pages.
+fn Editor.write_pages_of(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditError } {
+    let c = Copying.new(e.flat_tree(indices))
+    for i in indices { c.kept.insert(e.pages[i].num) }
+    let (_, _, old) = e.catalog()
+    let pages = value_in(old, "Pages")
+    if pages is .Ref { num, .. } { c.kept.insert(num) }
+    let catalog: Vec<Entry> = [entry_of("Type", name_value("Catalog")), entry_of("Pages", pages)]
+    e.stumbled = false
+    let form = e.form_of_pages(mut c, indices)
+    if e.stumbled { fail refused("a part of the form cannot be read, and the new file would lose it") }
+    if !(form is .Null) { catalog.push(entry_of("AcroForm", move form)) }
+    // Which layers show and which are hidden.
+    if has_key(old, "OCProperties") { catalog.push(entry_of("OCProperties", value_in(old, "OCProperties"))) }
+    e.write_new(mut c, catalog, false)?
+}

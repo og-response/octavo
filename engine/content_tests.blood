@@ -1,0 +1,120 @@
+namespace octavo
+
+/// Two pages of 200 x 100 points; the first says `One`, the second is turned
+/// and says `Two` under a name `place` and has a field and a hidden layer.
+fn two_pages(field: str) -> Vec<u8> {
+    let one = "BT /F 10 Tf 20 50 Td (One) Tj ET q"
+    let two = "BT /F 10 Tf 20 50 Td (Two) Tj ET"
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] /DA (/F 0 Tf 0 g) >> /Names << /Dests << /Names [(place) [4 0 R /Fit]] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] /Resources << /Font << /F 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [9 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Rotate 180 /Annots [8 0 R] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Length ${one.len()} >>\nstream\n$one\nendstream",
+        "<< /Length ${two.len()} >>\nstream\n$two\nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T ($field) /V (kept) /Rect [10 10 90 30] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [10 70 60 90] /Dest (place) >>",
+        "<< /Title (Two) >>",
+    ])
+}
+
+fn page_words(out: [u8], i: u64) -> str needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    let t = d.read_text(i)
+    t.string(0, t.letters.len()).replace("\n", " ")
+}
+
+fn page_pixels(out: [u8], i: u64) -> Vec<u32> needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    d.render(i, 1.0).pixels.clone()
+}
+
+fn gray() -> TextStyle { TextStyle { face: Face { family: .Sans, bold: false, italic: false }, size: 8.0, color: Color.rgb(90, 90, 90) } }
+
+test "a watermark goes on pages and comes off again, leaving what was there" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        let rgba: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 255]
+        let png = image.png_encode(image.Image { w: 2, h: 1, pixels: move rgba })?
+        e.add_text_watermark([0, 1], "DRAFT", gray(), 0.5, 45.0)?
+        e.add_picture_watermark([1], png, 40.0, 1.0, 90.0)?
+        assert page_words(e.save()?, 0)?.contains("DRAFT")
+        // It is no block that can be edited as text.
+        let blocks = e.text_blocks(0)?
+        assert blocks.len() == 2 && blocks[1].locked == IN_MARK
+        let marked = e.save()?
+        let again = Editor.open(marked)?
+        assert page_pixels(again.save()?, 1)? != page_pixels(two_pages("a"), 1)?
+        assert again.remove_watermarks([0, 1])? == 3
+        let out = again.save_compact()?
+        assert page_words(out, 0)? == "One" && page_words(out, 1)? == "Two"
+        assert page_pixels(out, 1)? == page_pixels(two_pages("a"), 1)?
+        assert std.bytes.find(out, 0, out.len(), "/XObject /OcI") == out.len()
+        assert (try again.remove_watermarks([0])).is_err()
+        assert (try e.add_text_watermark([0, 2], "x", gray(), 0.5, 0.0)).is_err()
+        assert (try e.add_text_watermark([0], "x", gray(), 1.5, 0.0)).is_err()
+    }
+}
+
+test "headers and footers number the pages and are told apart" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        e.add_header([0, 1], Running { left: "Left", center: "", right: "{page} of {pages}" }, gray(), 8.0)?
+        e.add_footer([1], Running { left: "", center: "Foot {page}", right: "" }, gray(), 8.0)?
+        let out = e.save()?
+        assert page_words(out, 0)? == "One Left 1 of 2"
+        assert page_words(out, 1)? == "Two Left 2 of 2 Foot 2"
+        assert e.remove_footers([0, 1])? == 1
+        assert e.remove_headers([0, 1])? == 2
+        assert page_words(e.save()?, 1)? == "Two"
+        let long = "a line that is far too long to stand on a page that is this narrow, and then some more of it"
+        assert (try e.add_header([0], Running { left: long, center: "", right: "" }, gray(), 8.0)).is_err()
+        assert (try e.add_footer([0], Running { left: "", center: "", right: "" }, gray(), 8.0)).is_err()
+    }
+}
+
+test "links are added, listed with where they lead, and taken away" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        let area = Rect { x0: 100.0, y0: 10.0, x1: 150.0, y1: 30.0 }
+        assert e.links(0)? == [Link { rect: Rect { x0: 10.0, y0: 10.0, x1: 60.0, y1: 30.0 }, target: .Page(1) }]
+        e.add_link(0, area, .Web("https://example.org/a b"))?
+        e.add_link(1, area, .Page(0))?
+        assert e.links(0)?[1] == Link { rect: area, target: .Web("https://example.org/a%20b") }
+        assert e.links(1)? == [Link { rect: area, target: .Page(0) }]
+        e.remove_link(0, 0)?
+        assert e.links(0)?.len() == 1
+        e.remove_link(0, 0)?
+        assert e.links(0)?.is_empty()
+        assert (try e.remove_link(0, 0)).is_err()
+        assert (try e.add_link(0, area, .Web("javascript:alert(1)"))).is_err()
+        assert (try e.add_link(0, area, .Page(9))).is_err()
+        assert (try e.add_link(0, area, .Other)).is_err()
+    }
+}
+
+test "the pages of another file come in with their links and fields" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(two_pages("a"))?
+        e.insert_pages(1, two_pages("b"), [])?
+        let out = e.save()?
+        assert page_words(out, 0)? == "One" && page_words(out, 1)? == "One" && page_words(out, 2)? == "Two" && page_words(out, 3)? == "Two"
+        let joined = Editor.open(out)?
+        assert joined.page_count() == 4
+        let names = [f.name.clone() for f in move joined.fields()]
+        assert names == ["a", "b"]
+        // The named place of the other file leads to its own page.
+        assert joined.links(1)?[0].target == .Page(2)
+        assert joined.links(0)?[0].target == .Page(3)
+        let small = joined.save_compact()?
+        assert page_words(small, 2)? == "Two"
+        assert (try e.insert_pages(0, two_pages("a"), [1])).is_err()
+        assert (try e.insert_pages(0, two_pages("c"), [5])).is_err()
+        assert (try e.insert_pages(0, std.bytes.of_str("not a pdf"), [])).is_err()
+        assert e.page_count() == 4
+        // One page, without the field that stands on the other.
+        e.insert_pages(4, two_pages("a"), [0])?
+        assert e.page_count() == 5
+    }
+}

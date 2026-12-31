@@ -1,0 +1,447 @@
+/// Changes to an open PDF. The file stays as it is and every changed or new
+/// object lies over it until `save` writes them.
+namespace octavo
+
+/// A change that cannot be made, with the reason for the user.
+@derive(Eq, Show)
+pub struct EditError {
+    pub reason: str
+}
+
+fn refused(reason: str) -> EditError { EditError { reason: reason.clone() } }
+
+/// An object that differs from the file, or is not in it.
+struct Changed {
+    gen: u16
+    value: Value
+}
+
+/// A page in its present place.
+struct PageRef {
+    num: u32
+    gen: u16
+    /// What it takes from the nodes above it in the tree of pages.
+    inherited: Vec<Entry>
+}
+
+pub struct Editor {
+    priv file: File
+    priv pages: Vec<PageRef>
+    priv objects: Map<u32, Changed>
+    /// Where the search for a free object number goes on.
+    priv next: u32
+    /// The tree of pages must be written anew.
+    priv rebuilt: bool
+    /// Numbers of the pages that were deleted.
+    priv removed: Set<u32>
+    /// Objects that the file has and that cannot be read. A change may leave
+    /// them where they are; a new file may not lose them.
+    priv unreadable: Set<u32>
+    /// Where the header of the file stands. An object said to be there, or at
+    /// the start, is none: some writers mark a free number so.
+    priv header: u64
+    /// Set when the change that goes on met something that cannot be read.
+    priv stumbled: bool
+    /// Changes that are going on, one inside another.
+    priv depth: u64
+    /// What to put back when the change is refused.
+    priv before: Vec<(u32, Option<Changed>)>
+    priv closed_before: Vec<u32>
+    priv fonts_before: u64
+    /// Pages whose first content is closed, so that more can follow it.
+    priv closed: Set<u32>
+    priv fonts: Vec<NewFont>
+}
+
+/// Pages of a document, and so of what `insert_blank` can make it grow to.
+const MAX_EDIT_PAGES: u64 = 100_000
+/// References that lead to other references.
+const MAX_REFERENCES: u64 = 32
+
+pub fn Editor.open(move data: Vec<u8>) -> Editor fails { Unreadable } {
+    let e = read_editor(move data)?
+    if e.pages.len() > MAX_EDIT_PAGES { fail Unreadable { reason: "it has too many pages to edit" } }
+    e
+}
+
+fn read_editor(move data: Vec<u8>) -> Editor fails { Unreadable } {
+    try {
+        let file = File.open(move data)?
+        let infos = pdf.collect_pages(file.data, mut file.doc)?
+        let pages: Vec<PageRef> = []
+        for info in infos {
+            let inherited: Vec<Entry> = []
+            let above = [("MediaBox", info.inh_mediabox), ("CropBox", info.inh_cropbox), ("Resources", info.inh_resources)]
+            for (key, id) in above {
+                if id is .Some(at) { inherited.push(entry_of(key, file.value_of(at))) }
+            }
+            if info.inh_rotate is .Some(turn) { inherited.push(entry_of("Rotate", .Int(turn))) }
+            pages.push(PageRef { num: info.obj_num, gen: info.gen, inherited })
+        }
+        let size = std.num.min(file.doc.declared_size, pdf.MAX_XREF_SIZE).to_u32()
+        let header = std.bytes.find(file.data, 0, std.num.min(file.data.len(), 1024), "%PDF-")
+        Editor {
+            header
+            stumbled: false
+            depth: 0
+            before: []
+            closed_before: []
+            fonts_before: 0
+            file
+            pages
+            objects: Map.new<u32, Changed>()
+            next: std.num.max(size, 1)
+            rebuilt: false
+            removed: Set.new<u32>()
+            unreadable: Set.new<u32>()
+            closed: Set.new<u32>()
+            fonts: []
+        }
+    } catch {
+        e => fail Unreadable { reason: reason_of(e) }
+    }
+}
+
+pub fn Editor.page_count(e: Editor) -> u64 { e.pages.len() }
+
+/// Whether `save` would write more than the file that was opened.
+pub fn Editor.is_changed(e: Editor) -> bool { e.rebuilt || e.objects.len() > 0 }
+
+fn Editor.check_page(e: Editor, i: u64) fails { EditError } {
+    if i >= e.pages.len() { fail refused("there is no page ${i + 1}") }
+}
+
+/// The object `num` as it is now.
+fn Editor.load(mut e: Editor, num: u32) -> Value {
+    if e.objects.get_view(num) is .Some(c) { return c.value.clone() }
+    match e.find(num) {
+        .Some(id) => e.file.value_of(id)
+        .None => .Null
+    }
+}
+
+/// Where the file has object `num`. `.None` when it cannot be read, which is
+/// remembered: it is not the same as an object that is not there.
+fn Editor.find(mut e: Editor, num: u32) -> Option<pdf.ObjId> {
+    if !e.unreadable.contains(num) {
+        match try pdf.get_obj(e.file.data, mut e.file.doc, num) {
+            .Ok(id) => return .Some(id)
+            .Err(.InvalidObject { at, .. }) if at == 0 || at == e.header => return .None
+            .Err(_) => { e.unreadable.insert(num) }
+        }
+    }
+    e.stumbled = true
+    .None
+}
+
+/// Start a change that takes back all of itself when it cannot keep what was
+/// there.
+fn Editor.begin_change(mut e: Editor) {
+    if e.depth == 0 {
+        e.stumbled = false
+        e.before.clear()
+        e.closed_before.clear()
+        e.fonts_before = e.fonts.len()
+    }
+    e.depth += 1
+}
+
+fn Editor.end_change(mut e: Editor, done: Result<(), EditError>) fails { EditError } {
+    e.depth -= 1
+    if e.depth > 0 {
+        if done is .Err(why) { fail refused(why.reason) }
+        return
+    }
+    if e.stumbled {
+        e.roll_back()
+        fail refused("a part of the file cannot be read, and the change could lose it")
+    }
+    if done is .Err(why) {
+        e.roll_back()
+        fail refused(why.reason)
+    }
+}
+
+fn Editor.roll_back(mut e: Editor) {
+    while e.before.len() > 0 {
+        let (num, old) = e.before.pop() ?? (0, .None)
+        match move old {
+            .Some(c) => { e.objects.insert(num, c) }
+            .None => { let _ = e.objects.remove(num) }
+        }
+    }
+    for num in e.closed_before { let _ = e.closed.remove(num) }
+    e.fonts.truncate(e.fonts_before)
+}
+
+/// Whether `v` leads to an object that cannot be read, which looks like
+/// nothing there.
+fn Editor.is_lost(mut e: Editor, move v: Value) -> bool {
+    for _ in 0..MAX_REFERENCES {
+        let .Ref { num, .. } = v else { return false }
+        v = e.load(num)
+        if e.unreadable.contains(num) { return true }
+    }
+    false
+}
+
+/// `v` itself, or what it stands for when it is a reference.
+fn Editor.resolve(mut e: Editor, move v: Value) -> Value {
+    for _ in 0..MAX_REFERENCES {
+        let .Ref { num, .. } = v else { return v }
+        v = e.load(num)
+    }
+    .Null
+}
+
+fn Editor.lookup(mut e: Editor, dict: [Entry], key: [u8]) -> Value { e.resolve(value_in(dict, key)) }
+
+fn Editor.put(mut e: Editor, num: u32, gen: u16, move value: Value) {
+    if e.depth > 0 {
+        let old: Option<Changed> = .None
+        if e.objects.get_view(num) is .Some(c) { old = .Some(Changed { gen: c.gen, value: c.value.clone() }) }
+        e.before.push((num, move old))
+    }
+    e.objects.insert(num, Changed { gen, value })
+}
+
+/// A number that no object of the file or of the changes has.
+fn Editor.allocate(mut e: Editor) -> u32 {
+    while true {
+        let num = e.next
+        e.next += 1
+        if e.objects.contains(num) { continue }
+        let found = try pdf.get_obj(e.file.data, mut e.file.doc, num)
+        if found is .Ok(id) && e.file.value(id) is .Null { return num }
+    }
+    0
+}
+
+fn Editor.add(mut e: Editor, move value: Value) -> u32 {
+    let num = e.allocate()
+    e.put(num, 0, move value)
+    num
+}
+
+/// The catalog with its number.
+fn Editor.catalog(mut e: Editor) -> (u32, u16, Vec<Entry>) {
+    let (num, gen) = e.file.doc.root_ref ?? (0, 0)
+    (num, gen, entries_of(e.load(num)))
+}
+
+fn Editor.number_of(mut e: Editor, move v: Value) -> Option<f64> {
+    match e.resolve(move v) {
+        .Int(n) => .Some(n.to_f64())
+        .Real(s) => (try std.num.parse_f64_bytes(s)).ok()
+        _ => .None
+    }
+}
+
+fn Editor.rect_of(mut e: Editor, move v: Value) -> Option<Rect> {
+    let items = items_of(e.resolve(move v))
+    if items.len() < 4 { return .None }
+    let n = [0.0f64, 0.0, 0.0, 0.0]
+    for i in 0..n.len() {
+        let .Some(value) = e.number_of(items[i].clone()) else { return .None }
+        n[i] = value
+    }
+    .Some(Rect { x0: n[0].min(n[2]), y0: n[1].min(n[3]), x1: n[0].max(n[2]), y1: n[1].max(n[3]) })
+}
+
+/// The dictionary of page `i` with all that it inherits.
+fn Editor.page_dict(mut e: Editor, i: u64) -> Vec<Entry> {
+    let dict = entries_of(e.load(e.pages[i].num))
+    for k in 0..e.pages[i].inherited.len() {
+        let key = e.pages[i].inherited[k].key.clone()
+        let missing = !has_key(dict, key)
+        if missing { dict.push(entry_of(key, e.pages[i].inherited[k].value.clone())) }
+    }
+    dict
+}
+
+fn Editor.set_page_dict(mut e: Editor, i: u64, move dict: Vec<Entry>) {
+    let (num, gen) = (e.pages[i].num, e.pages[i].gen)
+    e.put(num, gen, .Dict(dict))
+}
+
+/// The part of the page that shows, and how far it is turned.
+fn Editor.geometry(mut e: Editor, i: u64) -> (Rect, i64) {
+    let dict = e.page_dict(i)
+    let media = e.box_or_none(value_in(dict, "MediaBox")) ?? DEFAULT_BOX
+    let crop = media.intersect(e.box_or_none(value_in(dict, "CropBox")) ?? media)
+    let shown = if crop.width() > 0.0 && crop.height() > 0.0 { crop } else { media }
+    let turn = (e.number_of(value_in(dict, "Rotate")) ?? 0.0).max(-3.6e9).min(3.6e9).to_i64()
+    (shown, turn_of(turn))
+}
+
+fn Editor.box_or_none(mut e: Editor, move v: Value) -> Option<Rect> {
+    let .Some(r) = e.rect_of(move v) else { return .None }
+    if page_side(r.width()) && page_side(r.height()) { .Some(r) } else { .None }
+}
+
+/// The size of page `i` as a reader sees it, in points.
+pub fn Editor.page_size(mut e: Editor, i: u64) -> PageSize fails { EditError } {
+    e.check_page(i)?
+    let (r, turn) = e.geometry(i)
+    size_of_box(r, turn)
+}
+
+/// From what the user sees to the space of the page: points from the top left
+/// corner of the shown page, y downwards.
+fn Editor.from_view(mut e: Editor, i: u64) -> Matrix {
+    let (r, turn) = e.geometry(i)
+    view_matrix(r, turn, 1.0).inverse() ?? IDENTITY
+}
+
+/// Turn page `i` by `degrees` clockwise, a multiple of 90.
+pub fn Editor.rotate(mut e: Editor, i: u64, degrees: i64) fails { EditError } {
+    e.begin_change()
+    let done = try e.rotate_now(i, degrees)
+    e.end_change(done)?
+}
+
+fn Editor.rotate_now(mut e: Editor, i: u64, degrees: i64) fails { EditError } {
+    e.check_page(i)?
+    if degrees % 90 != 0 { fail refused("a page turns by multiples of 90 degrees") }
+    let (_, turn) = e.geometry(i)
+    let dict = e.page_dict(i)
+    set_key(mut dict, "Rotate", .Int(turn_of(turn + degrees % 360)))
+    e.set_page_dict(i, move dict)
+}
+
+/// Put the pages in `order`, which names each present page once.
+pub fn Editor.reorder(mut e: Editor, order: [u64]) fails { EditError } {
+    let n = e.pages.len()
+    if order.len() != n { fail refused("the new order must name all $n pages") }
+    let seen: Vec<bool> = Vec.filled(n, false)
+    for i in order {
+        if i >= n || seen[i] { fail refused("the new order must name each page once") }
+        seen[i] = true
+    }
+    let pages: Vec<PageRef> = []
+    for i in order { pages.push(e.copy_of_page(i)) }
+    e.pages = pages
+    e.rebuilt = true
+}
+
+fn Editor.copy_of_page(e: Editor, i: u64) -> PageRef {
+    PageRef { num: e.pages[i].num, gen: e.pages[i].gen, inherited: e.pages[i].inherited.clone() }
+}
+
+/// Move the page at `from` so that it stands at `to`.
+pub fn Editor.move_page(mut e: Editor, from: u64, to: u64) fails { EditError } {
+    e.check_page(from)?
+    e.check_page(to)?
+    let order: Vec<u64> = []
+    for i in 0..e.pages.len() { if i != from { order.push(i) } }
+    let moved: Vec<u64> = []
+    for i in 0..order.len() {
+        if i == to { moved.push(from) }
+        moved.push(order[i])
+    }
+    if to == order.len() { moved.push(from) }
+    e.reorder(moved)?
+}
+
+/// Take page `i` out. A document keeps at least one. `save` leaves its content
+/// in the file, where it can be found: `save_compact` does not.
+pub fn Editor.delete(mut e: Editor, i: u64) fails { EditError } {
+    e.check_page(i)?
+    if e.pages.len() == 1 { fail refused("the only page cannot be deleted") }
+    e.begin_change()
+    e.forget_boxes(i)
+    e.end_change(.Ok(()))?
+    e.removed.insert(e.pages[i].num)
+    let pages: Vec<PageRef> = []
+    for k in 0..e.pages.len() { if k != i { pages.push(e.copy_of_page(k)) } }
+    e.pages = pages
+    e.rebuilt = true
+}
+
+/// Add an empty page of `size` points that stands at `at`, after the last one
+/// when `at` is the number of pages.
+pub fn Editor.insert_blank(mut e: Editor, at: u64, size: PageSize) fails { EditError } {
+    if at > e.pages.len() { fail refused("there is no place ${at + 1} for a page") }
+    if e.pages.len() >= MAX_EDIT_PAGES { fail refused("there are too many pages") }
+    if !page_side(size.width) || !page_side(size.height) { fail refused("a page cannot have this size") }
+    let area = Rect { x0: 0.0, y0: 0.0, x1: size.width, y1: size.height }
+    // It says all that it would else take from the tree of pages.
+    let dict: Vec<Entry> = [
+        entry_of("Type", name_value("Page")),
+        entry_of("MediaBox", rect_value(area)),
+        entry_of("CropBox", rect_value(area)),
+        entry_of("Rotate", .Int(0)),
+        entry_of("Resources", .Dict([])),
+    ]
+    let num = e.add(.Dict(dict))
+    let pages: Vec<PageRef> = []
+    for k in 0..e.pages.len() {
+        if k == at { pages.push(PageRef { num, gen: 0, inherited: [] }) }
+        pages.push(e.copy_of_page(k))
+    }
+    if at == e.pages.len() { pages.push(PageRef { num, gen: 0, inherited: [] }) }
+    e.pages = pages
+    e.rebuilt = true
+}
+
+/// The root of the tree of pages with the pages at `indices` right under it,
+/// and those pages, each with all that it needs.
+fn Editor.flat_tree(mut e: Editor, indices: [u64]) -> Map<u32, Changed> {
+    let (_, _, catalog) = e.catalog()
+    let (root, gen) = if value_in(catalog, "Pages") is .Ref { num, gen } { (num, gen) } else { (e.allocate(), 0u16) }
+    let out: Map<u32, Changed> = Map.new()
+    let kids: Vec<Value> = []
+    for i in indices {
+        let dict = e.page_dict(i)
+        set_key(mut dict, "Parent", .Ref { num: root, gen })
+        kids.push(.Ref { num: e.pages[i].num, gen: e.pages[i].gen })
+        out.insert(e.pages[i].num, Changed { gen: e.pages[i].gen, value: .Dict(dict) })
+    }
+    let node = entries_of(e.load(root))
+    drop_key(mut node, "Parent")
+    set_key(mut node, "Type", name_value("Pages"))
+    set_key(mut node, "Kids", .Array(kids))
+    set_key(mut node, "Count", .Int(indices.len().to_i64()))
+    out.insert(root, Changed { gen, value: .Dict(node) })
+    out
+}
+
+/// Lay the new tree of pages and the new fonts over the file.
+fn Editor.finish(mut e: Editor) {
+    e.write_fonts()
+    if !e.rebuilt { return }
+    let all: Vec<u64> = []
+    for i in 0..e.pages.len() { all.push(i) }
+    let tree = e.flat_tree(all)
+    for num in tree.keys() {
+        if tree.get_view(num) is .Some(c) { e.put(num, c.gen, c.value.clone()) }
+    }
+}
+
+/// The file with the changes after it. Its own bytes stay as they were, so
+/// signatures over them hold and nothing that was taken out is gone.
+pub fn Editor.save(mut e: Editor) -> Vec<u8> fails { EditError } {
+    if !e.is_changed() { return e.file.data.clone() }
+    e.finish()
+    if e.appended() is .Some(out) { return out }
+    // The file is damaged in a way that leaves no place for an addition.
+    e.rewrite_all()?
+}
+
+/// A new file of only what the document uses, with every object written again.
+pub fn Editor.save_compact(mut e: Editor) -> Vec<u8> fails { EditError } {
+    e.finish()
+    e.rewrite_all()?
+}
+
+/// A new document of the pages at `indices`, in that order, with what they use.
+pub fn Editor.extract(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditError } {
+    if indices.is_empty() { fail refused("no page was chosen") }
+    let seen: Set<u64> = Set.new()
+    for i in indices {
+        e.check_page(i)?
+        if !seen.insert(i) { fail refused("page ${i + 1} is named twice") }
+    }
+    e.write_fonts()
+    e.write_pages_of(indices)?
+}

@@ -1,0 +1,326 @@
+namespace octavo_app
+
+/// A reader of `pages` pages with the panel open.
+fn beside(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
+    let r = reading(mut h, pages)
+    r.press_key(mut h, KEY_F4, 0)
+    r
+}
+
+/// The small pictures it asked for last, taken from its wishes.
+fn Reader.asks_thumbs(mut r: Reader) -> Vec<Want> {
+    let list: Vec<Want> = []
+    for w in std.mem.take(mut r.wishes) { if w is .Thumbs(l) { list = l.clone() } }
+    list
+}
+
+/// Give it every small picture that it asks for.
+fn Reader.serve_thumbs(mut r: Reader, mut h: ovel.host.HeadlessHost) {
+    for want in r.asks_thumbs() { r.hear(mut h, .Thumb { want, picture: blank(want) }) }
+    r.wishes.clear()
+}
+
+fn Reader.thumb_pages(r: Reader) -> Vec<u64> {
+    let pages: Vec<u64> = [t.page for t in r.thumbs]
+    pages.sort()
+    pages
+}
+
+/// The row of the outline that shows entry `i`, or `NONE`.
+fn Contents.row(c: Contents, i: u64) -> u32 {
+    if c.place_of(i) is .Some(p) { c.list.node_of(p) } else { NONE }
+}
+
+/// No two of the nodes that show lie on one another, and all are in the window.
+fn apart(h: ovel.host.HeadlessHost, nodes: [u32]) -> bool {
+    let (w, _) = h.size()
+    for a in nodes {
+        if !h.tree.shown(a) { continue }
+        let i = a.to_u64()
+        if h.tree.x[i] < 0.0 || h.tree.x[i] + h.tree.w[i] > w { return false }
+        for b in nodes {
+            if a == b || !h.tree.shown(b) { continue }
+            let k = b.to_u64()
+            if h.tree.x[i] < h.tree.x[k] + h.tree.w[k] && h.tree.x[k] < h.tree.x[i] + h.tree.w[i] && h.tree.y[i] < h.tree.y[k] + h.tree.h[k] && h.tree.y[k] < h.tree.y[i] + h.tree.h[i] { return false }
+        }
+    }
+    true
+}
+
+test "at the smallest window nothing of the bar or the search lies on another" {
+    let h = window_of(480, 420)
+    let r = beside(mut h, 3000)
+    let n = r.n
+    let bar: [u32; 12] = [n.move_key.node, n.search.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
+    assert apart(h, bar) && h.tree.shown(n.back.node)
+    // The switch of the column is inside it.
+    assert h.tree.x[n.thumbnails.node.to_u64()] >= h.tree.x[n.side_back.to_u64()]
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("bread"))
+    let search: [u32; 5] = [r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node]
+    assert apart(h, search)
+    let card = r.n.panel.to_u64()
+    assert h.tree.x[card] >= 0.0 && h.tree.x[card] + h.tree.w[card] <= h.tree.x[r.n.side_back.to_u64()]
+    for id in search {
+        let i = id.to_u64()
+        assert h.tree.x[i] >= h.tree.x[card] && h.tree.x[i] + h.tree.w[i] <= h.tree.x[card] + h.tree.w[card]
+        assert h.tree.y[i] + h.tree.h[i] <= h.tree.y[card] + h.tree.h[card]
+    }
+}
+
+test "a page with a side next to nothing has its small picture" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("thin.pdf"))
+    let tiny = 1.0e-51
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: tiny, height: 100.0 }, octavo.PageSize { width: 100.0, height: tiny }], fields: [] })
+    r.press_key(mut h, KEY_F4, 0)
+    r.serve_thumbs(mut h)
+    assert r.thumb_pages() == [0, 1]
+}
+
+test "F4 and the rail open the panel, which takes its width from the pages" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
+    let view = r.n.view.to_u64()
+    assert !h.tree.shown(r.n.grid.view()) && !h.tree.shown(r.n.heading)
+    assert h.tree.x[r.n.rail.to_u64()] == 0.0 && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL
+    r.press_key(mut h, '2', ovel.input.MOD_CTRL)
+    let wide = h.tree.w[paper]
+    r.press_key(mut h, KEY_F4, 0)
+    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL - SIDE
+    assert h.tree.x[r.n.side_back.to_u64()] == 400.0 - SIDE && h.tree.text(r.n.heading).eq("Pages")
+    assert h.tree.w[paper] < wide && h.tree.x[paper] + h.tree.w[paper] <= h.tree.x[view] + h.tree.w[view]
+    // The other button changes what the panel shows, the lit one closes it.
+    r.click_on(mut h, r.n.bookmarks.node)
+    assert h.tree.text(r.n.heading).eq("Bookmarks") && !h.tree.shown(r.n.grid.view())
+    r.click_on(mut h, r.n.bookmarks.node)
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL && h.tree.w[paper] == wide
+    // F4 opens the last one, and its own half of the switch closes it.
+    r.press_key(mut h, KEY_F4, 0)
+    assert h.tree.text(r.n.heading).eq("Bookmarks")
+    r.click_on(mut h, r.n.bookmarks.node)
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL
+}
+
+test "a page stands in the middle, also when a wide one makes the document wider" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("mixed.pdf"))
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, octavo.PageSize { width: 1400.0, height: 595.0 }], fields: [] })
+    let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
+    let view = h.tree.w[r.n.view.to_u64()]
+    assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - h.tree.x[r.n.view.to_u64()] - view / 2.0).abs() <= 1.0
+}
+
+test "the button of the fit goes from the width to the whole page and back" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.click_on(mut h, r.n.fit.node)
+    let width = r.sheets.zoom
+    assert r.fit == .Width
+    r.click_on(mut h, r.n.fit.node)
+    assert r.fit == .Page && r.sheets.zoom < width
+}
+
+test "small pictures are asked for only for the cells there are" {
+    let h = small_window()
+    let r = reading(mut h, 500)
+    r.wishes.clear()
+    r.press_key(mut h, KEY_F4, 0)
+    let list = r.asks_thumbs()
+    assert list.len() > 0 && list.len() < 16 && list[0].page == 0 && list[1].page == 1
+    // Small: they fit a cell of the panel.
+    for w in list { assert w.part.width.to_f32() <= SIDE * ZOOM && w.part.height.to_f32() <= THUMB_MOST * ZOOM }
+}
+
+test "rows of the panel are made before the menu, so none lies over it" {
+    let h = small_window()
+    let r = beside(mut h, 500)
+    r.serve_thumbs(mut h)
+    for cell in r.n.grid.cells { assert cell < r.n.menu.popup.rows[0] }
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 3) for _ in 0..200u64]))
+    h.resize(1600, 2000)
+    r.on_event(mut h, .Resize { width: 800.0, height: 1000.0 })
+    for row in r.n.toc.list.slots { assert row < r.n.menu.popup.rows[0] }
+}
+
+test "the pictures of cells that went are dropped" {
+    let h = small_window()
+    let r = beside(mut h, 500)
+    r.serve_thumbs(mut h)
+    let held = r.thumbs.len()
+    assert held > 0 && r.thumb_pages()[0] == 0
+    let cells = r.n.grid.cells.len()
+    for _ in 0..50 {
+        r.on_event(mut h, .Wheel { x: 320.0, y: 200.0, dx: 0.0, dy: 180.0, mods: 0 })
+        r.serve_thumbs(mut h)
+        assert r.thumbs.len() <= cells
+    }
+    assert r.thumb_pages()[0] > 40 && r.y == 0.0
+    // Only the pictures of the panel and of the pages are left.
+    assert h.draw_list.images.bytes_used() < 2_000_000
+}
+
+test "the page that one reads is marked and followed" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("30"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.n.grid.chosen == 29 && r.n.grid.image_of(29) != NONE
+    r.press_key(mut h, ovel.input.KEY_HOME, 0)
+    assert r.n.grid.chosen == 0 && r.n.grid.image_of(0) != NONE
+}
+
+test "a click on a small page goes there, and the keys keep scrolling" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    let top = r.n.grid.image_of(1).to_u64()
+    let (x, y) = (h.tree.x[top] + 2.0, h.tree.y[top] + 2.0)
+    r.press_at(mut h, x, y)
+    r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+    assert r.page(h) == 1 && r.n.grid.chosen == 1 && h.input.focused == NONE
+    let y = r.y
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.y == y + LINE
+}
+
+test "the arrows in the grid go from page to page, also back from the end" {
+    let h = small_window()
+    let r = beside(mut h, 9)
+    h.input.focus(r.n.grid.view())
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert r.page(h) == 8 && r.n.grid.chosen == 8
+    // The pages stand in two columns.
+    r.press_key(mut h, ovel.input.KEY_LEFT, 0)
+    assert r.page(h) == 7 && r.n.grid.chosen == 7
+    r.press_key(mut h, ovel.input.KEY_UP, 0)
+    assert r.page(h) == 5 && r.n.grid.chosen == 5
+}
+
+test "closing the panel lets the small pictures go" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    let held = h.draw_list.images.bytes_used()
+    r.press_key(mut h, KEY_F4, 0)
+    assert r.thumbs.is_empty() && h.draw_list.images.bytes_used() < held
+    r.press_key(mut h, KEY_F4, 0)
+    assert r.asks_thumbs().len() > 0
+}
+
+test "another file starts with its own small pages and outline" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 3)]))
+    r.on_event(mut h, .File("milk.pdf"))
+    assert r.thumbs.is_empty() && r.outline is .None && !h.tree.shown(r.n.toc.view())
+    r.wishes.clear()
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, A4], fields: [] })
+    assert r.wishes.contains(.Outline)
+}
+
+fn contents_entry(title: str, depth: u8, page: u64) -> octavo.OutlineEntry {
+    octavo.OutlineEntry { title: title.clone(), depth, page: .Some(page), down: 100.0 }
+}
+
+test "the outline is asked for when its tab shows, and an entry goes there" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    assert !r.wishes.contains(.Outline)
+    r.wishes.clear()
+    r.click_on(mut h, r.n.bookmarks.node)
+    assert r.wishes.contains(.Outline) && r.wishes.contains(.Thumbs([]))
+    assert h.tree.shown(r.n.toc_note) && h.tree.text(r.n.toc_note).eq("Reading…")
+    r.wishes.clear()
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    assert !r.wishes.contains(.Outline) && h.tree.shown(r.n.toc.view()) && !h.tree.shown(r.n.toc_note)
+    // Branches start closed; the sign opens one.
+    assert r.n.toc.row(1) == NONE && r.n.toc.shown == [0]
+    let first = r.n.toc.list.node_of(0)
+    let k = 0u64
+    while r.n.toc.list.slots[k] != first { k += 1 }
+    assert h.tree.text(r.n.toc.pages[k]).eq("1")
+    let right = h.tree.x[r.n.toc.pages[k].to_u64()] + h.tree.w[r.n.toc.pages[k].to_u64()]
+    assert right > h.tree.x[first.to_u64()] + h.tree.w[first.to_u64()] - 5.0 && r.y == 0.0
+    r.click_on(mut h, r.n.toc.folds[k])
+    assert r.n.toc.shown == [0, 1] && r.y == 0.0
+    r.click_on(mut h, r.n.toc.row(1))
+    assert r.page(h) == 20 && r.y == r.sheets.top(20) + 100.0 * r.sheets.scale() - GAP
+}
+
+test "a document without an outline says so" {
+    let h = small_window()
+    let r = beside(mut h, 3)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([]))
+    assert h.tree.text(r.n.toc_note).eq("No outline") && !h.tree.shown(r.n.toc.view())
+}
+
+test "the keys go through the outline and go where an entry points" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20), contents_entry("Three", 0, 30)]))
+    h.input.focus(r.n.toc.view())
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.page(h) == 30 && r.n.toc.selected == 2
+    r.press_key(mut h, ovel.input.KEY_HOME, 0)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    assert r.page(h) == 20 && r.n.toc.selected == 1
+    r.press_key(mut h, ovel.input.KEY_LEFT, 0)
+    r.press_key(mut h, ovel.input.KEY_LEFT, 0)
+    assert r.n.toc.shown == [0, 2]
+}
+
+test "another theme keeps the panel and its pictures" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    r.n.toc.set_open(mut h.tree, 0, true)
+    r.click_on(mut h, r.n.thumbnails.node)
+    r.on_event(mut h, .Wheel { x: 320.0, y: 200.0, dx: 0.0, dy: 300.0, mods: 0 })
+    r.serve_thumbs(mut h)
+    let (pages, at) = (r.thumb_pages(), r.n.grid.bar.aim)
+    r.wishes.clear()
+    r.on_event(mut h, .Theme { dark: false })
+    assert r.thumb_pages() == pages
+    assert r.n.grid.bar.aim == at
+    assert r.asks_thumbs().is_empty()
+    assert r.n.toc.open[0] && r.n.toc.shown == [0, 1]
+}
+
+test "letters are selected beside the panel as without it" {
+    let h = small_window()
+    let r = beside(mut h, 3)
+    let (left, top) = r.corner(h, 0)
+    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / 2.0).to_f32() + 10.0, BAR + (top / 2.0).to_f32() + 5.0)
+    assert page == 0 && (across * r.sheets.scale() * 2.0 - 20.0).abs() < 1.0 && (down * r.sheets.scale() * 2.0 - 10.0).abs() < 1.0
+}
+
+test "a window with the panel open comes to rest" {
+    let h = small_window()
+    let r = beside(mut h, 9)
+    r.serve(mut h)
+    r.press_key(mut h, KEY_F4, 0)
+    r.press_key(mut h, KEY_F4, 0)
+    r.serve_thumbs(mut h)
+    r.serve(mut h)
+    r.on_event(mut h, .PointerMove { x: 320.0, y: 90.0 })
+    let turns: u64 = 0
+    while r.tick(mut h, 0.05) && turns < 100 { turns += 1 }
+    assert turns < 100 && !r.tick(mut h, 0.05)
+    let _ = h.step_frame(0.0)
+    r.settle(mut h)
+    let idle = h.step_frame(0.0)
+    // Nothing is asked for, written or painted any more.
+    assert r.wishes.is_empty() && idle.damage_px == 0 && idle.encoded_cmds == 0
+}

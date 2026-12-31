@@ -1,0 +1,422 @@
+/// The column at the right of the pages: small pictures of them, or the
+/// outline of the document. The pictures are
+/// drawn when their cells come into view, after everything that the pages wait
+/// for, and dropped when the cells go.
+namespace octavo_app
+
+/// The column, and the least that is left of the view beside it in a narrow window.
+const SIDE: f32 = 116.0
+const LEAST_VIEW: f32 = 112.0
+/// Where the pictures and the entries begin, under the two halves of the switch.
+const BELOW: f32 = BAR + 25.0
+/// Units: more than a window is high on any screen.
+const TALLEST: f32 = 1100.0
+
+const PAGES_TAB: u64 = 0
+const OUTLINE_TAB: u64 = 1
+
+/// The width of a small page that stands upright, and of one that lies, and
+/// how low and high one may be.
+const UPRIGHT_W: f32 = 46.0
+const LYING_W: f32 = 48.0
+const THUMB_LEAST: f32 = 12.0
+const THUMB_MOST: f32 = 75.0
+/// What a cell has around its picture, with the number under it.
+const AROUND: f32 = 15.0
+/// Pages of a group, and what the name of a group adds to its first row.
+const GROUP: u64 = 8
+const GROUP_HEAD: f32 = 12.0
+/// Names of groups that show at once at most.
+const GROUPS: u64 = 12
+
+/// The small picture of a page.
+@derive(Copy)
+struct Thumb {
+    page: u64
+    image: u32
+    want: Want
+}
+
+fn Reader.side_shows(r: Reader) -> bool { r.side && r.has_pages() }
+
+/// How wide the panel is, and 0 while it does not show.
+fn Reader.side_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
+    if !r.side_shows() { return 0.0 }
+    let (w, _) = host.size()
+    SIDE.min(w - r.rail_w(host) - r.tools_w(host) - LEAST_VIEW).max(1.0)
+}
+
+/// Where the view of the pages ends: at the column.
+fn Reader.view_end(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
+    let (w, _) = host.size()
+    if r.has_pages() { (w - r.side_w(host)).max(1.0) } else { w }
+}
+
+/// Where the view of the pages begins: after the rail and the tools.
+fn Reader.view_start(r: Reader, host: ovel.host.HeadlessHost) -> f32 { r.rail_w(host) + r.tools_w(host) }
+
+/// Open the panel with `tab`, or close it when that is what it shows.
+fn Reader.pick_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, tab: u64) {
+    if !r.has_pages() { return }
+    r.leave_organize(mut host, .None)
+    if r.side && r.tab == tab { return r.toggle_side(mut host) }
+    let was = r.side
+    r.side_off = false
+    r.tab = tab
+    r.side = true
+    r.side_page = NO_PAGE
+    if !was {
+        if r.n.tools.open is .Some(_) && !r.room_for_both(host) { r.n.tools.open = .None }
+        r.refit(host)
+    }
+}
+
+fn Reader.toggle_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.has_pages() { return }
+    r.side = !r.side
+    r.side_off = !r.side
+    if !r.side { r.drop_thumbs(mut host) }
+    if r.side && r.n.tools.open is .Some(_) && !r.room_for_both(host) { r.n.tools.open = .None }
+    r.refit(host)
+}
+
+/// Let the small pictures go, and ask the worker for no more.
+fn Reader.drop_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.n.grid.reset(mut host.tree, 0)
+    while r.n.grid.next_event() is .Some(_) {}
+    for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
+    r.thumbs.clear()
+    r.stop_thumbs()
+    r.side_ready = false
+}
+
+fn Reader.stop_thumbs(mut r: Reader) {
+    if r.thumbs_asked.is_empty() { return }
+    r.thumbs_asked.clear()
+    r.wishes.push(.Thumbs([]))
+}
+
+/// Forget what the panel has of the document that was open.
+fn Reader.drop_outline(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.outline = .None
+    r.outline_asked = false
+    r.n.toc.set_items(mut host.tree, [], [], [])
+}
+
+fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = r.side_shows() && !r.organizing
+    let pages = on && r.tab == PAGES_TAB
+    let outline = on && r.tab == OUTLINE_TAB
+    for id in [r.n.side_back, r.n.side_line, r.n.seg, r.n.seg_pill, r.n.heading, r.n.other] { host.tree.set_visible(id, on) }
+    host.tree.set_visible(r.n.grid.view(), pages)
+    host.tree.set_visible(r.n.toc.view(), outline && r.outline_has_entries())
+    let note = if !outline || r.outline_has_entries() { "" } else if r.outline is .None { "Reading…" } else { "No outline" }
+    host.tree.set_visible(r.n.toc_note, !note.is_empty())
+    if !outline { host.tree.set_visible(r.n.toc.thumb, false) }
+    r.place_switch(mut host, on)
+    if !pages { for (label, rule) in r.n.groups { for id in [label, rule] { host.tree.set_visible(id, false) } } }
+    if !on { return }
+    let (_, h) = host.size()
+    let (x, wide) = (r.view_end(host), r.side_w(host))
+    let tall = (h - BELOW - r.foot_tall(host)).max(1.0)
+    let _ = host.tree.set_rect(r.n.side_back, x, BAR, wide, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.side_line, x, BAR, 0.5, (h - BAR).max(1.0))
+    if pages {
+        r.size_grid(mut host)
+        if !r.side_ready { r.ready_grid(mut host) }
+        // The page that one reads is marked and kept in view.
+        if r.at != r.side_page {
+            r.n.grid.choose(mut host.tree, r.at)
+            r.n.grid.reveal(mut host.tree, r.at)
+            r.side_page = r.at
+        }
+        r.fill_thumbs(mut host)
+        r.place_groups(mut host)
+        r.place_chosen(mut host)
+        return
+    }
+    r.stop_thumbs()
+    if r.outline is .None && !r.outline_asked {
+        r.outline_asked = true
+        r.wishes.push(.Outline)
+    }
+    r.n.toc.set_rect(mut host.tree, x + 1.0, BELOW, wide - 1.0, tall)
+    if !note.is_empty() {
+        let width = write_note(mut host.tree, r.n.toc_note, note, 0.0, 0.0, wide - 12.0)
+        host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, BELOW + 12.0)
+    }
+}
+
+/// The switch between the small pages and the outline. With the column
+/// closed its two buttons are in the bar under the page.
+fn Reader.place_switch(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool) {
+    let (w, h) = host.size()
+    let closed = !on && r.has_pages() && !r.organizing && w >= SMALL
+    let at = r.view_end(host) - 2.0 * (BUTTON + 1.0) - 2.0
+    let low = h - DOCK + (DOCK + 0.5 - BUTTON) / 2.0
+    place_column_key(r.n.thumbnails, mut host.tree, at, low, on, closed)
+    place_column_key(r.n.bookmarks, mut host.tree, at + BUTTON + 1.0, low, on, closed)
+    if !on { return }
+    let (x, wide) = (r.view_end(host), r.side_w(host))
+    let room = wide - 16.0
+    let half = (room - 2.0) / 2.0
+    let top = BAR + 6.0
+    let _ = host.tree.set_rect(r.n.seg, x + 8.0, top, room, 15.0)
+    let lit = if r.tab == PAGES_TAB { 0.0f32 } else { 1.0 }
+    let _ = host.tree.set_rect(r.n.seg_pill, x + 9.0 + r.pill_at(lit) * half, top + 1.0, half, 13.0)
+    let _ = host.tree.set_rect(r.n.thumbnails.node, x + 9.0, top + 1.0, half, 13.0)
+    let _ = host.tree.set_rect(r.n.bookmarks.node, x + 9.0 + half, top + 1.0, half, 13.0)
+    let names = if lit == 0.0 { ("Pages", "Bookmarks") } else { ("Bookmarks", "Pages") }
+    let _ = write_mid(mut host.tree, r.n.heading, names.0, x + 9.0 + lit * half + half / 2.0, top + 7.5, wide)
+    let _ = write_mid(mut host.tree, r.n.other, names.1, x + 9.0 + (1.0 - lit) * half + half / 2.0, top + 7.5, wide)
+}
+
+priv fn place_column_key(k: Key, mut t: ovel.core.Tree, x: f32, y: f32, on: bool, closed: bool) {
+    t.set_visible(k.node, on || closed)
+    t.set_visible(k.icon, closed)
+    if !closed { return }
+    let _ = t.set_rect(k.node, x, y, BUTTON, BUTTON)
+    k.move_to(mut t, x, y)
+}
+
+/// Above each eight pages, which they are.
+fn Reader.place_groups(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let (_, h) = host.size()
+    let (x, wide) = (r.view_end(host), r.side_w(host))
+    let count = r.sheets.sizes.len()
+    let used: u64 = 0
+    for k in 0..r.n.grid.cells.len() {
+        let page = r.n.grid.bound[k]
+        if page >= count || page % GROUP != 0 || used >= GROUPS { continue }
+        let i = r.n.grid.cells[k].to_u64()
+        let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy + 6.0
+        if y < BELOW + 4.0 || y > h - 4.0 { continue }
+        let (label, rule) = r.n.groups[used]
+        used += 1
+        for id in [label, rule] { host.tree.set_visible(id, true) }
+        let last = std.num.min(page + GROUP, count)
+        let name = if last == page + 1 { "${page + 1}" } else { "${page + 1}–$last" }
+        let words = write_at(mut host.tree, label, name, x + 8.0, y, wide - 16.0)
+        let _ = host.tree.set_rect(rule, x + 11.0 + words, y, (wide - 19.0 - words).max(0.0), 0.5)
+    }
+    for i in used..GROUPS {
+        let (label, rule) = r.n.groups[i]
+        for id in [label, rule] { host.tree.set_visible(id, false) }
+    }
+}
+
+/// The ring round the small page that one reads, and its number in bold.
+fn Reader.place_chosen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let (halo, tint) = (r.n.grid.halo, r.n.grid.tint)
+    host.tree.set_visible(halo, false)
+    for k in 0..r.n.grid.cells.len() {
+        let page = r.n.grid.bound[k]
+        if page >= r.sheets.sizes.len() { continue }
+        let chosen = page == r.n.grid.chosen
+        let label = r.n.grid.labels[k]
+        host.tree.set_face(label, if chosen { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
+        host.tree.set_text_size(label, TINY)
+        host.tree.set_fg(label, if chosen { theme_of(r.dark).text } else { theme_of(r.dark).text_muted })
+        if !chosen { continue }
+        let i = r.n.grid.images[k].to_u64()
+        let (x, y, w, h) = (host.tree.x[i], host.tree.y[i], host.tree.w[i], host.tree.h[i])
+        let _ = host.tree.set_rect(halo, x - 2.0, y - 2.0, w + 4.0, h + 4.0)
+        let _ = host.tree.set_rect(tint, x - 1.0, y - 1.0, w + 2.0, h + 2.0)
+        host.tree.set_visible(halo, true)
+    }
+}
+
+fn Reader.outline_has_entries(r: Reader) -> bool {
+    if r.outline is .Some(entries) { !entries.is_empty() } else { false }
+}
+
+/// The grid is a little narrower than the panel at both sides, so that its
+/// cells stand in the middle.
+fn Reader.size_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let (_, h) = host.size()
+    let (x, wide) = (r.view_end(host), r.side_w(host))
+    r.n.grid.set_rect(mut host.tree, x + 3.0, BELOW, (wide - 3.0).max(1.0), (h - BELOW - r.foot_tall(host)).max(1.0))
+}
+
+/// A cell for each page, as high as its shape asks.
+fn Reader.ready_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let count = r.sheets.sizes.len()
+    let heights = Vec.with_capacity<f32>((count + 1) / 2)
+    for i in 0..count {
+        let size = r.sheets.sizes[i]
+        let ratio = (size.height / size.width).to_f32()
+        let wide = if ratio < 1.0 { LYING_W } else { UPRIGHT_W }
+        let tall = (wide * ratio).max(THUMB_LEAST).min(THUMB_MOST).ceil() + AROUND + if i / 2 % (GROUP / 2) == 0 { GROUP_HEAD } else { 0.0 }
+        if i % 2 == 0 { heights.push(tall) } else { heights[i / 2] = heights[i / 2].max(tall) }
+    }
+    r.n.grid.set_count(mut host.tree, count)
+    r.n.grid.set_row_heights(mut host.tree, heights)
+    r.side_ready = true
+    r.side_page = NO_PAGE
+}
+
+/// Give the cells that came what they show, drop the pictures of the ones
+/// that went, and ask for what is missing in the view and one view around it,
+/// what is in view first.
+fn Reader.fill_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    while r.n.grid.next_event() is .Some(e) {
+        if e is .Enter { item, image, label } {
+            let size = r.sheets.sizes[item]
+            // A side may be too small for the grid's numbers, so it gets the shape alone.
+            let shape = (size.width / size.height).max(0.001).min(1000.0).to_f32()
+            r.n.grid.set_shape(mut host.tree, item, shape, 1.0)
+            r.size_thumb(mut host, item, shape, image)
+            host.tree.set_text(label, "${item + 1}")
+            for t in r.thumbs { if t.page == item { host.tree.set_image(image, t.image) } }
+        }
+    }
+    let kept: Vec<Thumb> = []
+    for t in r.thumbs {
+        if r.n.grid.image_of(t.page) == NONE { let _ = host.draw_list.images.remove(t.image) } else { kept.push(t) }
+    }
+    r.thumbs = kept
+    let px = host.tree.zoom.to_f64()
+    let (_, h) = host.size()
+    let seen: Vec<Want> = []
+    let unseen: Vec<Want> = []
+    for page in r.n.grid.bound {
+        if page >= r.sheets.sizes.len() { continue }
+        let node = r.n.grid.image_of(page)
+        if node == NONE { continue }
+        let i = node.to_u64()
+        let size = r.sheets.sizes[page]
+        let scale = (host.tree.w[i].to_f64() * px / size.width).min(host.tree.h[i].to_f64() * px / size.height)
+        let want = Want { page, scale, part: size.whole(scale), stamp: r.stamp }
+        if [t.want for t in r.thumbs].contains(want) { continue }
+        let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy
+        let bottom = y + host.tree.h[i]
+        if y < h && bottom > BELOW { seen.push(want) } else if y < 2.0 * h - BELOW && bottom > 2.0 * BELOW - h { unseen.push(want) }
+    }
+    seen.sort_by(by_page)
+    unseen.sort_by(by_page)
+    for w in unseen { seen.push(w) }
+    if seen != r.thumbs_asked {
+        r.wishes.push(.Thumbs(seen.clone()))
+        r.thumbs_asked = seen
+    }
+}
+
+/// Give the picture of a cell its own size, at the top of the cell, or under
+/// the name of its group.
+fn Reader.size_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost, item: u64, shape: f32, image: u32) {
+    for k in 0..r.n.grid.images.len() {
+        if r.n.grid.images[k] != image { continue }
+        let c = r.n.grid.cells[k].to_u64()
+        let wide = if shape > 1.0 { LYING_W } else { UPRIGHT_W }
+        let tall = (wide / shape).max(THUMB_LEAST).min(THUMB_MOST)
+        let pw = (tall * shape).max(1.0).min(wide).floor()
+        let ph = (pw / shape).max(1.0).min(tall).floor()
+        let x = host.tree.x[c] + ((host.tree.w[c] - pw) / 2.0).floor()
+        let head = if item / 2 % (GROUP / 2) == 0 { GROUP_HEAD } else { 0.0 }
+        let y = host.tree.y[c] + 2.0 + head
+        let _ = host.tree.set_rect(image, x, y, pw, ph)
+        let _ = host.tree.set_rect(r.n.grid.plates[k], x, y, pw, ph)
+    }
+}
+
+fn by_page(a: Want, b: Want) -> std.Ordering {
+    if a.page < b.page { .Less } else if a.page > b.page { .Greater } else { .Equal }
+}
+
+fn Reader.show_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Want, move picture: octavo.Bitmap) {
+    r.thumbs_asked = [w for w in r.thumbs_asked if w != want]
+    let node = if r.side_ready { r.n.grid.image_of(want.page) } else { NONE }
+    if node == NONE { return }
+    let image = host.draw_list.images.add(picture.width, picture.height, move picture.pixels)
+    host.tree.set_image(node, image)
+    let kept: Vec<Thumb> = []
+    for t in r.thumbs {
+        if t.page == want.page { let _ = host.draw_list.images.remove(t.image) } else { kept.push(t) }
+    }
+    kept.push(Thumb { page: want.page, image, want })
+    r.thumbs = kept
+}
+
+fn Reader.show_outline(mut r: Reader, mut host: ovel.host.HeadlessHost, move entries: Vec<octavo.OutlineEntry>) {
+    let names: Vec<str> = [if e.title.is_empty() { "Untitled" } else { e.title.clone() } for e in entries]
+    let depths: Vec<u8> = [e.depth for e in entries]
+    let numbers: Vec<str> = [if e.page is .Some(p) { "${p + 1}" } else { "" } for e in entries]
+    r.n.toc.set_items(mut host.tree, names, depths, numbers)
+    r.outline = .Some(entries)
+}
+
+/// Go where entry `i` of the outline points.
+fn Reader.go_to_entry(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
+    let .Some(entries) = r.outline else { return }
+    if i >= entries.len() { return }
+    let .Some(page) = entries[i].page else { return }
+    if page >= r.sheets.sizes.len() { return }
+    r.scroll_to(host, r.x, r.sheets.top(page) + entries[i].down * r.sheets.scale() - GAP)
+}
+
+/// Go to the page that was picked in the grid. Its mark stays on it, also
+/// when the end of the document keeps it from coming to the top.
+fn Reader.go_to_thumb(mut r: Reader, host: ovel.host.HeadlessHost, page: u64) {
+    r.go_to(host, page)
+    r.side_page = r.page(host)
+}
+
+/// A click in the panel. False when `node` is nothing of it.
+fn Reader.click_side(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) -> bool {
+    if !r.side_shows() { return false }
+    if r.n.grid.on_click(mut host.tree, node) {
+        r.go_to_thumb(host, r.n.grid.chosen)
+        return true
+    }
+    if r.n.toc.on_click(mut host.tree, node) is .Some(i) {
+        r.go_to_entry(host, i)
+        return true
+    }
+    false
+}
+
+/// A key while something of the panel has the focus. False when it has no use
+/// for it.
+fn Reader.side_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) -> bool {
+    if !r.side_shows() { return false }
+    let focused = host.input.focused
+    if r.n.grid.on_key(mut host.tree, focused, key) {
+        r.go_to_thumb(host, r.n.grid.chosen)
+        return true
+    }
+    if focused == r.n.toc.view() && r.n.toc.on_key(mut host.tree, key) is .Some(i) {
+        r.go_to_entry(host, i)
+        return true
+    }
+    false
+}
+
+/// What of the panel answers the pointer at `node`: a cell or a row; `NONE`
+/// for nothing.
+fn Reader.side_target(mut r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
+    if node == NONE || !r.side_shows() { return NONE }
+    if r.n.toc.slot_at(t, node) is .Some(k) { return r.n.toc.list.slots[k] }
+    if r.n.grid.item_at(node) >= r.n.grid.count { return NONE }
+    let cell = node
+    while t.parents[cell.to_u64()] != r.n.grid.view() { cell = t.parents[cell.to_u64()] }
+    r.n.touch.add(t, cell)
+    cell
+}
+
+/// Whether the keys are with a part of the panel.
+fn Reader.in_side(r: Reader, node: u32) -> bool {
+    node == r.n.grid.view() || node == r.n.toc.view()
+}
+
+/// A turn of the wheel over the panel or the rail.
+fn Reader.wheel_side(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32, dy: f32) {
+    if ovel.input.wheel(host.tree, x, y, 0.0, dy) is .Some(w) {
+        if !r.n.grid.on_wheel(mut host.tree, w) { r.n.toc.wheel(mut host.tree, w) }
+    }
+}
+
+/// The sign of the outline: a bookmark.
+fn bookmark_sign() -> ovel.path.Path { icon_path("M7 4 H17 V20 L12 16 L7 20 Z", ICON) }
+
+/// The sign of the small pages: one page on another.
+fn pages_sign() -> ovel.path.Path { icon_path(I_PAGES, ICON) }

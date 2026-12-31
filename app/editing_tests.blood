@@ -1,0 +1,135 @@
+namespace octavo_app
+
+fn Reader.changes(mut r: Reader) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for w in std.mem.take(mut r.wishes) { if w is .Change(c) { out.push(c.clone()) } }
+    out
+}
+
+fn after_change(pages: u64) -> Changed {
+    let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
+    Changed { sizes, stamp: 1, can_undo: true, can_redo: false, dirty: true, show: .None, items: [], chosen: 0, fields: [] }
+}
+
+fn saves(wishes: [Wish]) -> u64 {
+    let n: u64 = 0
+    for w in wishes { if w is .Save { .. } { n += 1 } }
+    n
+}
+
+test "the edit tool changes the page that one reads, one change at a time" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.show_tool(mut h, .Some(.Edit))
+    r.settle(mut h)
+    r.wishes.clear()
+    assert r.pick_row(mut h, "Rotate right")
+    assert r.changes() == [.Rotate { pages: [0], degrees: 90 }]
+    // The next one waits for the answer, and then goes.
+    r.delete_pages()
+    assert r.changes().is_empty()
+    r.hear(mut h, .Changed(after_change(3)))
+    assert r.dirty && h.tree.shown(r.n.store.node)
+    assert r.changes() == [.Delete([0])]
+    r.hear(mut h, .Changed(after_change(2)))
+    r.press_key(mut h, 'z', ovel.input.MOD_CTRL)
+    assert r.wishes.contains(.Undo)
+}
+
+test "Ctrl+S saves only what is unsaved, and the mark goes with it" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.wishes.clear()
+    r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+    assert saves(r.wishes) == 0
+    r.hear(mut h, .Changed(after_change(2)))
+    assert r.label() == TabLabel { name: "bread.pdf", dirty: true }
+    assert std.text.from_utf8_lossy(h.tree.text(r.n.strip.chips[0].label)).eq("• bread.pdf")
+    r.wishes.clear()
+    r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+    assert r.wishes == [.Save { path: "C:\\books\\bread.pdf", fresh: false, flatten: false }]
+    r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
+    assert !r.dirty && h.tree.text(r.n.strip.chips[0].label).eq(b"bread.pdf")
+}
+
+test "closing with changes asks first" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.wishes.clear()
+    r.on_event(mut h, .CloseRequest)
+    assert r.confirm == .Some(.Quit) && r.wishes.is_empty()
+    // The pages take no key while the question is open.
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert r.y == 0.0
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.confirm == .None
+    r.on_event(mut h, .CloseRequest)
+    r.click_on(mut h, r.n.ask.drop)
+    assert r.wishes == [.Quit]
+}
+
+test "saving from the question closes after the file is written" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.on_event(mut h, .CloseRequest)
+    r.wishes.clear()
+    r.click_on(mut h, r.n.ask.save)
+    assert saves(r.wishes) == 1 && !r.wishes.contains(.Quit)
+    r.wishes.clear()
+    r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
+    assert r.wishes.contains(.Quit)
+}
+
+test "a save that fails keeps the window open" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.on_event(mut h, .CloseRequest)
+    r.click_on(mut h, r.n.ask.save)
+    r.wishes.clear()
+    r.hear(mut h, .NotSaved("It could not be saved"))
+    assert r.dirty && !r.wishes.contains(.Quit) && h.tree.shown(r.n.notice.back)
+}
+
+test "another file waits for the answer" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.hear(mut h, .Changed(after_change(2)))
+    r.on_event(mut h, .File("other.pdf"))
+    assert r.confirm == .Some(.Open("other.pdf")) && r.name.eq("bread.pdf")
+    r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.name.eq("other.pdf") && !r.dirty
+}
+
+test "pages are marked with Ctrl and dragged to another place" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, KEY_F4, 0)
+    r.serve_thumbs(mut h)
+    let second = r.n.grid.image_of(1)
+    let i = second.to_u64()
+    let (x, y) = (h.tree.x[i] + h.tree.w[i] / 2.0, h.tree.y[i] + 4.0)
+    r.on_event(mut h, .PointerDown { x, y, button: .Left, mods: ovel.input.MOD_CTRL, time: 0 })
+    r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: ovel.input.MOD_CTRL })
+    assert r.marks == [0, 1] && r.targets() == [0, 1]
+    r.marks.clear()
+    let first = r.n.grid.image_of(0).to_u64()
+    r.on_event(mut h, .PointerDown { x, y, button: .Left, mods: 0, time: 5000 })
+    let (to_x, to_y) = (h.tree.x[first] + 1.0, h.tree.y[first] + 1.0)
+    r.on_event(mut h, .PointerMove { x: to_x, y: to_y })
+    r.wishes.clear()
+    r.on_event(mut h, .PointerUp { x: to_x, y: to_y, button: .Left, mods: 0 })
+    assert r.changes() == [.Move { from: 1, to: 0 }]
+}
+
+test "a text with nothing in it does not make closing ask" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id: 0, field: "" }, "")
+    r.wishes.clear()
+    r.on_event(mut h, .CloseRequest)
+    assert r.confirm is .None && r.wishes.contains(.Quit)
+}

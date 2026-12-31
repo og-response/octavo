@@ -1,0 +1,581 @@
+/// Adds text, lines, marks and pictures to pages. Places are in points from
+/// the top left corner of the page as the user sees it, y downwards, whatever
+/// the box and the turn of the page are.
+namespace octavo
+
+/// A color, and how much of what lies under it shows through: `a` of 255 is none.
+@derive(Copy, Eq, Show)
+pub struct Color {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color { Color { r, g, b, a: 255 } }
+
+/// A step of a path.
+@derive(Copy, Eq, Show)
+pub enum Segment {
+    MoveTo { x: f64, y: f64 }
+    LineTo { x: f64, y: f64 }
+    /// A curve with its two control points and its end.
+    CurveTo { x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64 }
+    Close
+}
+
+/// How a path is painted. Ends and corners of lines are round.
+@derive(Copy, Eq, Show)
+pub struct Style {
+    pub stroke: Option<Color>
+    pub fill: Option<Color>
+    /// Of the stroke, in points.
+    pub width: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    Check
+    Cross
+    Dot
+}
+
+@derive(Copy, Eq, Show)
+pub struct TextStyle {
+    pub face: Face
+    pub size: f64
+    pub color: Color
+}
+
+/// A resource that new content names.
+struct Named {
+    kind: str
+    name: str
+    value: Value
+}
+
+/// The most that one addition may hold.
+const MAX_SEGMENTS: u64 = 100_000
+const MAX_TEXT: u64 = 65_536
+const MAX_DRAWN_PICTURE: u64 = 67_000_000
+/// Saved states of the old content that are closed before new content.
+const MAX_OPEN_STATES: u64 = 4096
+/// From one line of text to the next, and from the top of a line to the line
+/// its letters stand on, both in sizes of the font.
+const LINE_HEIGHT: f64 = 1.2
+const BASELINE: f64 = 0.9
+
+fn check_size(size: f64) fails { EditError } {
+    if !(size > 0.0 && size <= 10_000.0) { fail refused("the size must be more than nothing and at most 10000 points") }
+}
+
+fn check_rect(r: Rect) fails { EditError } {
+    if !(page_side(r.width()) && page_side(r.height()) && r.x0.abs() <= MAX_PAGE_SIDE && r.y0.abs() <= MAX_PAGE_SIDE) {
+        fail refused("the place on the page is empty or too large")
+    }
+}
+
+/// The `q` that must come before old content and the `Q` that close all it
+/// left open, and whether it stopped inside a text.
+fn open_states(data: [u8]) -> (u64, u64, bool) {
+    let scan = Scanner { at: 0 }
+    let depth: i64 = 0
+    let lowest: i64 = 0
+    let in_text = false
+    while true {
+        match scan.next(data) {
+            .End => break
+            .Op(code) => {
+                if code == OP_SAVE {
+                    depth += 1
+                } else if code == OP_RESTORE {
+                    depth -= 1
+                    lowest = std.num.min(lowest, depth)
+                } else if code == OP_TEXT_BEGIN {
+                    in_text = true
+                } else if code == OP_TEXT_END {
+                    in_text = false
+                } else if code == OP_INLINE {
+                    // The data of a picture is no content.
+                    while true {
+                        let t = scan.next(data)
+                        if t is .End { break }
+                        if t is .Op(c) && c == op("ID") { break }
+                    }
+                    let from = std.num.min(scan.at + 1, data.len())
+                    scan.at = std.num.min(inline_end(data, from) + 2, data.len())
+                }
+            }
+            _ => {}
+        }
+    }
+    let lead = std.num.min((0 - lowest).to_u64() + 1, MAX_OPEN_STATES)
+    let trail = std.num.min((depth - lowest).to_u64() + 1, MAX_OPEN_STATES)
+    (lead, trail, in_text)
+}
+
+/// The streams of the content of a page.
+fn Editor.content_of(mut e: Editor, dict: [Entry]) -> Vec<Value> {
+    let contents = value_in(dict, "Contents")
+    match contents {
+        .Ref { num, .. } => {
+            let target = e.load(num)
+            if target is .Array(_) { items_of(target) } else if target is .Stream(_, _) { [contents] } else { [] }
+        }
+        .Array(items) => items.clone()
+        _ => []
+    }
+}
+
+/// What the streams of the file in `items` say, one after the other.
+fn Editor.decoded_content(mut e: Editor, items: [Value]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    e.file.unpacked = 0
+    for item in items {
+        if out.len() >= pdf.MAX_STREAM_DECODE { break }
+        let .Ref { num, .. } = item else { continue }
+        if e.stream_of(num) is .Some(bytes) {
+            out.push_bytes(bytes)
+            out.push('\n')
+        }
+    }
+    out
+}
+
+/// What the stream `num` holds now, unpacked, also when a change wrote it.
+fn Editor.stream_of(mut e: Editor, num: u32) -> Option<Vec<u8>> {
+    if e.objects.get_view(num) is .Some(c) {
+        let .Stream(entries, data) = c.value.clone() else { return .None }
+        let dict = std.bytes.Bytes.new()
+        write_dict(mut dict, entries, .Some(data.len()))
+        let .Some(id) = e.file.add_stream(dict.view_of(), data) else { return .None }
+        let .Some(bytes) = e.file.stream(id) else { return .None }
+        return .Some(bytes.view_of().to_vec())
+    }
+    let .Some(id) = e.find(num) else { return .None }
+    let .Some(bytes) = e.file.stream(id) else { return .None }
+    .Some(bytes.view_of().to_vec())
+}
+
+/// The content of page `i` with all states closed that it leaves open, so that
+/// what follows draws as on a new page. The closing stands in streams of its
+/// own: what is added after them can be taken away again.
+fn Editor.closed_content(mut e: Editor, i: u64, dict: [Entry]) -> Vec<Value> {
+    let items = e.content_of(dict)
+    if items.is_empty() || !e.closed.insert(e.pages[i].num) { return items }
+    e.closed_before.push(e.pages[i].num)
+    let (lead, trail, in_text) = open_states(e.decoded_content(items))
+    let before = std.bytes.Bytes.new()
+    for _ in 0..lead { before.push_str("q\n") }
+    let all: Vec<Value> = [ref_value(e.add(.Stream([], before.into_vec())))]
+    for item in items { all.push(item.clone()) }
+    let after = std.bytes.Bytes.new()
+    after.push_byte('\n')
+    if in_text { after.push_str("ET\n") }
+    for _ in 0..trail { after.push_str("Q\n") }
+    all.push(ref_value(e.add(.Stream([], after.into_vec()))))
+    all
+}
+
+/// Draw `body` over page `i`. It speaks of the page as the user sees it, or
+/// of the space of the page itself with `of_page`.
+fn Editor.append_content(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool) fails { EditError } {
+    e.append_stream(i, body, move resources, of_page, "")?
+}
+
+/// The same, in a stream of its own that `mark` names, unless it is empty.
+fn Editor.append_stream(mut e: Editor, i: u64, body: [u8], move resources: Vec<Named>, of_page: bool, mark: str) fails { EditError } {
+    let dict = e.page_dict(i)
+    // What cannot be read would be replaced by what is added.
+    let lost = e.is_lost(value_in(dict, "Resources")) || e.is_lost(value_in(dict, "Contents"))
+    if lost { fail refused("a part of page ${i + 1} cannot be read") }
+    if !resources.is_empty() {
+        let all = entries_of(e.lookup(dict, "Resources"))
+        for named in resources {
+            let part = entries_of(e.lookup(all, named.kind))
+            set_key(mut part, named.name, named.value.clone())
+            set_key(mut all, named.kind, .Dict(part))
+        }
+        set_key(mut dict, "Resources", .Dict(all))
+    }
+    let items = e.closed_content(i, dict)
+    let out = std.bytes.Bytes.new()
+    out.push_str("q\n")
+    if !of_page {
+        let m = e.from_view(i)
+        push_op(mut out, [m.a, m.b, m.c, m.d, m.e, m.f], "cm")
+    }
+    out.push_bytes(body)
+    out.push_str("Q\n")
+    let entries: Vec<Entry> = []
+    if !mark.is_empty() { entries.push(entry_of(MARK_KEY, name_value(std.bytes.of_str(mark)))) }
+    let added = e.add(packed_stream(move entries, out.view_of()))
+    items.push(ref_value(added))
+    set_key(mut dict, "Contents", .Array(items))
+    e.set_page_dict(i, move dict)
+}
+
+fn push_color(mut out: std.bytes.Bytes, c: Color, name: str) {
+    push_op(mut out, [c.r.to_f64() / 255.0, c.g.to_f64() / 255.0, c.b.to_f64() / 255.0], name)
+}
+
+/// Name a graphics state that lets `fill` and `stroke` show through, when they do.
+fn Editor.push_alpha(mut e: Editor, mut out: std.bytes.Bytes, fill: u8, stroke: u8, mut resources: Vec<Named>) {
+    if fill == 255 && stroke == 255 { return }
+    let name = "OcA${fill}x$stroke"
+    out.push_str("/$name gs\n")
+    let state: Vec<Entry> = [
+        entry_of("Type", name_value("ExtGState")),
+        entry_of("ca", number_value(fill.to_f64() / 255.0)),
+        entry_of("CA", number_value(stroke.to_f64() / 255.0)),
+    ]
+    resources.push(Named { kind: "ExtGState", name, value: .Dict(state) })
+}
+
+/// The operators of a path. False when it has no step.
+fn push_path(mut out: std.bytes.Bytes, path: [Segment]) -> bool {
+    // A path starts with a move, whatever the list starts with.
+    let started = false
+    for s in path {
+        match s {
+            .MoveTo { x, y } => push_op(mut out, [x, y], "m")
+            .LineTo { x, y } => push_op(mut out, [x, y], if started { "l" } else { "m" })
+            .CurveTo { x1, y1, x2, y2, x, y } => {
+                if !started { push_op(mut out, [x1, y1], "m") }
+                push_op(mut out, [x1, y1, x2, y2, x, y], "c")
+            }
+            .Close => { if started { out.push_str("h\n") } }
+        }
+        if !(s is .Close) { started = true }
+    }
+    started
+}
+
+/// Paint a path on page `i`.
+pub fn Editor.add_path(mut e: Editor, i: u64, path: [Segment], style: Style) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_path_now(i, path, style)
+    e.end_change(done)?
+}
+
+fn Editor.add_path_now(mut e: Editor, i: u64, path: [Segment], style: Style) fails { EditError } {
+    e.check_page(i)?
+    if path.len() > MAX_SEGMENTS { fail refused("the path has too many steps") }
+    if style.stroke is .None && style.fill is .None { fail refused("the path has neither a line nor a fill") }
+    let out = std.bytes.Bytes.new()
+    let resources: Vec<Named> = []
+    let fill = style.fill ?? Color.rgb(0, 0, 0)
+    let stroke = style.stroke ?? Color.rgb(0, 0, 0)
+    e.push_alpha(mut out, fill.a, stroke.a, mut resources)
+    if style.fill is .Some(c) { push_color(mut out, c, "rg") }
+    if style.stroke is .Some(c) {
+        push_color(mut out, c, "RG")
+        push_op(mut out, [style.width.max(0.0).min(10_000.0)], "w")
+        out.push_str("1 J 1 j\n")
+    }
+    if !push_path(mut out, path) { fail refused("the path is empty") }
+    out.push_str(if style.stroke is .None { "f\n" } else if style.fill is .None { "S\n" } else { "B\n" })
+    e.append_content(i, out.view_of(), move resources, false)?
+}
+
+/// A straight line on page `i`, `width` points thick.
+pub fn Editor.add_line(mut e: Editor, i: u64, x0: f64, y0: f64, x1: f64, y1: f64, color: Color, width: f64) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_line_now(i, x0, y0, x1, y1, color, width)
+    e.end_change(done)?
+}
+
+fn Editor.add_line_now(mut e: Editor, i: u64, x0: f64, y0: f64, x1: f64, y1: f64, color: Color, width: f64) fails { EditError } {
+    e.add_path(i, [Segment.MoveTo { x: x0, y: y0 }, .LineTo { x: x1, y: y1 }], Style { stroke: .Some(color), fill: .None, width })?
+}
+
+/// The steps of a circle around `cx`, `cy`.
+fn circle(cx: f64, cy: f64, r: f64) -> Vec<Segment> {
+    let k = r * 0.5523
+    [
+        .MoveTo { x: cx + r, y: cy },
+        .CurveTo { x1: cx + r, y1: cy + k, x2: cx + k, y2: cy + r, x: cx, y: cy + r },
+        .CurveTo { x1: cx - k, y1: cy + r, x2: cx - r, y2: cy + k, x: cx - r, y: cy },
+        .CurveTo { x1: cx - r, y1: cy - k, x2: cx - k, y2: cy - r, x: cx, y: cy - r },
+        .CurveTo { x1: cx + k, y1: cy - r, x2: cx + r, y2: cy - k, x: cx + r, y: cy },
+        .Close,
+    ]
+}
+
+/// The path of a mark in the box `r`, y downwards, and whether it is filled
+/// rather than stroked.
+fn mark_path(mark: Mark, r: Rect) -> (Vec<Segment>, bool) {
+    let side = r.width().min(r.height())
+    let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)
+    let (x, y) = (cx - side / 2.0, cy - side / 2.0)
+    match mark {
+        .Check => ([
+            .MoveTo { x: x + side * 0.15, y: y + side * 0.55 },
+            .LineTo { x: x + side * 0.4, y: y + side * 0.8 },
+            .LineTo { x: x + side * 0.85, y: y + side * 0.22 },
+        ], false)
+        .Cross => ([
+            .MoveTo { x: x + side * 0.2, y: y + side * 0.2 },
+            .LineTo { x: x + side * 0.8, y: y + side * 0.8 },
+            .MoveTo { x: x + side * 0.8, y: y + side * 0.2 },
+            .LineTo { x: x + side * 0.2, y: y + side * 0.8 },
+        ], false)
+        .Dot => (circle(cx, cy, side * 0.3), true)
+    }
+}
+
+/// A check mark, a cross or a dot inside `rect` of page `i`.
+pub fn Editor.add_mark(mut e: Editor, i: u64, mark: Mark, rect: Rect, color: Color) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_mark_now(i, mark, rect, color)
+    e.end_change(done)?
+}
+
+fn Editor.add_mark_now(mut e: Editor, i: u64, mark: Mark, rect: Rect, color: Color) fails { EditError } {
+    check_rect(rect)?
+    let (path, filled) = mark_path(mark, rect)
+    let style = if filled {
+        Style { stroke: .None, fill: .Some(color), width: 0.0 }
+    } else {
+        Style { stroke: .Some(color), fill: .None, width: rect.width().min(rect.height()) * 0.12 }
+    }
+    e.add_path(i, path, style)?
+}
+
+/// The lines of a text, without the characters that no font shows.
+fn lines_of(text: str) -> Vec<str> {
+    let lines: Vec<str> = [""]
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 10 {
+            lines.push("")
+        } else if code != 13 {
+            let last = lines.len() - 1
+            lines[last].push_char(if code < 32 { std.text.Char.check(32) ?? c } else { c })
+        }
+    }
+    lines
+}
+
+/// Write `text` on page `i`. `x`, `y` is the top left corner of its first
+/// line, and each line is 1.2 sizes high. Letters that the standard fonts of
+/// PDF do not have, such as Cyrillic, need a TrueType font of the computer,
+/// which goes into the file with the glyphs that are used.
+pub fn Editor.add_text(mut e: Editor, i: u64, x: f64, y: f64, text: str, style: TextStyle) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.add_text_now(i, x, y, text, style)
+    e.end_change(done)?
+}
+
+fn Editor.add_text_now(mut e: Editor, i: u64, x: f64, y: f64, text: str, style: TextStyle) needs { SystemFonts } fails { EditError } {
+    e.check_page(i)?
+    check_size(style.size)?
+    if text.len() > MAX_TEXT { fail refused("the text is too long") }
+    let lines = lines_of(text)
+    let font = e.font_for(lines, style.face)?
+    let out = std.bytes.Bytes.new()
+    let resources: Vec<Named> = [e.font_resource(font)]
+    e.push_alpha(mut out, style.color.a, 255, mut resources)
+    out.push_str("BT\n")
+    out.push_str("/${resources[0].name} ")
+    push_op(mut out, [style.size], "Tf")
+    push_color(mut out, style.color, "rg")
+    for k in 0..lines.len() {
+        let baseline = y + style.size * (BASELINE + LINE_HEIGHT * k.to_f64())
+        push_op(mut out, [1.0, 0.0, 0.0, -1.0, x, baseline], "Tm")
+        e.push_shown(mut out, font, lines[k])?
+    }
+    out.push_str("ET\n")
+    e.append_content(i, out.view_of(), move resources, false)?
+}
+
+/// How wide `add_text` draws the longest line of `text`, in points.
+pub fn Editor.text_width(mut e: Editor, text: str, face: Face, size: f64) -> f64 needs { SystemFonts } fails { EditError } {
+    let lines = lines_of(text)
+    // Measuring changes nothing: the font does not go into the document.
+    let font = e.new_font(lines, face)?
+    let widest = 0.0f64
+    for line in lines { widest = widest.max(font.width(line) * size) }
+    widest
+}
+
+/// What a JPEG says about itself.
+@derive(Copy)
+struct JpegHead {
+    width: u32
+    height: u32
+    components: u8
+    /// Inks as Adobe writes them, the other way round.
+    adobe: bool
+    /// How the camera was held, 1 to 8 as Exif counts it.
+    orientation: u64
+}
+
+fn jpeg_head(d: [u8]) -> Option<JpegHead> {
+    if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 { return .None }
+    let adobe = false
+    let orientation: u64 = 1
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        if d[at] != 0xFF { return .None }
+        let marker = d[at + 1]
+        if marker == 0xFF {
+            at += 1
+            continue
+        }
+        let len = std.num.max(be16(d, at + 2), 2)
+        let body = d[std.num.min(at + 4, d.len())..std.num.min(at + 2 + len, d.len())]
+        if marker == 0xEE && body.starts_with("Adobe") { adobe = true }
+        if marker == 0xE1 && body.starts_with("Exif") { orientation = exif_orientation(body) }
+        if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
+            if body.len() < 6 || body[0] != 8 { return .None }
+            let height = be16(body, 1).to_u32()
+            let width = be16(body, 3).to_u32()
+            let components = body[5]
+            if width == 0 || height == 0 || !(components == 1 || components == 3 || components == 4) { return .None }
+            return .Some(JpegHead { width, height, components, adobe, orientation })
+        }
+        // The data of the picture starts: no frame came before it.
+        if marker == 0xDA { return .None }
+        at += 2 + len
+    }
+    .None
+}
+
+/// Two bytes of an Exif block in its byte order, 0 past its end.
+fn tiff_u16(d: [u8], at: u64, little: bool) -> u64 {
+    if at + 2 > d.len() { return 0 }
+    if little { d[at + 1].to_u64() << 8 | d[at].to_u64() } else { be16(d, at) }
+}
+
+/// The orientation in the Exif block of a JPEG, 1 when it says none.
+fn exif_orientation(body: [u8]) -> u64 {
+    if body.len() < 14 { return 1 }
+    let tiff = body[6..]
+    let little = tiff.starts_with("II")
+    let first = tiff_u16(tiff, 4, little)
+    let second = tiff_u16(tiff, 6, little)
+    let start = if little { second << 16 | first } else { first << 16 | second }
+    for k in 0..tiff_u16(tiff, start, little) {
+        let at = start + 2 + k * 12
+        if tiff_u16(tiff, at, little) == 0x0112 {
+            let value = tiff_u16(tiff, at + 8, little)
+            return if value >= 1 && value <= 8 { value } else { 1 }
+        }
+    }
+    1
+}
+
+/// From the stored picture to the shown one, both in a square of side 1.
+fn upright(orientation: u64) -> Matrix {
+    match orientation {
+        2 => Matrix { a: -1.0, b: 0.0, c: 0.0, d: 1.0, e: 1.0, f: 0.0 }
+        3 => Matrix { a: -1.0, b: 0.0, c: 0.0, d: -1.0, e: 1.0, f: 1.0 }
+        4 => Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 1.0 }
+        5 => Matrix { a: 0.0, b: -1.0, c: -1.0, d: 0.0, e: 1.0, f: 1.0 }
+        6 => Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.0, f: 1.0 }
+        7 => Matrix { a: 0.0, b: 1.0, c: 1.0, d: 0.0, e: 0.0, f: 0.0 }
+        8 => Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 1.0, f: 0.0 }
+        _ => IDENTITY
+    }
+}
+
+/// The pixels of a JPEG or a PNG as they are shown, to keep its proportions.
+pub fn picture_size(bytes: [u8]) -> Option<(u32, u32)> {
+    if jpeg_head(bytes) is .Some(h) {
+        return .Some(if h.orientation >= 5 { (h.height, h.width) } else { (h.width, h.height) })
+    }
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let (width, height) = (std.bytes.load_u32_be(bytes, 16), std.bytes.load_u32_be(bytes, 20))
+        return .Some((width, height))
+    }
+    .None
+}
+
+fn picture_dict(width: u32, height: u32, space: str) -> Vec<Entry> {
+    [
+        entry_of("Type", name_value("XObject")),
+        entry_of("Subtype", name_value("Image")),
+        entry_of("Width", .Int(width.to_i64())),
+        entry_of("Height", .Int(height.to_i64())),
+        entry_of("ColorSpace", name_value(space)),
+        entry_of("BitsPerComponent", .Int(8)),
+    ]
+}
+
+/// Draw the picture of object `num` into `rect`, turned as `turn` says.
+fn Editor.place_picture(mut e: Editor, i: u64, rect: Rect, num: u32, turn: Matrix) fails { EditError } {
+    let out = std.bytes.Bytes.new()
+    push_op(mut out, [rect.width(), 0.0, 0.0, -rect.height(), rect.x0, rect.y1], "cm")
+    if turn != IDENTITY { push_op(mut out, [turn.a, turn.b, turn.c, turn.d, turn.e, turn.f], "cm") }
+    let name = "OcI$num"
+    out.push_str("/$name Do\n")
+    e.append_content(i, out.view_of(), [Named { kind: "XObject", name, value: ref_value(num) }], false)?
+}
+
+/// Draw a JPEG or a PNG into `rect` of page `i`, stretched to fill it. A JPEG
+/// goes into the file as it is.
+pub fn Editor.add_image(mut e: Editor, i: u64, rect: Rect, bytes: [u8]) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_image_now(i, rect, bytes)
+    e.end_change(done)?
+}
+
+fn Editor.add_image_now(mut e: Editor, i: u64, rect: Rect, bytes: [u8]) fails { EditError } {
+    e.check_page(i)?
+    check_rect(rect)?
+    let (num, turn) = e.picture_object(bytes)?
+    e.place_picture(i, rect, num, turn)?
+}
+
+/// Put a JPEG or a PNG into the document. Its object, and the turn that shows
+/// it as it is meant.
+fn Editor.picture_object(mut e: Editor, bytes: [u8]) -> (u32, Matrix) fails { EditError } {
+    if jpeg_head(bytes) is .Some(h) {
+        let space = if h.components == 1 { "DeviceGray" } else if h.components == 3 { "DeviceRGB" } else { "DeviceCMYK" }
+        let dict = picture_dict(h.width, h.height, space)
+        dict.push(entry_of("Filter", name_value("DCTDecode")))
+        if h.components == 4 && h.adobe { dict.push(entry_of("Decode", numbers_value([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]))) }
+        let num = e.add(.Stream(dict, bytes.to_vec()))
+        return (num, upright(h.orientation))
+    }
+    let decoded = try image.decode(bytes, .{ max_pixels: MAX_DRAWN_PICTURE })
+    let .Ok(picture) = decoded else { fail refused("the picture is neither a JPEG nor a PNG that can be read, or it is too large") }
+    (e.pixel_object(picture.w, picture.h, picture.pixels)?, IDENTITY)
+}
+
+/// Draw `width` x `height` pixels of red, green, blue and alpha into `rect`.
+pub fn Editor.add_pixels(mut e: Editor, i: u64, rect: Rect, width: u32, height: u32, rgba: [u8]) fails { EditError } {
+    e.begin_change()
+    let done = try e.add_pixels_now(i, rect, width, height, rgba)
+    e.end_change(done)?
+}
+
+fn Editor.add_pixels_now(mut e: Editor, i: u64, rect: Rect, width: u32, height: u32, rgba: [u8]) fails { EditError } {
+    e.check_page(i)?
+    check_rect(rect)?
+    let num = e.pixel_object(width, height, rgba)?
+    e.place_picture(i, rect, num, IDENTITY)?
+}
+
+/// Put `width` x `height` pixels of red, green, blue and alpha into the document.
+fn Editor.pixel_object(mut e: Editor, width: u32, height: u32, rgba: [u8]) -> u32 fails { EditError } {
+    let count = width.to_u64() * height.to_u64()
+    if count == 0 || count > MAX_DRAWN_PICTURE || rgba.len() != count * 4 { fail refused("the pixels do not fit the size of the picture") }
+    let colors: Vec<u8> = Vec.with_capacity(count * 3)
+    let alpha: Vec<u8> = Vec.with_capacity(count)
+    let clear = false
+    for k in 0..count {
+        colors.push(rgba[k * 4])
+        colors.push(rgba[k * 4 + 1])
+        colors.push(rgba[k * 4 + 2])
+        alpha.push(rgba[k * 4 + 3])
+        if rgba[k * 4 + 3] != 255 { clear = true }
+    }
+    let dict = picture_dict(width, height, "DeviceRGB")
+    if clear {
+        let mask = e.add(packed_stream(picture_dict(width, height, "DeviceGray"), alpha))
+        dict.push(entry_of("SMask", ref_value(mask)))
+    }
+    e.add(packed_stream(move dict, colors))
+}

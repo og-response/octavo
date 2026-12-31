@@ -1,0 +1,131 @@
+/// Presentations: a slide for each page, with its text in boxes and its
+/// pictures where the page has them.
+namespace octavo_export
+
+const SLIDE_NS: str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\""
+/// The parts of a point that drawings count in, and the sides of a slide in them.
+const EMU: f64 = 12700.0
+const MIN_SLIDE: f64 = 914_400.0
+const MAX_SLIDE: f64 = 51_206_400.0
+
+/// Where a page lies on a slide: all slides have the size of the first one.
+@derive(Copy)
+struct Fit {
+    /// Slide units for a point of the page.
+    scale: f64
+    x: f64
+    y: f64
+}
+
+fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let zip = Zip.new()
+    let first = doc.page_size(pages.next)
+    // Shrink or grow a page whose sides no slide can have.
+    let least: f64 = 1.0
+    let grow = least.max(MIN_SLIDE / (first.width.min(first.height) * EMU)).min(MAX_SLIDE / (first.width.max(first.height) * EMU))
+    let width = (first.width * EMU * grow).max(MIN_SLIDE).min(MAX_SLIDE)
+    let height = (first.height * EMU * grow).max(MIN_SLIDE).min(MAX_SLIDE)
+    let slides = 0u64
+    let pictures = 0u64
+    while pages.take(mut doc)? is .Some(page) {
+        slides += 1
+        let scale = (width / page.size.width).min(height / page.size.height)
+        let fit = Fit { scale, x: (width - page.size.width * scale) / 2.0, y: (height - page.size.height * scale) / 2.0 }
+        let links = std.bytes.Bytes.new()
+        relation(mut links, 1, "slideLayout", "../slideLayouts/slideLayout1.xml")
+        let out = std.bytes.Bytes.new()
+        out.push_str(XML_HEAD)
+        out.push_str("<p:sld $SLIDE_NS><p:cSld><p:spTree>")
+        out.push_str(EMPTY_GROUP)
+        let id = 1u64
+        // The pictures lie under the text, in the order that the page draws them.
+        for i in 0..page.pictures.len() {
+            let picture = page.pictures[i]
+            pictures += 1
+            id += 1
+            zip.add(file, "ppt/media/image$pictures.png", png(picture.bitmap, picture.bitmap.width.to_f64() / picture.area.width() * 72.0).view_of())?
+            relation(mut links, i + 2, "image", "../media/image$pictures.png")
+            push_slide_picture(mut out, id, i + 2, picture.area, fit)
+        }
+        for b in page.blocks {
+            if b.picture is .Some(_) { continue }
+            id += 1
+            push_text_box(mut out, id, b, page, fit)
+        }
+        out.push_str("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+        zip.add(file, "ppt/slides/slide$slides.xml", out.view_of())?
+        add_relations(mut zip, file, "ppt/slides/_rels/slide$slides.xml.rels", links)?
+    }
+    add_presentation(mut zip, file, slides, width, height)?
+    zip.finish(file)?
+    pages.left_out
+}
+
+const EMPTY_GROUP: str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
+
+/// A file may set letters of any size, and PowerPoint refuses a slide with a
+/// place or a side past its own limit.
+fn push_transform(mut out: std.bytes.Bytes, x: f64, y: f64, width: f64, height: f64, angle: u32) {
+    let (left, top) = (x.max(-MAX_SLIDE).min(MAX_SLIDE), y.max(-MAX_SLIDE).min(MAX_SLIDE))
+    let (wide, tall) = (width.max(1.0).min(MAX_SLIDE), height.max(1.0).min(MAX_SLIDE))
+    out.push_str("<a:xfrm")
+    if angle != 0 { out.push_str(" rot=\"${angle * 60000}\"") }
+    out.push_str("><a:off x=\"${left.round().to_i64()}\" y=\"${top.round().to_i64()}\"/><a:ext cx=\"${wide.round().to_i64()}\" cy=\"${tall.round().to_i64()}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>")
+}
+
+fn push_slide_picture(mut out: std.bytes.Bytes, id: u64, link: u64, area: octavo.Rect, fit: Fit) {
+    out.push_str("<p:pic><p:nvPicPr><p:cNvPr id=\"$id\" name=\"Picture $id\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId$link\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>")
+    push_transform(mut out, fit.x + area.x0 * fit.scale, fit.y + area.y0 * fit.scale, area.width() * fit.scale, area.height() * fit.scale, 0)
+    out.push_str("</p:spPr></p:pic>")
+}
+
+/// A box whose lines are the lines of the block, as far apart and as far in.
+fn push_text_box(mut out: std.bytes.Bytes, id: u64, b: Block, page: Page, fit: Fit) {
+    let lines = b.lines.len()
+    let size = b.lines[0].size
+    let angle = b.lines[0].angle
+    let pitch = if lines > 1 { (middle(b.lines[lines - 1].area) - middle(b.lines[0].area)).abs() / (lines - 1).to_f64() } else { size * 1.2 }
+    let pitch = pitch.max(size * 0.5)
+    let area = b.area
+    // PowerPoint puts the first baseline some four fifths of a line below the top.
+    let top = if angle == 0 { b.lines[0].area.y0 + size * 0.9 - pitch * 0.8 } else { area.y0 }
+    // A turned box turns around its middle, with its sides the other way round.
+    let sideways = angle == 90 || angle == 270
+    let long = (if sideways { area.height() } else { area.width() }) + size * 0.3
+    let short = if angle == 0 { pitch * lines.to_f64() } else if sideways { area.width() } else { area.height() }
+    let (off_x, off_y) = if sideways {
+        (area.x0 + (area.width() - long) / 2.0, area.y0 + (area.height() - short) / 2.0)
+    } else {
+        (area.x0, top)
+    }
+    out.push_str("<p:sp><p:nvSpPr><p:cNvPr id=\"$id\" name=\"Text $id\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr>")
+    push_transform(mut out, fit.x + off_x * fit.scale, fit.y + off_y * fit.scale, long * fit.scale, short * fit.scale, angle)
+    out.push_str("<a:noFill/></p:spPr><p:txBody><a:bodyPr wrap=\"none\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" anchor=\"t\"><a:noAutofit/></a:bodyPr><a:lstStyle/>")
+    let points = fit.scale / EMU
+    out.push_str("<a:p><a:pPr><a:lnSpc><a:spcPts val=\"${units((pitch * points).min(1500.0), 100.0)}\"/></a:lnSpc></a:pPr>")
+    for i in 0..lines {
+        if i > 0 { out.push_str("<a:br/>") }
+        let line = b.lines[i]
+        let over = over_picture(page, line.area)
+        for s in line.spans {
+            let size = units((s.style.size * points).max(1.0).min(4000.0), 100.0)
+            out.push_str("<a:r><a:rPr lang=\"en-US\" sz=\"$size\" dirty=\"0\"")
+            if s.style.bold { out.push_str(" b=\"1\"") }
+            if s.style.italic { out.push_str(" i=\"1\"") }
+            // White text shows where a picture is under it, and nowhere else.
+            let color = if over { s.style.color >> 8 } else { ink(s.style.color) ?? 0 }
+            out.push_str("><a:solidFill><a:srgbClr val=\"${hex_color(color)}\">")
+            if s.style.hidden { out.push_str("<a:alpha val=\"0\"/>") }
+            out.push_str("</a:srgbClr></a:solidFill><a:latin typeface=\"${font_name(s.style.family)}\"/></a:rPr><a:t>")
+            push_escaped(mut out, s.text)
+            out.push_str("</a:t></a:r>")
+        }
+    }
+    out.push_str("</a:p></p:txBody></p:sp>")
+}
+
+fn over_picture(page: Page, area: octavo.Rect) -> bool {
+    let (x, y) = ((area.x0 + area.x1) / 2.0, middle(area))
+    for p in page.pictures { if x >= p.area.x0 && x <= p.area.x1 && y >= p.area.y0 && y <= p.area.y1 { return true } }
+    false
+}

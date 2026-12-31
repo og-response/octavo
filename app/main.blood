@@ -1,15 +1,28 @@
 /// `octavo_app [FILE]` opens a window that shows a PDF.
 namespace octavo_app
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(ui) = ui_font() else {
         std.sys.Stdio.eprintln("octavo: this computer has none of the fonts that Octavo writes with")
         return 1
     }
     let path = std.sys.Env.arg(0)
+    let path: Option<str> = if path is .Some(p) { .Some(full_path(p)) } else { .None }
     provide { ovel_window.Native, ovel_window.Waker, octavo_fonts.Installed, std.tasks.Tasks = std.tasks.PoolTasks } { run(move ui, path) }
     std.sys.Stdio.eprintln("octavo: the system gave no window")
     1
+}
+
+/// The whole path of a file named from the current folder, as the dialogs of
+/// the system name it. A whole path stays as it is, so a linked folder is not
+/// followed, and so does a path that reaches nothing.
+fn full_path(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return path.clone() }
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone()
+    }
 }
 
 fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
@@ -17,57 +30,121 @@ fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
     ovel.font.Font.from_ttf(move bytes, FONT_PX)
 }
 
+/// The date of this day, or "" when the system does not tell the time.
+fn today() -> str needs { std.sys.Clock } {
+    try {
+        std.time.format_date(std.time.local(std.sys.Clock.wall())?.date)
+    } catch {
+        std.sys.IoError { .. } => "today"
+    }
+}
+
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
-fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
-    let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return }
-    window.set_min_size(480, 320)
+    // Its own title bar holds the menus and the tabs, where the system allows it.
+    let .Some(window) = ovel_window.WindowHost.open_frameless(spec, "Octavo", .Active) else { return }
+    window.set_min_size(480, 420)
     window.host.tree.set_zoom(ZOOM)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
-    let reader = Reader.new(mut window.host, window.dark)
-    if path is .Some(p) { reader.open(mut window.host, p) }
-    let asks = std.sync.Channel.unbounded<Ask>()
+    let strong = octavo_fonts.interface_strong() ?? []
+    set_headings(mut window.host.tree, strong.clone(), strong.clone())
+    let tabs = Tabs.new(mut window.host, window.dark, octavo_fonts.interface() ?? [])
+    tabs.title_face = strong.clone()
+    tabs.strong = strong
+    tabs.framed = window.is_frameless()
+    tabs.today = today()
+    if data_folder() is .Some(folder) {
+        tabs.signature = kept_signature(folder, false)
+        tabs.initials = kept_signature(folder, true)
+    }
+    tabs.furnish()
+    if path is .Some(p) { tabs.open(mut window.host, p) }
+    let asks = std.sync.Channel.unbounded<Job>()
     defer asks.release()
-    let told = std.sync.Channel.unbounded<Told>()
+    let told = std.sync.Channel.unbounded<Answer>()
     defer told.release()
     scope {
         let worker = fork { work(asks, told) }
         defer worker.join_ok()
-        read(mut window, mut reader, asks, told)
+        read(mut window, mut tabs, asks, told)
         window.close()
         // The worker may be at a page for long, and there is nothing to save.
         std.sys.Process.exit(0)
     }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { ovel_window.Native } {
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>) needs { ovel_window.Native, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
-        for wish in std.mem.take(mut reader.wishes) {
-            match wish {
+        for sent in tabs.take(mut window.host) {
+            let tab = sent.tab
+            if sent.wish is .Quit { return }
+            match sent.wish {
+                .Quit | .PickTab(_) | .CloseTab(_) | .NewTab | .Exit => {}
+                .Forget => { let _ = asks.send(Job { tab, ask: .None }) }
+                .Change(c) => { let _ = asks.send(Job { tab, ask: .Some(.Change(c.clone())) }) }
+                .Erase(erase) => { let _ = asks.send(Job { tab, ask: .Some(.Erase(erase)) }) }
+                .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
+                .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }
+                .Save { path, fresh, flatten } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten }) }) }
+                .Extract { path, pages, fresh, source } => { let _ = asks.send(Job { tab, ask: .Some(.Extract { path: path.clone(), pages: pages.clone(), fresh, source: source.clone() }) }) }
+                .WindowMin => window.minimize()
+                .WindowMax => window.toggle_maximize()
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
-                .Open(path) => { let _ = asks.send(.Open(path.clone())) }
-                .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
-                .Read(pages) => { let _ = asks.send(.Read(pages.clone())) }
-                .Find { what, from } => { let _ = asks.send(.Find { what: what.clone(), from }) }
-                .Copy(s) => { let _ = asks.send(.Copy(s)) }
+                .ChoosePicture => { let _ = window.ask_file("Choose a picture", ["png", "jpg", "jpeg"]) }
+                .ReadPicture(path) => { let _ = asks.send(Job { tab, ask: .Some(.Picture(path.clone())) }) }
+                .Keep { initials, bytes } => {
+                    let kept = if data_folder() is .Some(folder) { keep_signature(folder, initials, bytes) } else { false }
+                    if !kept && !bytes.is_empty() && tabs.index_of(tab) == .Some(tabs.at) {
+                        let at = tabs.at
+                        tabs.list[at].reader.say(.Bad, "It could not be kept for the next time.", .None)
+                    }
+                }
+                .Open(path) => { let _ = asks.send(Job { tab, ask: .Some(.Open(path.clone())) }) }
+                .Draw { list, taken } => { let _ = asks.send(Job { tab, ask: .Some(.Draw { list: list.clone(), taken }) }) }
+                .Read(pages) => { let _ = asks.send(Job { tab, ask: .Some(.Read(pages.clone())) }) }
+                .Thumbs(list) => { let _ = asks.send(Job { tab, ask: .Some(.Thumbs(list.clone())) }) }
+                .Outline => { let _ = asks.send(Job { tab, ask: .Some(.Outline) }) }
+                .Find { what, from } => { let _ = asks.send(Job { tab, ask: .Some(.Find { what: what.clone(), from }) }) }
+                .Copy(s) => { let _ = asks.send(Job { tab, ask: .Some(.Copy(s)) }) }
+                .AskSave { title, name, kind } => {
+                    if !window.ask_save(title, name, [kind.clone()]) {
+                        if tabs.index_of(tab) is .Some(i) { tabs.list[i].reader.not_asked() }
+                    }
+                }
+                .Export(job) => { let _ = asks.send(Job { tab, ask: .Some(.Export(job.clone())) }) }
+                .Reveal(folder) => { let _ = ovel_window.open_folder(folder) }
+                .Blocks(page) => { let _ = asks.send(Job { tab, ask: .Some(.Blocks(page)) }) }
+                .Links(page) => { let _ = asks.send(Job { tab, ask: .Some(.Links(page)) }) }
+                .ChooseInsert => { let _ = window.ask_file("Insert pages from a file", ["pdf"]) }
+                .Follow(address) => {
+                    if !ovel_window.open_url(address) && tabs.index_of(tab) == .Some(tabs.at) {
+                        let at = tabs.at
+                        tabs.list[at].reader.say(.Bad, "The system could not open the link.", .None)
+                    }
+                }
                 .Clip(s) => { let _ = window.set_clipboard(s) }
-                .Paste => { if window.clipboard() is .Some(s) { reader.on_event(mut window.host, .Text(s)) } }
+                .Paste => { if window.clipboard() is .Some(s) { tabs.on_event(mut window.host, .Text(s)) } }
                 .Title(s) => window.set_title(s)
                 .OwnTheme { dark } => window.set_theme(if dark { .Dark } else { .Light })
                 .SystemTheme => window.set_theme(.System)
             }
         }
+        window.set_frame_areas(tabs.list[tabs.at].reader.frame_areas(window.host))
         let _ = window.frame()
         for e in window.poll(true) {
-            if e is .CloseRequest { return }
-            reader.on_event(mut window.host, e)
+            tabs.on_event(mut window.host, e)
         }
-        while told.try_recv() is .Ok(t) { reader.hear(mut window.host, move t) }
+        while told.try_recv() is .Ok(a) {
+            let Answer { tab, told: what } = move a
+            tabs.hear(mut window.host, tab, move what)
+        }
         let now = std.perf.now_ns()
         // The sleep before an event is no time that anything waited for.
         let dt = if window.host.ticking { (now - last).to_f32() / 1e9 } else { 0.0 }
-        window.host.ticking = reader.tick(mut window.host, dt)
+        let at = tabs.at
+        window.host.ticking = tabs.list[at].reader.tick(mut window.host, dt)
         last = now
     }
 }

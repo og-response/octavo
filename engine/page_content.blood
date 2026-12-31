@@ -1,0 +1,119 @@
+/// What a page holds besides the places of its characters: how the text looks,
+/// and its pictures. For programs that write a page in another format.
+namespace octavo
+
+/// How the letters of a stretch of text look.
+@derive(Copy, Eq, Show)
+pub struct LetterStyle {
+    /// The height of the font's em, in points.
+    pub size: f64
+    pub family: Family
+    pub bold: bool
+    pub italic: bool
+    /// The fill color, `0xRRGGBBAA`.
+    pub color: u32
+    /// Text that the page holds but does not draw, such as that over a scan.
+    pub hidden: bool
+    /// The direction of the line, clockwise: 0, 90, 180 or 270.
+    pub angle: u32
+}
+
+const PLAIN_LETTERS: LetterStyle = LetterStyle { size: 0.0, family: .Sans, bold: false, italic: false, color: 0x0000_00FF, hidden: false, angle: 0 }
+
+/// The letters from `from` up to the next run look like `style`.
+@derive(Copy, Eq, Show)
+pub struct StyleRun {
+    pub from: u64
+    pub style: LetterStyle
+}
+
+/// A picture of a page as it shows there, on white.
+pub struct PagePicture {
+    /// In points from the upper left corner of the page.
+    pub area: Rect
+    pub bitmap: Bitmap
+}
+
+pub struct PageContent {
+    pub text: PageText
+    pub styles: Vec<StyleRun>
+    /// In the order that the page draws them.
+    pub pictures: Vec<PagePicture>
+    /// How many of the pixels asked for the pictures took, also the ones that
+    /// showed nothing.
+    pub picture_pixels: u64
+}
+
+/// Pictures of one page.
+const MAX_PAGE_PICTURES: u64 = 256
+/// Times that the pictures of one page are looked at, so that a page which
+/// draws one a million times ends.
+const MAX_PICTURE_DRAWS: u64 = 1024
+/// Pixels of a source that count as one kept pixel.
+const SOURCE_PIXELS_PER_PAID: f64 = 16.0
+/// Pixels of one picture that is kept.
+const MAX_KEPT_PIXELS: f64 = 8_000_000.0
+/// Pixels for each point of a picture, 288 dots to the inch.
+const MAX_PICTURE_SCALE: f64 = 4.0
+/// Points. A picture with a side below this is a line or a dot.
+const MIN_PICTURE_SIDE: f64 = 2.0
+
+/// What page `index` says, how that looks, and its pictures as far as they
+/// fit in `picture_pixels` pixels altogether.
+pub fn Document.read_content(mut d: Document, index: u64, picture_pixels: u64) -> PageContent needs { SystemFonts } {
+    d.make_room()
+    d.painter.start(0, 0, d.to_picture(index, 1.0))
+    d.painter.reader.start(d.page_size(index))
+    d.painter.reader.pixels_left = picture_pixels
+    d.run_page(index)
+    let styles = std.mem.take(mut d.painter.reader.styles)
+    let pictures = std.mem.take(mut d.painter.reader.pictures)
+    let spent = picture_pixels - d.painter.reader.pixels_left
+    d.painter.reader.pixels_left = 0
+    PageContent { text: d.painter.reader.finish(), styles, pictures, picture_pixels: spent }
+}
+
+/// Keep the picture `id`, which the page shows now.
+fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) {
+    if p.reader.pixels_left == 0 || p.reader.pictures.len() >= MAX_PAGE_PICTURES || p.reader.draws >= MAX_PICTURE_DRAWS { return }
+    p.reader.draws += 1
+    let m = p.state.ctm
+    let xs = [m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c]
+    let ys = [m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d]
+    let area = Rect {
+        x0: xs[0].min(xs[1]).min(xs[2]).min(xs[3]).max(0.0)
+        y0: ys[0].min(ys[1]).min(ys[2]).min(ys[3]).max(0.0)
+        x1: xs[0].max(xs[1]).max(xs[2]).max(xs[3]).min(p.reader.width)
+        y1: ys[0].max(ys[1]).max(ys[2]).max(ys[3]).min(p.reader.height)
+    }
+    let (w, h) = (area.width(), area.height())
+    if !(w >= MIN_PICTURE_SIDE && h >= MIN_PICTURE_SIDE) { return }
+    // No finer than its own pixels.
+    let own_width = file.get_number(id, "Width") ?? 0.0
+    let own_height = file.get_number(id, "Height") ?? 0.0
+    let own = (own_width * own_height / (w * h)).sqrt()
+    let most = MAX_KEPT_PIXELS.min(p.reader.pixels_left.to_f64())
+    let scale = own.max(1.0).min(MAX_PICTURE_SCALE).min((most / (w * h)).sqrt()).min(MAX_SIDE / w.max(h))
+    let (width, height) = ((w * scale).floor().max(1.0).to_u32(), (h * scale).floor().max(1.0).to_u32())
+    // Every draw pays, seen or not: else a page can draw white for ever. A
+    // large source costs time to read however small it shows.
+    let cost = std.num.max(width.to_u64() * height.to_u64(), whole(own_width * own_height / SOURCE_PIXELS_PER_PAID))
+    p.reader.pixels_left -= std.num.min(cost, p.reader.pixels_left)
+    let canvas = std.mem.replace(mut p.canvas, Canvas.new(width, height))
+    let (ctm, clip) = (p.state.ctm, p.state.clip)
+    p.state.ctm = ctm.then(Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale })
+    p.state.clip = Clip { area: p.canvas.area(), mask: NO_MASK }
+    p.reader.on = false
+    p.draw_picture(mut file, id, resources, true)
+    p.reader.on = true
+    p.state.ctm = ctm
+    p.state.clip = clip
+    let bitmap = std.mem.replace(mut p.canvas, canvas).bitmap
+    // One that is all white, or that could not be drawn, shows nothing.
+    for px in bitmap.pixels {
+        if px != 0xFFFF_FFFF {
+            p.reader.pictures.push(PagePicture { area, bitmap })
+            return
+        }
+    }
+}

@@ -1,0 +1,163 @@
+/// Plain text, HTML and RTF.
+namespace octavo_export
+
+/// Paragraphs with an empty line between them, and a form feed between pages.
+fn write_text(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    pages.pictures = false
+    let written = 0u64
+    let first = true
+    while pages.take(mut doc)? is .Some(page) {
+        let out = std.bytes.Bytes.new()
+        if !first { out.push_str("\x0C") }
+        first = false
+        for b in page.blocks {
+            for s in paragraph_of(b) { out.push_str(s.text) }
+            out.push_str("\n\n")
+        }
+        put(file, mut written, out.view_of())?
+    }
+    false
+}
+
+const HTML_STYLE: str = "body{font-family:sans-serif;max-width:48em;margin:2em auto;padding:0 1em;line-height:1.4}section+section{border-top:1px solid #ccc;margin-top:2em;padding-top:1em}img{max-width:100%;height:auto}"
+
+fn write_html(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let written = 0u64
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>")
+    push_escaped(mut out, doc.title() ?? "")
+    out.push_str("</title>\n<style>")
+    out.push_str(HTML_STYLE)
+    out.push_str("</style>\n</head>\n<body>\n")
+    while pages.take(mut doc)? is .Some(page) {
+        out.push_str("<section>\n")
+        for b in page.blocks {
+            if b.picture is .Some(i) {
+                let picture = page.pictures[i]
+                let width = units(picture.area.width(), 4.0 / 3.0)
+                out.push_str("<p><img alt=\"\" width=\"$width\" src=\"data:image/png;base64,")
+                out.push_str(std.enc.base64_str(png(picture.bitmap, picture.bitmap.width.to_f64() / picture.area.width() * 72.0).view_of(), .Standard))
+                out.push_str("\"></p>\n")
+                put(file, mut written, out.view_of())?
+                out.clear()
+                continue
+            }
+            let tag = match b.heading {
+                1 => "h1"
+                2 => "h2"
+                3 => "h3"
+                _ => "p"
+            }
+            out.push_str("<$tag dir=\"auto\">")
+            for s in paragraph_of(b) {
+                let bold = s.style.bold && b.heading == 0
+                let color = ink(s.style.color)
+                if bold { out.push_str("<b>") }
+                if s.style.italic { out.push_str("<i>") }
+                if color is .Some(c) { out.push_str("<span style=\"color:#${hex_color(c)}\">") }
+                push_escaped(mut out, s.text)
+                if color is .Some(_) { out.push_str("</span>") }
+                if s.style.italic { out.push_str("</i>") }
+                if bold { out.push_str("</b>") }
+            }
+            out.push_str("</$tag>\n")
+        }
+        out.push_str("</section>\n")
+        put(file, mut written, out.view_of())?
+        out.clear()
+    }
+    out.push_str("</body>\n</html>\n")
+    put(file, mut written, out.view_of())?
+    pages.left_out
+}
+
+/// Text for RTF, which is ASCII: other signs by their UTF-16 numbers.
+fn push_rtf(mut out: std.bytes.Bytes, text: str) {
+    for c in text.chars() {
+        let u: u32 = c
+        match c {
+            '\\' => out.push_str("\\\\")
+            '{' => out.push_str("\\{")
+            '}' => out.push_str("\\}")
+            '\t' => out.push_str("\\tab ")
+            _ if u >= 0x20 && u < 0x7F => out.push_byte(u.to_u8())
+            _ if u < 0x20 => {}
+            _ if u < 0x10000 => push_utf16(mut out, u)
+            _ => {
+                push_utf16(mut out, 0xD800 + ((u - 0x10000) >> 10))
+                push_utf16(mut out, 0xDC00 + ((u - 0x10000) & 0x3FF))
+            }
+        }
+    }
+}
+
+fn push_utf16(mut out: std.bytes.Bytes, unit: u32) {
+    // The number is signed, and a sign for readers that skip it follows.
+    let n = unit.to_i64()
+    out.push_str("\\u")
+    out.push_i64(if n > 0x7FFF { n - 0x10000 } else { n })
+    out.push_str("?")
+}
+
+fn write_rtf(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let written = 0u64
+    let out = std.bytes.Bytes.new()
+    let size = doc.page_size(pages.next)
+    let (width, height) = (units(size.width.min(1584.0), 20.0), units(size.height.min(1584.0), 20.0))
+    out.push_str("{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\n{\\fonttbl{\\f0\\froman Times New Roman;}{\\f1\\fswiss Arial;}{\\f2\\fmodern Courier New;}}\n")
+    out.push_str("{\\stylesheet{\\s0 Normal;}{\\s1\\outlinelevel0\\b heading 1;}{\\s2\\outlinelevel1\\b heading 2;}{\\s3\\outlinelevel2\\b heading 3;}}\n")
+    out.push_str("\\paperw$width\\paperh$height\\margl720\\margr720\\margt720\\margb720\n")
+    let first = true
+    while pages.take(mut doc)? is .Some(page) {
+        if !first { out.push_str("\\page\n") }
+        first = false
+        for b in page.blocks {
+            if b.picture is .Some(i) {
+                push_rtf_picture(mut out, page.pictures[i], (size.width - 72.0).max(36.0))
+                put(file, mut written, out.view_of())?
+                out.clear()
+                continue
+            }
+            out.push_str("\\pard\\plain")
+            if b.heading > 0 { out.push_str("\\s${b.heading}\\outlinelevel${b.heading - 1}\\keepn") }
+            out.push_str("\\sa120 ")
+            for s in paragraph_of(b) {
+                let font: u32 = match s.style.family {
+                    .Serif => 0
+                    .Mono => 2
+                    _ => 1
+                }
+                out.push_str("{\\f$font\\fs${units(text_size(s.style.size), 2.0)}")
+                if s.style.bold || b.heading > 0 { out.push_str("\\b") }
+                if s.style.italic { out.push_str("\\i") }
+                out.push_str(" ")
+                push_rtf(mut out, s.text)
+                out.push_str("}")
+            }
+            out.push_str("\\par\n")
+        }
+        put(file, mut written, out.view_of())?
+        out.clear()
+    }
+    out.push_str("}\n")
+    put(file, mut written, out.view_of())?
+    pages.left_out
+}
+
+/// A size of text that word processors take.
+fn text_size(size: f64) -> f64 { size.max(1.0).min(400.0) }
+
+fn push_rtf_picture(mut out: std.bytes.Bytes, picture: octavo.PagePicture, most_width: f64) {
+    let shrink = (most_width / picture.area.width()).min(1.0)
+    let b = picture.bitmap
+    out.push_str("\\pard\\plain{\\pict\\pngblip\\picw${b.width}\\pich${b.height}\\picwgoal${units(picture.area.width() * shrink, 20.0)}\\pichgoal${units(picture.area.height() * shrink, 20.0)}\n")
+    let data = png(b, b.width.to_f64() / picture.area.width() * 72.0)
+    let at = 0u64
+    while at < data.len() {
+        let end = std.num.min(at + 64, data.len())
+        out.push_str(std.enc.hex_str(data.view_of()[at..end]))
+        out.push_str("\n")
+        at = end
+    }
+    out.push_str("}\\par\n")
+}

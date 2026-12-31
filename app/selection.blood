@@ -67,7 +67,7 @@ fn Reader.point_on_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32)
     let page = r.sheets.page_at(r.y + (y - BAR).to_f64())
     let (left, top) = r.corner(host, page)
     let scale = r.sheets.scale() * px
-    (page, (x.to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
+    (page, ((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
 }
 
 /// The text of `unit` at a point of the window. `.None` until the page is read.
@@ -154,9 +154,9 @@ fn Reader.read_pages(mut r: Reader, first: u64, last: u64) {
     }
 }
 
-const SELECTED: u32 = 0x2F6FDE55
-const FOUND: u32 = 0xFFC21D5C
-const FOUND_NOW: u32 = 0xFF860080
+const SELECTED: u32 = 0xDC1F3A50
+const FOUND: u32 = 0xDC1F3A34
+const FOUND_NOW: u32 = 0xDC1F3A80
 
 /// Put the marks over the pages.
 fn Reader.place_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
@@ -188,7 +188,7 @@ fn Reader.mark(r: Reader, mut host: ovel.host.HeadlessHost, t: PageWords, run: o
         let height = ((b.y1 - b.y0) * scale).to_f32()
         if y + height < BAR || y > h { continue }
         let id = r.n.marks[used]
-        let _ = host.tree.set_rect(id, (left / px + b.x0 * scale).to_f32(), y, ((b.x1 - b.x0) * scale).to_f32(), height)
+        let _ = host.tree.set_rect(id, r.view_start(host) + (left / px + b.x0 * scale).to_f32(), y, ((b.x1 - b.x0) * scale).to_f32(), height)
         host.tree.set_bg(id, color)
         host.tree.set_visible(id, true)
         used += 1

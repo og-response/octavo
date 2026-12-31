@@ -8,6 +8,8 @@ const SLOTS: u64 = 48
 @derive(Copy)
 struct Slot {
     page: u64
+    /// The shadow under the paper.
+    shade: u32
     paper: u32
     sheet: u32
     image: u32
@@ -25,10 +27,19 @@ struct Nodes {
     slots: Vec<Slot>
     marks: Vec<u32>
     thumb: u32
+    /// The one row of menus and tabs.
     bar: u32
     line: u32
-    open: Key
-    title: u32
+    mark_plate: u32
+    mark_icon: u32
+    sep: u32
+    /// The buttons of a window without the title bar of the system.
+    min_key: Key
+    max_key: Key
+    close_key: Key
+    /// The bar of pages and zoom under the page.
+    dock: u32
+    dock_line: u32
     back: Key
     forward: Key
     field: ovel.controls.TextInput
@@ -47,12 +58,68 @@ struct Nodes {
     hit_after: Key
     close: Key
     /// What stands in the middle while there are no pages.
+    motif: Motif
+    insp: InspNodes
     say: u32
     why: u32
     choose: u32
     menu: ovel.pickers.Menu
     tip: ovel.controls.Tooltip
     ring: ovel.controls.FocusRing
+    /// Eases the tint of the buttons under the pointer and while pressed.
+    touch: ovel.motion.Touch
+    /// The words on the button of the search.
+    find_box: u32
+    find_word: u32
+    find_keys: u32
+    /// The rail of modes at the left.
+    rail: u32
+    rail_line: u32
+    modes: Vec<ModeKey>
+    bookmarks: Key
+    thumbnails: Key
+    fit: Key
+    /// The column beside the pages.
+    side_back: u32
+    side_line: u32
+    seg: u32
+    seg_pill: u32
+    heading: u32
+    other: u32
+    grid: ovel.surfaces.VirtualGrid
+    /// Above each eight pages: which they are, and a rule.
+    groups: Vec<(u32, u32)>
+    toc: Contents
+    toc_note: u32
+    tools: Tools
+    notice: NoticeNodes
+    /// The buttons of the bar that show once there are changes.
+    store: Key
+    undo: Key
+    redo: Key
+    ask: Ask3
+    /// The question whether a signed file may lose its signature.
+    erase: Ask3
+    address_back: u32
+    address: u32
+    drop_line: u32
+    /// The sides of the frame around a picked item.
+    frame: Vec<u32>
+    writer: ovel.controls.TextInput
+    sign: SignNodes
+    form: FormNodes
+    strip: Strip
+    tops: Vec<Top>
+    card: Card
+    palette: Palette
+    move_key: Key
+    style: StyleNodes
+    org: OrgNodes
+    /// The sides of the boxes around text blocks and links.
+    parts: Vec<u32>
+    /// The light red over the block that is picked.
+    part_fill: u32
+    dialog: DialogNodes
 }
 
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
@@ -66,11 +133,11 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let layer = t.add_scroll_layer(view)
     let slots = Vec.with_capacity<Slot>(SLOTS)
     for _ in 0..SLOTS {
+        let shade = soft_node(mut t, view, layer, theme.shadow, 14.0)
         let paper = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, 0)
         let sheet = t.add_node(view, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, 1.0, 1.0, 0, 0xFFFFFFFF)
-        t.set_visible(paper, false)
-        t.set_visible(sheet, false)
-        slots.push(Slot { page: NO_PAGE, paper, sheet, image: ovel.image.NO_IMAGE, shows: NO_WANT })
+        for id in [shade, paper, sheet] { t.set_visible(id, false) }
+        slots.push(Slot { page: NO_PAGE, shade, paper, sheet, image: ovel.image.NO_IMAGE, shows: NO_WANT })
     }
     let marks = Vec.with_capacity<u32>(MARKS)
     for _ in 0..MARKS {
@@ -78,38 +145,149 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
         t.set_visible(mark, false)
         marks.push(mark)
     }
-    let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
+    let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, faded(theme.text_muted, 0xB0), 0)
     t.set_radius(thumb, 1.5)
-    let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
-    let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR - 0.5, 1.0, 0.5, theme.border, theme.text)
-    let open = key(mut t, theme, ovel.icons.FOLDER, "Open a file (Ctrl+O)")
-    let title = note(mut t, theme.text)
-    let back = key(mut t, theme, ovel.icons.CHEVRON_UP, "Page before")
-    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 22.0)
-    let count = note(mut t, theme.text_muted)
-    let forward = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next page")
-    let smaller = key(mut t, theme, ovel.icons.MINUS, "Smaller (Ctrl+-)")
-    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 26.0, BUTTON, 0, theme.text)
+    let dock = plate(mut t, theme.surface, 0.0)
+    let dock_line = plate(mut t, theme.border, 0.0)
+    let side_back = plate(mut t, theme.surface, 0.0)
+    let side_line = plate(mut t, theme.border, 0.0)
+    let seg = plate(mut t, theme.bg, 4.0)
+    t.set_edge(seg, theme.border)
+    let seg_pill = plate(mut t, chosen_tint(theme), 3.0)
+    t.set_edge(seg_pill, faded(theme.accent, 0x70))
+    // Both make their rows now, for as high a window as there may be and with
+    // the lowest cells: rows made later would lie over the menu and the search.
+    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 3.0, TALLEST, 2, 80.0, 0)
+    let groups: Vec<(u32, u32)> = []
+    for _ in 0..GROUPS {
+        let label = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
+        let rule = plate(mut t, theme.border, 0.0)
+        for id in [label, rule] { t.set_visible(id, false) }
+        groups.push((label, rule))
+    }
+    t.set_bg(grid.tint, theme.surface)
+    t.set_bg(grid.view(), theme.surface)
+    let toc = contents(mut t, theme)
+    let toc_note = note(mut t, theme.text_muted)
+    let heading = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, LITTLE)
+    let other = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
+    let bookmarks = key(mut t, theme, "", "Bookmarks")
+    t.set_path(bookmarks.icon, bookmark_sign())
+    let thumbnails = key(mut t, theme, "", "Page thumbnails")
+    t.set_path(thumbnails.icon, pages_sign())
+    let palette = palette_nodes(mut t, theme)
+    // The one button that a narrow bar has for the two.
+    let move_key = key(mut t, theme, I_MOVE, "Move: drag to scroll")
+    let back = key(mut t, theme, I_LEFT, "Page before")
+    t.set_path(back.icon, icon_path(I_LEFT, 9.0))
+    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 23.0)
+    t.set_bg(field.box_id, theme.bg)
+    let count = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, 1.0)
+    let forward = key(mut t, theme, I_RIGHT, "Next page")
+    t.set_path(forward.icon, icon_path(I_RIGHT, 9.0))
+    let smaller = key(mut t, theme, I_MINUS, "Smaller (Ctrl+-)")
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 24.0, 14.0, 0, theme.text)
     t.set_radius(zoom, theme.radius)
-    let larger = key(mut t, theme, ovel.icons.PLUS, "Larger (Ctrl++)")
-    let search = key(mut t, theme, ovel.icons.SEARCH, "Find (Ctrl+F)")
-    let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
+    let larger = key(mut t, theme, I_PLUS, "Larger (Ctrl++)")
+    let fit = key(mut t, theme, I_FIT, "Fit width or page")
+    let rail = plate(mut t, theme.surface, 0.0)
+    let rail_line = plate(mut t, theme.border, 0.0)
+    let modes = rail_nodes(mut t, theme)
+    // After the rail, so that the panel lies over nothing of it.
+    let tools = tools(mut t, theme)
+    let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
+    let line = plate(mut t, theme.border, 0.0)
+    let mark_plate = plate(mut t, theme.surface_alt, 3.5)
+    t.set_sheen(mark_plate, theme.sheen)
+    let mark_icon = icon(mut t, NONE, 0, I_FOLDS, 9.0, theme.accent)
+    // Over the mark, which is what it looks like.
+    tools.toggle = key(mut t, theme, "", "Tools (Ctrl+E)")
+    let words = top_words(mut t, theme)
+    let sep = plate(mut t, theme.border, 0.0)
+    let strip = strip_nodes(mut t, theme)
+    // The field that the button of the search looks like.
+    let find_box = plate(mut t, theme.bg, 4.0)
+    t.set_edge(find_box, theme.border)
+    let search = key(mut t, theme, I_SEARCH, "Find in the document (Ctrl+F)")
+    let _ = t.set_rect(search.node, 0.0, 0.0, FIND_W, BUTTON)
+    let find_word = words_node(mut t, search.node, 0, theme.text_muted, ovel.core.FONT_UI, 1.0)
+    let find_keys = words_node(mut t, search.node, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
+    let light = key(mut t, theme, if theme.bg == theme_of(true).bg { I_SUN } else { I_MOON }, "Light or dark")
+    let store = key(mut t, theme, I_SAVE, "Save (Ctrl+S)")
+    let undo = key(mut t, theme, I_UNDO, "Undo (Ctrl+Z)")
+    let redo = key(mut t, theme, I_REDO, "Redo (Ctrl+Y)")
+    let min_key = key(mut t, theme, I_MIN, "Minimize")
+    let max_key = key(mut t, theme, I_MAX, "Maximize")
+    let close_key = key(mut t, theme, I_CLOSE, "Close")
+    for id in [min_key.node, max_key.node, close_key.node] { t.set_radius(id, 0.0) }
+    let motif = motif(mut t, theme)
     let say = note(mut t, theme.text)
+    t.set_face(say, ovel.core.FONT_TITLE)
     let why = note(mut t, theme.text_muted)
-    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 70.0, 16.0).node_id
-    t.set_fg(choose, ON_ACCENT)
-    let panel_edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(panel_edge, theme.radius + 0.5)
-    let panel = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(panel, theme.radius)
+    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 76.0, 18.0).node_id
+    t.set_fg(choose, theme.accent_ink())
+    let panel = plate(mut t, theme.surface, 0.0)
+    let panel_edge = plate(mut t, theme.border, 0.0)
     let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
     let says = note(mut t, theme.text_muted)
-    let hit_before = key(mut t, theme, ovel.icons.CHEVRON_UP, "Match before (Shift+F3)")
-    let hit_after = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next match (F3)")
-    let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
+    let hit_before = key(mut t, theme, I_UP, "Match before (Shift+F3)")
+    let hit_after = key(mut t, theme, I_DOWN, "Next match (F3)")
+    let close = key(mut t, theme, I_CLOSE, "Close (Esc)")
+    // Under the colors and sizes, which stand on it.
+    let insp = insp_nodes(mut t, theme)
+    let style = style_nodes(mut t, theme)
+    let notice = notice_nodes(mut t, theme)
+    let drop_line = drop_line_node(mut t, theme)
+    let frame: Vec<u32> = []
+    for _ in 0..4 {
+        let side = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
+        t.set_visible(side, false)
+        frame.push(side)
+    }
+    let part_fill = plate(mut t, faded(theme.accent, 0x16), 0.0)
+    t.set_visible(part_fill, false)
+    let parts: Vec<u32> = []
+    for _ in 0..PART_SIDES {
+        let side = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
+        t.set_visible(side, false)
+        parts.push(side)
+    }
+    let writer = ovel.controls.text_input(mut t, NONE, 0, theme, "Type here", 0.0, 0.0, WRITER_W)
+    for id in writer.box_id..=writer.caret { t.set_visible(id, false) }
+    let form = form_nodes(mut t, theme)
+    let org = org_nodes(mut t, theme)
+    let dialog = dialog_nodes(mut t, theme)
+    let sign = sign_nodes(mut t, theme)
+    let address_back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(address_back, theme.radius)
+    let address = note(mut t, theme.text)
+    for id in [address_back, address] { t.set_visible(id, false) }
+    let ask = confirm_nodes(mut t, theme, ["Save", "× Don't save", "Cancel"], [42.0, 62.0, 48.0], 1)
+    let erase = confirm_nodes(mut t, theme, ["× Erase it", "Keep it", "Cancel"], [52.0, 48.0, 48.0], 0)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
-    menu.popup.hot_bg = theme.surface_alt
+    let card = card_nodes(mut t, theme)
+    let tops = top_menus(mut t, theme, words)
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
-    Nodes { view, slots, marks, thumb, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring }
+    let touch = ovel.motion.touch(theme)
+    for id in [bookmarks.node, thumbnails.node, fit.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose, min_key.node, max_key.node, close_key.node, palette.select, palette.hand, move_key.node] { touch.add(t, id) }
+    for m in modes { touch.add(t, m.node) }
+    toc.list.add_touch(t, mut touch)
+    for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
+    for row in tools.rows { touch.add(t, row.node) }
+    for id in [notice.show, notice.shut.node, store.node, undo.node, redo.node, ask.save, ask.drop, ask.cancel, erase.save, erase.drop, erase.cancel] { touch.add(t, id) }
+    for id in sign.buttons() { touch.add(t, id) }
+    for (word, _) in words { touch.add(t, word) }
+    for c in strip.chips {
+        touch.add(t, c.node)
+        touch.add(t, c.cross)
+    }
+    touch.add(t, strip.add.node)
+    touch.add(t, card.shut)
+    for k in org.keys { touch.add(t, k.node) }
+    touch.add(t, org.done)
+    for id in style.swatches { touch.add(t, id) }
+    for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
+    for id in dialog.buttons() { touch.add(t, id) }
+    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, move_key, style, org }
 }

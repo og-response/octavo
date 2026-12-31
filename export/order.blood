@@ -1,0 +1,105 @@
+/// The order in which a page is read: columns one after the other, and what
+/// spans them in its place between.
+namespace octavo_export
+
+/// A picture that covers more of its page than this lies behind the text.
+const BACKGROUND: f64 = 0.6
+const MAX_CUTS: u64 = 24
+
+fn in_reading_order(move blocks: Vec<Block>, size: octavo.PageSize, body: f64) -> Vec<Block> {
+    if blocks.len() > MAX_ORDERED { return blocks }
+    let order: Vec<u64> = []
+    let rest: Vec<u64> = []
+    // Text that runs up or down stands in a margin, and is read last.
+    let turned: Vec<u64> = []
+    for i in 0..blocks.len() {
+        let a = blocks[i].area
+        if blocks[i].picture is .Some(_) && a.width() * a.height() > size.width * size.height * BACKGROUND { order.push(i) } else if is_turned(blocks[i]) { turned.push(i) } else { rest.push(i) }
+    }
+    cut(blocks, move rest, body, 0, mut order)
+    for i in turned { order.push(i) }
+    let slots: Vec<Option<Block>> = []
+    for b in move blocks { slots.push(.Some(move b)) }
+    let out: Vec<Block> = []
+    for i in order { if std.mem.replace(mut slots[i], .None) is .Some(b) { out.push(move b) } }
+    out
+}
+
+fn is_turned(b: Block) -> bool { b.picture is .None && b.lines[0].angle != 0 }
+
+/// Put `items` into `out`: by columns when they stand in some, else by the
+/// bands that no block crosses, else from the top.
+fn cut(blocks: Vec<Block>, move items: Vec<u64>, body: f64, depth: u64, mut out: Vec<u64>) {
+    if items.len() > 1 && depth < MAX_CUTS {
+        let columns = grouped(blocks, items, body * 0.8, true)
+        if columns.len() > 1 && all_wide(blocks, columns, body) {
+            for c in move columns { cut(blocks, move c, body, depth + 1, mut out) }
+            return
+        }
+        // Bands next to each other stay together while a gutter goes through both.
+        let bands = grouped(blocks, items, 0.0, false)
+        if bands.len() > 1 {
+            let joined: Vec<Vec<u64>> = []
+            let open: Vec<u64> = []
+            for band in move bands {
+                if !open.is_empty() {
+                    let both = open.clone()
+                    for i in band { both.push(i) }
+                    if grouped(blocks, both, body * 0.8, true).len() > 1 {
+                        open = move both
+                        continue
+                    }
+                    joined.push(std.mem.take(mut open))
+                }
+                open = move band
+            }
+            joined.push(move open)
+            if joined.len() > 1 {
+                for g in move joined { cut(blocks, move g, body, depth + 1, mut out) }
+                return
+            }
+        }
+    }
+    items.sort_by { a, b => from_the_top(blocks[a].area, blocks[b].area) }
+    for i in items { out.push(i) }
+}
+
+fn from_the_top(a: octavo.Rect, b: octavo.Rect) -> Ordering {
+    if middle(a) < b.y0 { return .Less }
+    if middle(b) < a.y0 { return .Greater }
+    if a.x0 < b.x0 { .Less } else if a.x0 > b.x0 { .Greater } else { .Equal }
+}
+
+/// `items` in groups that have `room` or more between them, from left to right
+/// or from the top.
+fn grouped(blocks: Vec<Block>, items: Vec<u64>, room: f64, across: bool) -> Vec<Vec<u64>> {
+    let spans: Vec<(f64, f64, u64)> = []
+    for i in items {
+        let a = blocks[i].area
+        spans.push(if across { (a.x0, a.x1, i) } else { (a.y0, a.y1, i) })
+    }
+    spans.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let groups: Vec<Vec<u64>> = []
+    let end = 0.0
+    for (from, to, i) in spans {
+        if groups.is_empty() || from > end + room { groups.push([]) }
+        groups[groups.len() - 1].push(i)
+        end = if groups[groups.len() - 1].len() == 1 { to } else { end.max(to) }
+    }
+    groups
+}
+
+/// Whether groups are columns of text and not the cells of a table: each has
+/// some lines and is as wide as some words.
+fn all_wide(blocks: Vec<Block>, groups: Vec<Vec<u64>>, body: f64) -> bool {
+    for g in groups {
+        let lines = 0u64
+        let area = blocks[g[0]].area
+        for i in g {
+            area = around(area, blocks[i].area)
+            lines += if blocks[i].picture is .Some(_) { 3 } else { blocks[i].lines.len() }
+        }
+        if lines < 3 || area.width() < body * 8.0 { return false }
+    }
+    true
+}

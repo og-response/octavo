@@ -1,0 +1,304 @@
+/// The reader's side of changes: the edit tool, the keys for it, saving, and
+/// the question before changes are lost.
+namespace octavo_app
+
+/// What waits for a save, or for the answer to the question.
+@derive(Eq, Show)
+enum After {
+    Quit
+    Open(str)
+}
+
+fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
+    let pages = r.targets()
+    let many = pages.len() > 1
+    let page = if pages.is_empty() { 0 } else { pages[0] }
+    let count = r.sheets.sizes.len()
+    let rows: Vec<Entry> = [
+        head("Add"),
+        putting(r, .Text, .Words, "Add text"),
+        putting(r, .Image, .Picture, "Add image"),
+        gap(),
+        head("Change"),
+        lit(keyed(.EditText, .Words, "Edit text", "", true), r.mode == .Text),
+        lit(keyed(.EditLinks, .Web, "Links", "", true), r.mode == .Links),
+        keyed(.Watermark, .Pen, "Watermark…", "", true),
+        keyed(.Running, .Lines, "Header and footer…", "", true),
+        keyed(.Unmark(true), .Remove, "Remove watermark", "", true),
+        keyed(.Unmark(false), .Remove, "Remove header, footer", "", true),
+        gap(),
+        head("This page"),
+    ]
+    for d in [Deed.Turn(false), Deed.Turn(true), Deed.Blank, Deed.Extract, Deed.Remove] {
+        rows.push(keyed(d, deed_sign(d), if d == .Remove { "Delete page" } else { deed_name(d) }, "", r.deed_can(d)))
+    }
+    rows.push(gap())
+    rows.push(head("Order"))
+    rows.push(keyed(.Combine, .Document, "Insert from a file…", "", true))
+    rows.push(keyed(.Shift(false), .Up, "Move page up", if page == 0 { "First page" } else { "" }, !many && page > 0))
+    rows.push(keyed(.Shift(true), .Down, "Move page down", if page + 1 >= count { "Last page" } else { "" }, !many && page + 1 < count))
+    r.item_rows(mut rows)
+    if r.changing { for i in 0..rows.len() { rows[i].enabled = false } }
+    rows
+}
+
+fn lit(move e: Entry, on: bool) -> Entry {
+    let out = move e
+    out.lit = on
+    out
+}
+
+fn keyed(deed: Deed, sign: Sign, label: str, tail: str, enabled: bool) -> Entry {
+    Entry { deed, sign, label: label.clone(), tail: tail.clone(), enabled, lit: false }
+}
+
+/// The pages that the page deeds are for: the marked ones, or the one that
+/// one reads. The grid shows what is picked, so there it is the marks only.
+fn Reader.targets(r: Reader) -> Vec<u64> {
+    if !r.marks.is_empty() { return [p for p in r.marks] }
+    if r.has_pages() && !r.organizing { [r.at] } else { [] }
+}
+
+/// Ask the worker for a change.
+fn Reader.change(mut r: Reader, move change: Change) {
+    if !r.has_pages() { return }
+    r.apply_here(change)
+    r.ask_worker(.Change(change))
+}
+
+fn Reader.rotate_pages(mut r: Reader, right: bool) {
+    let pages = r.targets()
+    if !pages.is_empty() { r.change(.Rotate { pages, degrees: if right { 90 } else { -90 } }) }
+}
+
+fn Reader.delete_pages(mut r: Reader) {
+    let pages = r.targets()
+    if !pages.is_empty() { r.change(.Delete(pages)) }
+}
+
+/// A blank page after the one that one reads, or after the last picked one of
+/// the grid.
+fn Reader.insert_blank(mut r: Reader) {
+    let pages = r.targets()
+    if !r.organizing { return r.change(.InsertBlank(r.at + 1)) }
+    if !pages.is_empty() { r.change(.InsertBlank(pages[pages.len() - 1] + 1)) }
+}
+
+/// Move the page one reads, or the marked one, one place up or down.
+fn Reader.shift_page(mut r: Reader, down: bool) {
+    let pages = r.targets()
+    if pages.is_empty() { return }
+    let page = pages[0]
+    if down && page + 1 < r.sheets.sizes.len() { r.change(.Move { from: page, to: page + 1 }) }
+    if !down && page > 0 { r.change(.Move { from: page, to: page - 1 }) }
+}
+
+fn Reader.extract_pages(mut r: Reader) {
+    if !r.has_pages() || r.exporting { return }
+    let pages = r.targets()
+    if pages.is_empty() { return }
+    let what = if pages.len() == 1 { "page-${pages[0] + 1}" } else { "pages" }
+    r.ask_save(.Extract(pages), "Extract pages", "${stem_of(r.name)}-$what.pdf", "pdf")
+}
+
+fn Reader.undo(mut r: Reader) {
+    // Behind a change there will be something to take back.
+    if r.can_undo || r.changing { r.ask_worker(.Undo) }
+}
+
+fn Reader.redo(mut r: Reader) {
+    if r.can_redo || r.changing { r.ask_worker(.Redo) }
+}
+
+fn Reader.save(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.end_writing(mut host, true)
+    if !r.has_pages() || !r.unsaved() { return }
+    if r.saving {
+        r.save_again = true
+        return
+    }
+    r.saving = true
+    r.ask_worker(.Save { path: r.path.clone(), fresh: false, flatten: r.flatten })
+}
+
+fn Reader.save_as(mut r: Reader) {
+    if !r.has_pages() || r.saving { return }
+    r.ask_save(.SaveAs, "Save as", r.name.clone(), "pdf")
+}
+
+/// Changes that are not in the file, or may become some.
+fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing || !r.queue.is_empty() }
+
+/// Close or open once what is being written is written.
+fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
+    r.after = .Some(after)
+    r.keeping = false
+    r.discard = false
+    r.say(.Busy, say, .None)
+}
+
+/// The window is asked to close.
+fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    // The question about the signature is answered first.
+    if r.erase_ask is .Some(_) { return }
+    // A text that is still being typed counts, once it is on its page.
+    r.end_writing(mut host, true)
+    if r.after == .Some(.Quit) {
+        // A second request gives up an export, never a save or a change.
+        if !r.saving && (r.discard || !r.unsaved()) { return r.wishes.push(.Quit) }
+        if r.keeping || r.discard { return }
+    }
+    if r.unsaved() { return r.confirm_first(mut host, .Quit) }
+    if r.saving || r.exporting { return r.wait_for(.Quit, "Closing when this is written…") }
+    r.wishes.push(.Quit)
+}
+
+/// Another file is to be opened.
+fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
+    r.end_writing(mut host, true)
+    if r.unsaved() { return r.confirm_first(mut host, .Open(path.clone())) }
+    if r.saving || r.exporting { return r.wait_for(.Open(path.clone()), "Opening when this is written…") }
+    r.open(mut host, path)
+}
+
+fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
+    r.confirm = .Some(after.clone())
+    r.card = .None
+    r.dialog = .None
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_confirm(mut host)
+    host.input.focus(r.n.ask.save)
+}
+
+fn Reader.go_after(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
+    match after {
+        .Quit => r.wishes.push(.Quit)
+        .Open(path) => r.open(mut host, path)
+    }
+}
+
+/// Button `which` of the question: 0 saves, 1 drops the changes, 2 goes back.
+fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
+    let .Some(after) = std.mem.replace(mut r.confirm, .None) else { return }
+    host.input.focus(NONE)
+    if which > 1 {
+        r.after = .None
+        return
+    }
+    // A text that is still typed is dropped with the rest, not sent again.
+    if which == 1 { r.end_writing(mut host, false) }
+    r.after = .Some(after)
+    r.keeping = which == 0
+    r.discard = which == 1
+    r.proceed(mut host)
+}
+
+/// Take what the worker says about a change.
+fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: Changed) {
+    r.changing = false
+    let by = std.mem.replace(mut r.flying, .None)
+    r.can_undo = c.can_undo
+    r.can_redo = c.can_redo
+    r.removed = c.removed
+    r.forget_lists()
+    r.set_dirty(c.dirty)
+    r.stamp = c.stamp
+    let page = r.at
+    let under = r.y - r.sheets.top(std.num.min(page, r.sheets.sizes.len() - 1))
+    let zoom = r.sheets.zoom
+    let at_field = if r.field_at is .Some(at) && at.field < r.fields.len() { r.fields[at.field].name.clone() } else { "" }
+    r.items = c.items.clone()
+    r.fields = c.fields.clone()
+    // What was picked meanwhile stays picked.
+    // A drawing is not picked: the next stroke is to start anywhere.
+    if c.chosen != 0 && r.picked == 0 && r.placing != .Some(.Draw) { r.picked = c.chosen }
+    let Changed { sizes, show, .. } = move c
+    // In the grid the pages that were picked stay picked, where they are now.
+    let picked: Vec<u64> = if !r.organizing { [] } else if by is .Some(.Rotate { pages, .. }) { [p for p in pages] } else if by is .Some(.Move { to, .. }) { [to] } else { [] }
+    let same_pages = show is .None && sizes == r.sheets.sizes && !(by is .Some(.Delete(_) | .Move { .. } | .InsertBlank(_)))
+    r.sheets = Sheets.new(move sizes)
+    r.sheets.zoom = zoom
+    let last = r.sheets.sizes.len() - 1
+    r.at = std.num.min(page, last)
+    // An undo or a redo may have moved pages in any way.
+    if !same_pages || by is .None { r.follow_pages(by) }
+    for wish in std.mem.take(mut r.queue) {
+        if wish is .Change(change) { r.apply_here(change) }
+        r.queue.push(wish.clone())
+    }
+    r.follow_fields(mut host, at_field, by, same_pages)
+    if !same_pages {
+        r.marks.clear()
+        r.hold = .None
+    }
+    r.texts.clear()
+    r.reading.clear()
+    r.asked.clear()
+    r.thumbs_asked.clear()
+    r.selection = .None
+    r.grasp = .None
+    if r.find.open { r.close_find(mut host) }
+    if !same_pages { r.drop_outline(mut host) }
+    if r.organizing {
+        // The numbers of the pages may mean other pages now.
+        for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
+        r.thumbs.clear()
+        r.marks = picked
+        r.org_drag = .None
+    }
+    r.side_ready = false
+    r.refit(host)
+    r.scroll_to(host, r.x, r.sheets.top(r.at) + under)
+    // Only a change that is somewhere else moves the view.
+    if show is .Some(p) && p != page { r.go_to(host, std.num.min(p, last)) }
+    r.drain()
+}
+
+/// Keep the field that the keys are on, its list and what is typed, where
+/// they are now.
+fn Reader.follow_fields(mut r: Reader, mut host: ovel.host.HeadlessHost, at_field: str, by: Option<Change>, same_pages: bool) {
+    if r.field_at is .Some(at) {
+        let found: Option<BoxAt> = .None
+        for i in 0..r.fields.len() {
+            if r.fields[i].name == at_field && at.widget < r.fields[i].widgets.len() { found = .Some(BoxAt { field: i, widget: at.widget }) }
+        }
+        r.field_at = found
+        if found != .Some(at) { r.choosing = .None }
+    }
+    let .Some(w) = std.mem.replace(mut r.writing, .None) else { return }
+    let now = w.clone()
+    if !same_pages { now.page = kept_page(now.page, by, r.sheets.sizes.len() - 1) }
+    if !w.field.is_empty() {
+        let found = false
+        for f in r.fields {
+            if f.name != w.field || f.widgets.is_empty() { continue }
+            let k = if r.field_at is .Some(at) && at.widget < f.widgets.len() { at.widget } else { 0 }
+            now.page = f.widgets[k].page
+            now.x = f.widgets[k].rect.x0
+            now.y = f.widgets[k].rect.y0
+            found = true
+        }
+        if !found {
+            if host.input.focused == r.n.writer.box_id { host.input.focus(NONE) }
+            r.say(.Bad, "The field that was typed in is gone: ${r.n.writer.content()}", .None)
+            return
+        }
+    }
+    r.writing = .Some(now)
+}
+
+fn Reader.hear_saved(mut r: Reader, path: str) {
+    r.saving = false
+    r.path = path.clone()
+    r.name = name_of(path)
+    r.set_dirty(false)
+    let said = if r.removed { "Saved ${r.name}; removed content is erased" } else { "Saved ${r.name}" }
+    r.say(.Done, said, folder_of(path))
+}
+
+fn Reader.set_dirty(mut r: Reader, dirty: bool) {
+    r.dirty = dirty
+    r.wishes.push(.Title("${r.name}${if dirty { "*" } else { "" }} - Octavo"))
+}

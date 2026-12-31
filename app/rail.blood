@@ -1,0 +1,106 @@
+/// The rail of modes at the left edge: read, edit, sign, pages, export.
+namespace octavo_app
+
+@derive(Copy)
+struct ModeKey {
+    node: u32
+    icon: u32
+    label: u32
+    /// The red mark at the edge of the window, by the one that is lit.
+    mark: u32
+}
+
+const MODE_NAMES: [str; 5] = ["Read", "Edit", "Sign", "Pages", "Export"]
+const MODE_TIPS: [str; 5] = ["Read", "Edit PDF", "Fill and sign", "Organize pages", "Export PDF"]
+const MODE_ICONS: [str; 5] = [I_BOOK, I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
+/// From one item to the next.
+const MODE_STEP: f32 = 32.0
+
+fn rail_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<ModeKey> {
+    let out: Vec<ModeKey> = []
+    for i in 0..5 {
+        let node = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 28.0, 28.0, 0, theme.text)
+        t.set_radius(node, 6.0)
+        let icon = icon(mut t, node, 0, MODE_ICONS[i], 11.0, theme.text_muted)
+        let label = words_node(mut t, node, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
+        let mark = plate(mut t, theme.accent, 0.75)
+        out.push(ModeKey { node, icon, label, mark })
+    }
+    out
+}
+
+/// The rail is there with a document, in a window with room for it.
+fn Reader.rail_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
+    let (w, _) = host.size()
+    if r.has_pages() && w >= SMALL { RAIL } else { 0.0 }
+}
+
+/// The mode that one is in.
+fn Reader.mode_at(r: Reader) -> u64 {
+    if r.organizing { return 3 }
+    match r.n.tools.open {
+        .Some(t) => match t {
+            .Edit => 1
+            .Fill => 2
+            .Export => 4
+            .Menu => 0
+        }
+        .None => 0
+    }
+}
+
+fn Reader.place_modes(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let wide = r.rail_w(host)
+    let on = wide > 0.0
+    for id in [r.n.rail, r.n.rail_line] { host.tree.set_visible(id, on) }
+    for m in r.n.modes {
+        for id in [m.node, m.icon, m.label] { host.tree.set_visible(id, on) }
+        host.tree.set_visible(m.mark, false)
+    }
+    if !on { return }
+    let (_, h) = host.size()
+    let theme = theme_of(r.dark)
+    let _ = host.tree.set_rect(r.n.rail, 0.0, BAR, RAIL - 0.5, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.rail_line, RAIL - 0.5, BAR, 0.5, (h - BAR).max(1.0))
+    let at = r.mode_at()
+    // A low window has its items closer.
+    let step = ((h - BAR - 6.0) / 5.0).min(MODE_STEP)
+    for i in 0..5u64 {
+        let m = r.n.modes[i]
+        let lit = i == at
+        let y = BAR + 6.0 + i.to_f32() * step
+        let _ = host.tree.set_rect(m.node, 4.0, y, 28.0, step.min(28.0))
+        host.tree.set_bg(m.node, if lit { theme.surface_alt } else { 0 })
+        host.tree.set_sheen(m.node, if lit { theme.sheen } else { 0 })
+        host.tree.move_to(m.icon, 12.5, y + 4.0)
+        host.tree.set_fg(m.icon, if lit { theme.accent } else { theme.text_muted })
+        host.tree.set_visible(m.mark, lit)
+        let _ = host.tree.set_rect(m.mark, 0.0, y + 7.0, 1.5, (step.min(28.0) - 14.0).max(4.0))
+        host.tree.set_face(m.label, if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
+        host.tree.set_fg(m.label, if lit { theme.text } else { theme.text_muted })
+        let _ = write_mid(mut host.tree, m.label, MODE_NAMES[i], 18.0, y + 21.5, 30.0)
+    }
+}
+
+fn Reader.mode_of(r: Reader, node: u32) -> Option<u64> {
+    for i in 0..r.n.modes.len() { if r.n.modes[i].node == node { return .Some(i) } }
+    .None
+}
+
+/// Go to mode `i`. The one that is lit goes back to reading.
+fn Reader.pick_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    if !r.has_pages() { return }
+    r.end_writing(mut host, true)
+    let was = r.mode_at()
+    if i == 3 { return if was == 3 { r.leave_organize(mut host, .None) } else { r.organize(mut host) } }
+    r.leave_organize(mut host, .None)
+    let tool: Option<Tool> = if i == was { .None } else {
+        match i {
+            1 => .Some(.Edit)
+            2 => .Some(.Fill)
+            4 => .Some(.Export)
+            _ => .None
+        }
+    }
+    r.show_tool(mut host, tool)
+}

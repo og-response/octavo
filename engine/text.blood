@@ -114,6 +114,11 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
     let strike = if kept { p.glyphs.strike(Strike { font: t.font, a: em.a, b: em.b, c: em.c, d: em.d }) } else { 0 }
     let pen: f64 = 0.0
     let at: u64 = 0
+    if p.reader.on {
+        let face = p.fonts[t.font].face
+        let color = if t.mode & 3 == 1 { p.state.stroke } else { p.state.fill }
+        p.reader.style = LetterStyle { size: 0.0, family: face.family, bold: face.bold, italic: face.italic, color, hidden: t.mode & 3 == 3, angle: 0 }
+    }
     while at < string.len() {
         let c = p.fonts[t.font].next(p.font_files, string, mut at)
         let place = em

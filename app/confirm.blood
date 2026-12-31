@@ -1,0 +1,138 @@
+/// The question before unsaved changes are lost.
+namespace octavo_app
+
+@derive(Copy)
+struct Ask3 {
+    dim: u32
+    edge: u32
+    back: u32
+    head: u32
+    body: u32
+    /// A second line under it.
+    more: u32
+    save: u32
+    drop: u32
+    cancel: u32
+    /// The orange line round the button that loses something.
+    ring: u32
+    lost: u32
+}
+
+/// A question with three buttons, the first the one that Enter takes.
+/// `lost` is the button that loses something.
+fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3], widths: [f32; 3], lost: u64) -> Ask3 {
+    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 2.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 2.0)
+    let head = note(mut t, theme.text)
+    let body = note(mut t, theme.text_muted)
+    let more = note(mut t, theme.text_muted)
+    let ring = plate(mut t, theme.danger, theme.radius + 0.5)
+    let save = ovel.widgets.button(mut t, NONE, 0, theme, names[0], widths[0], 18.0).node_id
+    t.set_fg(save, theme.accent_ink())
+    let drop = ovel.widgets.button(mut t, NONE, 0, theme, names[1], widths[1], 18.0).node_id
+    let cancel = ovel.widgets.button(mut t, NONE, 0, theme, names[2], widths[2], 18.0).node_id
+    for id in [drop, cancel] {
+        t.set_bg(id, theme.surface_alt)
+        t.set_fg(id, theme.text)
+    }
+    destroys(mut t, theme, if lost == 0 { save } else { drop })
+    for id in [dim, edge, back, head, body, more, save, drop, cancel, ring] { t.set_visible(id, false) }
+    Ask3 { dim, edge, back, head, body, more, save, drop, cancel, ring, lost: if lost == 0 { save } else { drop } }
+}
+
+fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to ${r.name}?", ["Otherwise they are lost.", ""])
+    place_question(mut host, r.n.erase, r.erase_ask is .Some(_), "Erase removed content?", ["Erasing breaks the signature.", "Keeping leaves it in the file."])
+}
+
+fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str, body: [str; 2]) {
+    for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel, a.ring] { host.tree.set_visible(id, on) }
+    if !on { return }
+    let (w, h) = host.size()
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let second = if body[1].is_empty() { 0.0 } else { line }
+    host.tree.set_visible(a.more, second > 0.0)
+    let (wide, tall) = ((w - 16.0).min(190.0), 2.0 * line + second + 46.0)
+    let (x, y) = ((w - wide) / 2.0, (h - tall) / 2.0)
+    let _ = host.tree.set_rect(a.dim, 0.0, 0.0, w, h)
+    let _ = host.tree.set_rect(a.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(a.back, x, y, wide, tall)
+    let _ = write_note(mut host.tree, a.head, head, x + 9.0, y + 8.0, wide - 18.0)
+    let _ = write_note(mut host.tree, a.body, body[0], x + 9.0, y + 10.0 + line, wide - 18.0)
+    if second > 0.0 { let _ = write_note(mut host.tree, a.more, body[1], x + 9.0, y + 10.0 + 2.0 * line, wide - 18.0) }
+    let by = y + tall - 25.0
+    let right = x + wide - 8.0
+    let cancel_x = right - host.tree.w[a.cancel.to_u64()]
+    let drop_x = cancel_x - 4.0 - host.tree.w[a.drop.to_u64()]
+    host.tree.move_to(a.cancel, cancel_x, by)
+    host.tree.move_to(a.drop, drop_x, by)
+    host.tree.move_to(a.save, drop_x - 4.0 - host.tree.w[a.save.to_u64()], by)
+    ring_round(mut host.tree, a.ring, a.lost)
+}
+
+/// An event while a question is open: only its buttons answer.
+fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let erases = r.erase_ask is .Some(_)
+    let a = if erases { r.n.erase } else { r.n.ask }
+    let buttons = [a.save, a.drop, a.cancel]
+    let chosen: Option<u64> = .None
+    if e is .KeyDown { .. } { r.by_key = true }
+    if e is .PointerDown { .. } { r.by_key = false }
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            host.cursor = if host.input.hovered == a.save || host.input.hovered == a.drop || host.input.hovered == a.cancel { .Pointer } else { .Default }
+        }
+        .PointerDown { x, y, button, mods, time } => { let _ = host.input.pointer_down(host.tree, x, y, button, mods, time) }
+        .PointerUp { x, y, button, .. } => {
+            if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left {
+                for i in 0..buttons.len() { if n == buttons[i] { chosen = .Some(i) } }
+            }
+        }
+        .KeyDown { key, mods, .. } => {
+            if key == ovel.input.KEY_ESCAPE { chosen = .Some(2) }
+            let at: u64 = 0
+            for i in 0..buttons.len() { if host.input.focused == buttons[i] { at = i } }
+            if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE { chosen = .Some(at) }
+            let back = key == ovel.input.KEY_LEFT || key == ovel.input.KEY_TAB && (mods & ovel.input.MOD_SHIFT) != 0
+            if key == ovel.input.KEY_TAB || key == ovel.input.KEY_LEFT || key == ovel.input.KEY_RIGHT {
+                host.input.focus(buttons[(at + if back { 2 } else { 1 }) % 3])
+            }
+        }
+        _ => {}
+    }
+    let .Some(which) = chosen else { return }
+    if erases { r.answer_erase(mut host, which) } else { r.answer_confirm(mut host, which) }
+}
+
+/// The save waits for an answer, so nothing else is written meanwhile.
+fn Reader.ask_erase(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str, fresh: bool) {
+    r.saving = true
+    r.erase_ask = .Some((path.clone(), fresh))
+    r.card = .None
+    r.dialog = .None
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_confirm(mut host)
+    // Enter keeps the signature.
+    host.input.focus(r.n.erase.drop)
+}
+
+/// Button `which`: 0 erases, 1 keeps, 2 saves nothing.
+fn Reader.answer_erase(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
+    let .Some((path, fresh)) = std.mem.replace(mut r.erase_ask, .None) else { return }
+    host.input.focus(NONE)
+    r.place_confirm(mut host)
+    if which > 1 {
+        r.saving = false
+        r.save_again = false
+        r.after = .None
+        return r.say(.Done, "Not saved", .None)
+    }
+    r.ask_worker(.Erase(which == 0))
+    r.ask_worker(.Save { path: path.clone(), fresh, flatten: r.flatten })
+}

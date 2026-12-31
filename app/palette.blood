@@ -1,0 +1,94 @@
+/// Select or move, in the bar under the page: what a press on a page does
+/// while nothing is being put on it.
+namespace octavo_app
+
+@derive(Copy, Eq, Show)
+enum Hold1 {
+    Select
+    Hand
+    Text
+    Check
+    Draw
+    Signature
+}
+
+/// Its two parts, and the room it takes.
+const SEG_W: f32 = 35.0
+const SEG_H: f32 = 15.0
+
+@derive(Copy)
+struct Palette {
+    track: u32
+    pill: u32
+    select: u32
+    select_word: u32
+    hand: u32
+    hand_word: u32
+}
+
+fn palette_name(h: Hold1) -> str {
+    match h {
+        .Select => "Select text"
+        .Hand => "Hand: drag to scroll"
+        .Text => "Add text"
+        .Check => "Check mark"
+        .Draw => "Draw freehand"
+        .Signature => "Signature"
+    }
+}
+
+fn palette_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Palette {
+    let track = plate(mut t, theme.bg, 4.0)
+    t.set_edge(track, theme.border)
+    let pill = plate(mut t, chosen_tint(theme), 3.0)
+    t.set_edge(pill, faded(theme.accent, 0x70))
+    let ids: Vec<u32> = []
+    for _ in 0..2 {
+        let b = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, SEG_W - 2.0, SEG_H - 2.0, 0, theme.text)
+        t.set_radius(b, 3.0)
+        ids.push(b)
+    }
+    let select_word = words_node(mut t, ids[0], 0, theme.text, ovel.core.FONT_UI, LITTLE)
+    let hand_word = words_node(mut t, ids[1], 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
+    Palette { track, pill, select: ids[0], select_word, hand: ids[1], hand_word }
+}
+
+fn Reader.take_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Hold1) {
+    r.end_writing(mut host, true)
+    match tool {
+        .Select | .Hand => {
+            r.set_mode(mut host, .Read)
+            r.placing = .None
+            r.hand = tool == .Hand
+            if r.hand { r.picked = 0 }
+        }
+        .Text => r.choose_put(mut host, .Text)
+        .Check => r.choose_put(mut host, .Check)
+        .Draw => r.choose_put(mut host, .Draw)
+        .Signature => r.choose_put(mut host, .Signature)
+    }
+}
+
+/// It shows while one reads, from `x` with its middle at `cy`; `on` says
+/// whether there is room.
+fn Reader.place_palette(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool, x: f32, cy: f32) {
+    let n = r.n.palette
+    for id in [n.track, n.pill, n.select, n.select_word, n.hand, n.hand_word] { host.tree.set_visible(id, on) }
+    if !on { return }
+    let theme = theme_of(r.dark)
+    let y = cy - SEG_H / 2.0
+    let _ = host.tree.set_rect(n.track, x, y, 2.0 * SEG_W, SEG_H)
+    let lit = if r.hand { 1.0f32 } else { 0.0 }
+    let _ = host.tree.set_rect(n.pill, x + 1.0 + lit * (SEG_W - 1.0), y + 1.0, SEG_W - 1.0, SEG_H - 2.0)
+    for (node, word, text, i) in [(n.select, n.select_word, "Select", 0.0f32), (n.hand, n.hand_word, "Move", 1.0f32)] {
+        let _ = host.tree.set_rect(node, x + 1.0 + i * (SEG_W - 1.0), y + 1.0, SEG_W - 1.0, SEG_H - 2.0)
+        let _ = write_mid(mut host.tree, word, text, x + 1.0 + i * (SEG_W - 1.0) + (SEG_W - 1.0) / 2.0, cy, SEG_W)
+        host.tree.set_fg(word, if i == lit { theme.text } else { theme.text_muted })
+    }
+}
+
+fn Reader.palette_tool(r: Reader, node: u32) -> Option<Hold1> {
+    if node == r.n.palette.select { return .Some(.Select) }
+    if node == r.n.palette.hand { return .Some(.Hand) }
+    .None
+}

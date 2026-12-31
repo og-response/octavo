@@ -1,0 +1,238 @@
+/// What is asked of the worker while a change is on its way waits here, in the
+/// order in which it was asked. A change moves pages, so what waits is told
+/// their new places when its answer comes: nothing that the user did is left
+/// out without saying so.
+namespace octavo_app
+
+/// Ask for `wish` now, or once the change that is on its way is answered.
+fn Reader.ask_worker(mut r: Reader, move wish: Wish) {
+    // What was not to be saved was what there was then: a new change is asked about again.
+    if r.discard && (wish is .Change(_) | .Undo | .Redo) {
+        r.discard = false
+        r.after = .None
+    }
+    if r.changing || !r.queue.is_empty() { r.queue.push(wish) } else { r.dispatch(wish) }
+}
+
+fn Reader.dispatch(mut r: Reader, move wish: Wish) {
+    if wish is .Change(c) {
+        r.changing = true
+        // How many pages a file brings is not known: what waits is told as after an undo.
+        r.flying = if c is .InsertFile { .. } { .None } else { .Some(c.clone()) }
+    } else if wish is .Undo | .Redo {
+        r.changing = true
+        r.flying = .None
+    }
+    r.wishes.push(wish)
+}
+
+/// Send what waits, up to the next change.
+fn Reader.drain(mut r: Reader) {
+    let waiting = std.mem.take(mut r.queue)
+    for wish in waiting {
+        if r.changing { r.queue.push(wish.clone()) } else { r.dispatch(wish.clone()) }
+    }
+}
+
+/// Where page `page` is after `by`, `.None` when `by` deletes it.
+fn page_after(page: u64, by: Change) -> Option<u64> {
+    match by {
+        .Delete(pages) => {
+            if pages.contains(page) { return .None }
+            let before: u64 = 0
+            for p in pages { if p < page { before += 1 } }
+            .Some(page - before)
+        }
+        .InsertBlank(at) => .Some(if page >= at { page + 1 } else { page })
+        .Move { from, to } => {
+            if page == from { return .Some(to) }
+            let now = if page > from { page - 1 } else { page }
+            .Some(if now >= to { now + 1 } else { now })
+        }
+        _ => .Some(page)
+    }
+}
+
+/// `pages` at their places after `by`, without those that it deletes. None at
+/// all when `by` is not known, as after an undo.
+fn pages_after(pages: [u64], by: Option<Change>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(change) = by else { return out }
+    for p in pages { if page_after(p, change) is .Some(q) { out.push(q) } }
+    out
+}
+
+/// Where something on `page` goes: the same page, or the nearest one.
+fn kept_page(page: u64, by: Option<Change>, last: u64) -> u64 {
+    let to = if by is .Some(change) { page_after(page, change) ?? page } else { page }
+    std.num.min(to, last)
+}
+
+/// `wish` for the pages as they are after `by`. `.None` when the pages that it
+/// is for are gone.
+fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
+    match wish {
+        .Change(change) => {
+            let next: Change = match change {
+                .Rotate { pages, degrees } => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Rotate { pages: now, degrees }
+                }
+                .Delete(pages) => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Delete(now)
+                }
+                .InsertBlank(at) => {
+                    if by is .None { return .None }
+                    .InsertBlank(kept_page(at, by, last + 1))
+                }
+                .Move { from, to } => {
+                    let moved = pages_after([from], by)
+                    if moved.is_empty() { return .None }
+                    // One place up or down stays a step from where the page is now.
+                    let at = moved[0]
+                    let next = if to == from + 1 {
+                        std.num.min(at + 1, last)
+                    } else if from == to + 1 {
+                        at.saturating_sub(1)
+                    } else {
+                        kept_page(to, by, last)
+                    }
+                    if next == at { return .None }
+                    .Move { from: at, to: next }
+                }
+                .Place { item, asset } => {
+                    // After an undo or a redo nobody knows which page it was put on.
+                    if by is .None { return .None }
+                    // Where it was put is gone with its page, or has turned under it.
+                    if by is .Some(.Rotate { pages, .. }) && pages.contains(item.page) { return .None }
+                    let i = item.clone()
+                    if by is .Some(change) {
+                        let .Some(page) = page_after(i.page, change) else { return .None }
+                        i.page = page
+                    }
+                    i.page = std.num.min(i.page, last)
+                    .Place { item: i, asset: asset.clone() }
+                }
+                .Update(item) => {
+                    if by is .None { return .None }
+                    let i = item.clone()
+                    i.page = kept_page(i.page, by, last)
+                    .Update(i)
+                }
+                .Erase(id) => .Erase(id)
+                .Fill { name, value } => .Fill { name: name.clone(), value: value.clone() }
+                // Their numbers are of a list that is no more.
+                .Text { .. } | .RemoveLink { .. } => return .None
+                .Watermark { pages, text, size, percent, angle } => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Watermark { pages: now, text: text.clone(), size, percent, angle }
+                }
+                .Running { pages, footer, left, center, right, size } => {
+                    let now = pages_after(pages, by)
+                    if now.is_empty() { return .None }
+                    .Running { pages: now, footer, left: left.clone(), center: center.clone(), right: right.clone(), size }
+                }
+                .Unmark { watermark } => .Unmark { watermark }
+                // After an undo or a redo nobody knows which page was meant.
+                .AddLink { .. } => return .None
+                .InsertFile { at, path, pages } => .InsertFile { at: std.num.min(at, last + 1), path: path.clone(), pages: pages.clone() }
+            }
+            .Some(.Change(next))
+        }
+        .Extract { path, pages, fresh, source } => {
+            let now = pages_after(pages, by)
+            if now.is_empty() { return .None }
+            .Some(.Extract { path: path.clone(), pages: now, fresh, source: source.clone() })
+        }
+        .Export(job) => {
+            let j = job.clone()
+            // One page as a picture; the others take the whole document.
+            if job.format == .Png && !job.numbered {
+                let now = pages_after([job.from], by)
+                if now.is_empty() { return .None }
+                j.from = now[0]
+                j.to = now[0] + 1
+            } else {
+                j.to = last + 1
+            }
+            .Some(.Export(j))
+        }
+        _ => .Some(wish.clone())
+    }
+}
+
+/// The pages changed by `by`: tell what waits, the dialog that is open, and
+/// what is being typed.
+fn Reader.follow_pages(mut r: Reader, by: Option<Change>) {
+    let last = r.sheets.sizes.len() - 1
+    let waiting = std.mem.take(mut r.queue)
+    for wish in waiting {
+        if wish_after(wish, by, last) is .Some(now) {
+            r.queue.push(now)
+        } else {
+            if wish is .Export(_) | .Extract { .. } { r.exporting = false }
+            r.say(.Bad, "Not done: the pages changed first.", .None)
+        }
+    }
+    if std.mem.replace(mut r.asking, .None) is .Some(purpose) {
+        r.asking = .Some(match purpose {
+            .Extract(pages) => Purpose.Extract(pages_after(pages, by))
+            .Export { kind, page } => Purpose.Export { kind, page: kept_page(page, by, last) }
+            .SaveAs => Purpose.SaveAs
+        })
+    }
+}
+
+/// The value that a field is about to have, when a change of it waits or is
+/// on its way.
+fn Reader.pending_value(r: Reader, field: str) -> Option<str> {
+    for k in 0..r.queue.len() {
+        if r.queue[r.queue.len() - 1 - k] is .Change(.Fill { name, value }) && name == field { return .Some(value.clone()) }
+    }
+    if r.changing && r.flying is .Some(.Fill { name, value }) && name == field { return .Some(value.clone()) }
+    .None
+}
+
+/// Show a change of an item at once, so that the next one starts from it.
+fn Reader.apply_here(mut r: Reader, change: Change) {
+    if change is .Update(to) {
+        for k in 0..r.items.len() { if r.items[k].id == to.id { r.items[k] = to.clone() } }
+    }
+    if change is .Erase(id) { r.items = [i.clone() for i in r.items if i.id != id] }
+}
+
+/// Go on to what waits for writing to end: close, or open another file. What
+/// the user asked to be saved is saved first, and saved again when it changed
+/// meanwhile.
+fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.confirm is .Some(_) || r.erase_ask is .Some(_) { return }
+    let .Some(after) = r.after.clone() else {
+        if r.save_again && !r.saving && !r.changing && r.queue.is_empty() {
+            r.save_again = false
+            r.save(mut host)
+        }
+        return
+    }
+    if r.saving || r.exporting { return }
+    // A text typed since "Don't save" is a change too, and calls off what waited.
+    if r.discard {
+        r.end_writing(mut host, true)
+        if r.after is .None { return }
+    }
+    if !r.discard {
+        r.end_writing(mut host, true)
+        if r.changing || !r.queue.is_empty() { return }
+        if r.dirty {
+            if r.keeping { return r.save(mut host) }
+            // Changed since it was asked for, and nothing was said of saving.
+            r.after = .None
+            return r.confirm_first(mut host, after)
+        }
+    }
+    r.after = .None
+    r.go_after(mut host, after)
+}

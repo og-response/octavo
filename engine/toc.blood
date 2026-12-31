@@ -1,0 +1,171 @@
+/// The outline of a document: its table of contents, with the page that each
+/// entry goes to. A file may link these as it likes, in circles too, so every
+/// walk here has an end.
+namespace octavo
+
+/// Entries that are read. No reader goes through more.
+const MAX_ENTRIES: u64 = 10_000
+/// Entries inside entries: the ones deeper than this are left out.
+const MAX_LEVELS: u8 = 32
+/// Bytes of a title that are read.
+const MAX_TITLE: u64 = 400
+/// Named places that are read, the nodes of their tree and the bytes of a name.
+const MAX_NAMES: u64 = 100_000
+const MAX_NAME_NODES: u64 = 10_000
+const MAX_NAME: u64 = 512
+
+/// An entry of the outline. The entries come in the order of the table of
+/// contents, each followed by the ones inside it.
+@derive(Eq, Show)
+pub struct OutlineEntry {
+    pub title: str
+    /// 0 at the top.
+    pub depth: u8
+    /// Counted from 0. `.None` for an entry that goes nowhere in this file.
+    pub page: Option<u64>
+    /// Points from the top of the page, as it shows, to the place; 0 when the
+    /// entry names none.
+    pub down: f64
+}
+
+/// Where the names of a file lead: built when the first entry needs one.
+struct Places {
+    pages: Map<u32, u64>
+    names: Option<Map<Vec<u8>, pdf.ObjId>>
+}
+
+pub fn Document.outline(mut d: Document) -> Vec<OutlineEntry> {
+    d.make_room()
+    let out: Vec<OutlineEntry> = []
+    let .Some(catalog) = d.catalog() else { return out }
+    let .Some(root) = d.file.get(catalog, "Outlines") else { return out }
+    let .Some(first) = d.file.raw(root, "First") else { return out }
+    let places = Places { pages: Map.new<u32, u64>(), names: .None }
+    for i in 0..d.pages.len() { places.pages.insert(d.pages[i].obj_num, i) }
+    let seen = Set.new<u32>()
+    // The entry to read next is the last one.
+    let next: Vec<(pdf.ObjId, u8)> = [(first, 0u8)]
+    while out.len() < MAX_ENTRIES {
+        let .Ok((raw, depth)) = (try next.pop()) else { break }
+        if d.file.value(raw) is .Ref { num, .. } && !seen.insert(num) { continue }
+        let .Some(entry) = d.file.resolve(raw) else { continue }
+        if !(d.file.value(entry) is .Dict { .. }) { continue }
+        if d.file.raw(entry, "Next") is .Some(after) { next.push((after, depth)) }
+        if depth + 1 < MAX_LEVELS && d.file.raw(entry, "First") is .Some(inside) { next.push((inside, depth + 1)) }
+        let title = ""
+        if d.file.get(entry, "Title") is .Some(t) { title = d.file.text_within(t, MAX_TITLE) ?? "" }
+        let (page, down) = d.goal(entry, catalog, mut places)
+        out.push(OutlineEntry { title, depth, page, down })
+    }
+    out
+}
+
+fn Document.catalog(mut d: Document) -> Option<pdf.ObjId> {
+    let .Some((num, _)) = d.file.doc.root_ref else { return .None }
+    (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok()
+}
+
+/// The page that an entry goes to, and how far down it.
+fn Document.goal(mut d: Document, entry: pdf.ObjId, catalog: pdf.ObjId, mut places: Places) -> (Option<u64>, f64) {
+    let target = d.file.get(entry, "Dest")
+    if target is .None && d.file.get(entry, "A") is .Some(action) && d.file.get(action, "S") is .Some(kind) && d.file.is_name(kind, "GoTo") {
+        target = d.file.get(action, "D")
+    }
+    let .Some(dest) = target else { return (.None, 0.0) }
+    // A name or a string stands for a place that the file lists once.
+    let name: Option<pdf.ByteSpan> = match d.file.value(dest) {
+        .Name(s) => .Some(s)
+        .Str(s) => .Some(s)
+        _ => .None
+    }
+    if name is .Some(s) {
+        if s.len > MAX_NAME { return (.None, 0.0) }
+        let key = d.file.bytes(s).to_vec()
+        if places.names is .None { places.names = .Some(d.read_names(catalog)) }
+        let .Some(names) = places.names else { return (.None, 0.0) }
+        let .Some(raw) = names.lookup(key) else { return (.None, 0.0) }
+        let .Some(found) = d.file.resolve(raw) else { return (.None, 0.0) }
+        dest = found
+        if d.file.value(dest) is .Dict { .. } {
+            let .Some(inner) = d.file.get(dest, "D") else { return (.None, 0.0) }
+            dest = inner
+        }
+    }
+    d.spot_of(dest, places)
+}
+
+/// What an array such as `[page /XYZ left top zoom]` points at.
+fn Document.spot_of(mut d: Document, dest: pdf.ObjId, places: Places) -> (Option<u64>, f64) {
+    let .Some(first) = d.file.raw_item(dest, 0) else { return (.None, 0.0) }
+    let page: Option<u64> = match d.file.value(first) {
+        .Ref { num, .. } => places.pages.lookup(num)
+        // A number stands for a page in a link to another file, and some files use it here.
+        .Int(n) => if n >= 0 && n.to_u64() < d.pages.len() { .Some(n.to_u64()) } else { .None }
+        _ => .None
+    }
+    let .Some(p) = page else { return (.None, 0.0) }
+    let .Some(kind) = d.file.item(dest, 1) else { return (page, 0.0) }
+    let (across, up): (Option<f64>, Option<f64>) = if d.file.is_name(kind, "XYZ") {
+        (d.number_at(dest, 2), d.number_at(dest, 3))
+    } else if d.file.is_name(kind, "FitH") || d.file.is_name(kind, "FitBH") {
+        (.None, d.number_at(dest, 2))
+    } else if d.file.is_name(kind, "FitR") {
+        (d.number_at(dest, 2), d.number_at(dest, 5))
+    } else {
+        (.None, .None)
+    }
+    if across is .None && up is .None { return (page, 0.0) }
+    let shown = d.page_box(p)
+    let at = d.to_picture(p, 1.0).apply(across ?? shown.x0, up ?? shown.y1)
+    let height = d.page_size(p).height
+    (page, at.y.to_f64().max(0.0).min(height))
+}
+
+fn Document.number_at(mut d: Document, array: pdf.ObjId, i: u64) -> Option<f64> {
+    let .Some(id) = d.file.item(array, i) else { return .None }
+    d.file.number(id)
+}
+
+/// The named places of the file: from the dictionary `/Dests` of the catalog
+/// and from the tree of names under `/Names`.
+fn Document.read_names(mut d: Document, catalog: pdf.ObjId) -> Map<Vec<u8>, pdf.ObjId> {
+    let names = Map.new<Vec<u8>, pdf.ObjId>()
+    if d.file.get(catalog, "Dests") is .Some(dict) && d.file.value(dict) is .Dict { start, len } {
+        for i in 0..std.num.min(len.to_u64(), MAX_NAMES) {
+            let e = d.file.doc.arena.entries()[start.to_u64() + i]
+            if e.key.len <= MAX_NAME { names.insert(d.file.bytes(e.key).to_vec(), e.val) }
+        }
+    }
+    let .Some(all) = d.file.get(catalog, "Names") else { return names }
+    let .Some(root) = d.file.raw(all, "Dests") else { return names }
+    let nodes: Vec<pdf.ObjId> = [root]
+    let seen = Set.new<u32>()
+    // What was looked at, also when many nodes share one list.
+    let visited: u64 = 0
+    let pairs: u64 = 0
+    while visited < MAX_NAME_NODES {
+        let .Ok(raw) = (try nodes.pop()) else { break }
+        visited += 1
+        if d.file.value(raw) is .Ref { num, .. } && !seen.insert(num) { continue }
+        let .Some(node) = d.file.resolve(raw) else { continue }
+        if d.file.get(node, "Names") is .Some(list) {
+            let n = d.file.array_len(list) / 2
+            for i in 0..n {
+                if pairs == MAX_NAMES { break }
+                pairs += 1
+                let .Some(key) = d.file.item(list, i * 2) else { continue }
+                let .Str(s) = d.file.value(key) else { continue }
+                if s.len > MAX_NAME { continue }
+                let .Some(value) = d.file.raw_item(list, i * 2 + 1) else { continue }
+                names.insert(d.file.bytes(s).to_vec(), value)
+            }
+        }
+        if d.file.get(node, "Kids") is .Some(kids) {
+            let room = MAX_NAME_NODES - std.num.min(MAX_NAME_NODES, nodes.len())
+            for i in 0..std.num.min(d.file.array_len(kids), room) {
+                if d.file.raw_item(kids, i) is .Some(kid) { nodes.push(kid) }
+            }
+        }
+    }
+    names
+}

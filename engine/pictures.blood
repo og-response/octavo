@@ -139,6 +139,10 @@ fn spot_of(m: Matrix) -> Option<Spot> {
 }
 
 fn Painter.draw_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, keep: bool) {
+    if p.reader.on {
+        p.note_picture(mut file, id, resources)
+        return
+    }
     let .Some(spot) = spot_of(p.state.ctm) else { return }
     let area = spot.area.intersect(p.state.clip.area)
     if area.is_empty() { return }

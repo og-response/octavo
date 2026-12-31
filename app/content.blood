@@ -1,0 +1,449 @@
+/// Changing what a page already has: its blocks of text and its links. A box
+/// stands around each. Their numbers name them only until the document
+/// changes, so the lists are dropped with every change and asked for anew.
+namespace octavo_app
+
+/// What a press on a page is for.
+@derive(Copy, Eq, Show)
+enum Mode {
+    Read
+    Text
+    Links
+}
+
+struct PageBlocks {
+    page: u64
+    list: Vec<Block>
+}
+
+struct PageLinks {
+    page: u64
+    list: Vec<octavo.Link>
+}
+
+/// A block or a link: its page and its place in the list of that page.
+@derive(Copy, Eq, Show)
+struct Part {
+    page: u64
+    n: u64
+}
+
+/// A press that is dragged: from where to where, in points of its page.
+@derive(Copy)
+struct Sweep {
+    page: u64
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+}
+
+struct Followed {
+    target: octavo.LinkTarget
+    x: f32
+    y: f32
+}
+
+/// Boxes that show at once, and the nodes of their sides.
+const PARTS: u64 = 150
+const PART_SIDES: u64 = 600
+/// Points that a drag must go to count.
+const DRAGGED: f64 = 3.0
+
+/// Whether the system may be asked to open the address: web and mail only.
+fn may_follow(address: str) -> bool {
+    let lower = address.lower()
+    for c in address.chars() {
+        let code: u32 = c
+        if code <= 32 || code == 127 { return false }
+    }
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}
+
+fn Reader.set_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, mode: Mode) {
+    if mode == r.mode || !r.has_pages() { return }
+    r.end_writing(mut host, true)
+    r.mode = mode
+    r.chosen_part = .None
+    r.sweep = .None
+    r.pressed_link = .None
+    if mode == .Read { return }
+    r.leave_organize(mut host, .None)
+    r.placing = .None
+    r.hand = false
+    r.picked = 0
+    r.field_at = .None
+    r.selection = .None
+    let says = if mode == .Text { TEXT_HINT } else { LINKS_HINT }
+    r.say(.Done, says, .None)
+}
+
+fn Reader.forget_lists(mut r: Reader) {
+    r.blocks.clear()
+    r.links.clear()
+    r.listing.clear()
+    r.chosen_part = .None
+    r.sweep = .None
+    r.pressed_link = .None
+}
+
+/// A change is on its way, so what was listed is of a document that is going.
+fn Reader.busy(r: Reader) -> bool { r.changing || !r.queue.is_empty() }
+
+fn Reader.blocks_of(r: Reader, page: u64) -> Option<u64> {
+    for i in 0..r.blocks.len() { if r.blocks[i].page == page { return .Some(i) } }
+    .None
+}
+
+fn Reader.links_of(r: Reader, page: u64) -> Option<u64> {
+    for i in 0..r.links.len() { if r.links[i].page == page { return .Some(i) } }
+    .None
+}
+
+fn Reader.hear_blocks(mut r: Reader, page: u64, stamp: u64, move list: Result<Vec<Block>, str>) {
+    if stamp != r.stamp { return }
+    r.listing = [l for l in r.listing if l != Listed { page, links: false }]
+    if r.blocks_of(page) is .Some(_) { return }
+    let kept: Vec<Block> = []
+    match list {
+        .Ok(found) => {
+            if found.is_empty() && r.mode == .Text && page == r.at { r.say(.Bad, "This page has no text that can be changed.", .None) }
+            for b in found { kept.push(Block { rect: b.rect, text: b.text.clone(), locked: b.locked.clone() }) }
+        }
+        .Err(reason) => r.say(.Bad, reason, .None)
+    }
+    r.blocks.push(PageBlocks { page, list: kept })
+}
+
+fn Reader.hear_links(mut r: Reader, page: u64, stamp: u64, move list: Vec<octavo.Link>) {
+    if stamp != r.stamp { return }
+    r.listing = [l for l in r.listing if l != Listed { page, links: true }]
+    if r.links_of(page) is .None { r.links.push(PageLinks { page, list }) }
+}
+
+/// The pages that show.
+fn Reader.shown_pages(r: Reader, host: ovel.host.HeadlessHost) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !r.has_pages() || r.organizing { return out }
+    let (_, h) = r.view_size(host)
+    let page = r.sheets.page_at(r.y)
+    while page < r.sheets.sizes.len() && r.sheets.top(page) < r.y + h && out.len() < SLOTS {
+        out.push(page)
+        page += 1
+    }
+    out
+}
+
+/// Ask for the lists that are missing of the pages that show.
+fn Reader.ask_lists(mut r: Reader, pages: [u64]) {
+    if r.busy() { return }
+    for page in pages {
+        let links = Listed { page, links: true }
+        if r.links_of(page) is .None && !r.listing.contains(links) {
+            r.listing.push(links)
+            r.wishes.push(.Links(page))
+        }
+        let blocks = Listed { page, links: false }
+        if r.mode == .Text && r.blocks_of(page) is .None && !r.listing.contains(blocks) {
+            r.listing.push(blocks)
+            r.wishes.push(.Blocks(page))
+        }
+    }
+}
+
+/// The boxes of a page in the mode that is on.
+fn Reader.boxes(r: Reader, page: u64) -> Vec<octavo.Rect> {
+    if r.mode == .Text && r.blocks_of(page) is .Some(i) { return [b.rect for b in r.blocks[i].list] }
+    if r.mode == .Links && r.links_of(page) is .Some(i) { return [l.rect for l in r.links[i].list] }
+    []
+}
+
+/// The topmost box at a point of the window.
+fn Reader.part_at(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<Part> {
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let boxes = r.boxes(page)
+    for k in 0..boxes.len() {
+        let n = boxes.len() - 1 - k
+        let b = boxes[n]
+        if across >= b.x0 && across <= b.x1 && down >= b.y0 && down <= b.y1 { return .Some(Part { page, n }) }
+    }
+    .None
+}
+
+fn Reader.block(r: Reader, part: Part) -> Option<(str, str, octavo.Rect)> {
+    let i = r.blocks_of(part.page)?
+    if part.n >= r.blocks[i].list.len() { return .None }
+    let text = r.blocks[i].list[part.n].text.clone()
+    let locked = r.blocks[i].list[part.n].locked.clone()
+    .Some((text, locked, r.blocks[i].list[part.n].rect))
+}
+
+fn Reader.content_cursor(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<ovel.host.CursorShape> {
+    if !r.has_pages() || r.placing is .Some(_) || r.hand { return .None }
+    if r.mode == .Read { return if r.link_at(host, x, y) is .Some(_) { .Some(.Pointer) } else { .None } }
+    if r.part_at(host, x, y) is .Some(_) { .Some(.Pointer) } else { .Some(.Default) }
+}
+
+/// A press on a page while its text or links are changed. False in reading.
+fn Reader.press_content(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32) -> bool {
+    if r.mode == .Read || !r.has_pages() { return false }
+    let wrote = r.writing is .Some(_)
+    r.end_writing(mut host, true)
+    // The press that ends a text does nothing else.
+    if wrote || r.busy() { return true }
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let was = r.chosen_part
+    r.chosen_part = r.part_at(host, x, y)
+    if r.mode == .Text {
+        let .Some(part) = r.chosen_part else { return true }
+        let .Some((_, locked, _)) = r.block(part) else { return true }
+        if host.input.clicks > 1 && was == .Some(part) {
+            r.write_block(mut host, part, .None)
+            return true
+        }
+        if !locked.is_empty() { r.say(.Bad, sentence(locked), .None) }
+    } else if r.chosen_part is .Some(part) {
+        if r.links_of(part.page) is .Some(i) && part.n < r.links[i].list.len() {
+            r.say(.Done, target_name(r.links[i].list[part.n].target.clone()), .None)
+        }
+        return true
+    }
+    r.sweep = .Some(Sweep { page, x0: across, y0: down, x1: across, y1: down })
+    host.input.capture(r.n.view, 0.0)
+    true
+}
+
+fn target_name(t: octavo.LinkTarget) -> str {
+    match t {
+        .Web(address) => "To $address"
+        .Page(p) => "To page ${p + 1}"
+        .Other => "A link to something else"
+    }
+}
+
+fn Reader.drag_sweep(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    let .Some(s) = r.sweep else { return }
+    // Always on the page where it began.
+    let px = host.tree.zoom.to_f64()
+    let (left, top) = r.corner(host, s.page)
+    let scale = r.sheets.scale() * px
+    let size = r.sheets.sizes[s.page]
+    let moved = s
+    moved.x1 = (((x - r.view_start(host)).to_f64() * px - left) / scale).max(0.0).min(size.width)
+    moved.y1 = (((y - BAR).to_f64() * px - top) / scale).max(0.0).min(size.height)
+    r.sweep = .Some(moved)
+}
+
+/// The button came up: move the block, or ask where the new link leads.
+fn Reader.drop_sweep(mut r: Reader) {
+    let .Some(s) = std.mem.replace(mut r.sweep, .None) else { return }
+    let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0)
+    if r.busy() || dx.abs() <= DRAGGED && dy.abs() <= DRAGGED { return }
+    if r.mode == .Text {
+        if r.chosen_part is .Some(part) && part.page == s.page {
+            r.change(.Text { page: part.page, block: part.n, stamp: r.stamp, op: .Move { dx, dy } })
+        }
+    } else if r.mode == .Links && dx.abs() > DRAGGED && dy.abs() > DRAGGED {
+        let rect = octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }
+        r.new_link = .Some(NewLink { page: s.page, rect, stamp: r.stamp })
+    }
+}
+
+/// Type over a block. With no text of its own the field holds what the block
+/// says, all picked.
+fn Reader.write_block(mut r: Reader, mut host: ovel.host.HeadlessHost, part: Part, move typed: Option<str>) {
+    if r.busy() { return }
+    let .Some((text, locked, rect)) = r.block(part) else { return }
+    if !locked.is_empty() { return r.say(.Bad, sentence(locked), .None) }
+    let lines = text.contains("\n")
+    let w = Writing { page: part.page, x: rect.x0, y: rect.y0, id: 0, field: "", block: .Some(part.n), stamp: r.stamp, lines }
+    if typed is .Some(s) {
+        r.start_writing(mut host, w, "")
+        let _ = r.n.writer.on_text(mut host.tree, host.input.focused, s)
+    } else {
+        r.start_writing(mut host, w, text)
+    }
+}
+
+/// Give back the field of a replacement that was refused, with what was typed.
+fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>, reason: str) {
+    let .Some(.Text { page, block, stamp, op: .Replace(typed) }) = refused else { return }
+    let part = Part { page, n: block }
+    let fits = r.mode == .Text && r.writing is .None && stamp == r.stamp
+    let found: Option<(str, str, octavo.Rect)> = if fits { r.block(part) } else { .None }
+    // Without a field to hold it, what was typed is said.
+    let .Some((old, _, rect)) = found else { return r.say(.Bad, "Not changed: $typed. $reason", .None) }
+    r.chosen_part = .Some(part)
+    let lines = old.contains("\n") || typed.contains("\n")
+    let held = host.input.focused
+    r.start_writing(mut host, Writing { page, x: rect.x0, y: rect.y0, id: 0, field: "", block: .Some(block), stamp, lines }, typed)
+    // An open question keeps the keys.
+    if r.confirm is .Some(_) { host.input.focus(held) }
+}
+
+/// Letters typed while a block is picked take its place. False without one.
+fn Reader.type_over(mut r: Reader, mut host: ovel.host.HeadlessHost, s: str) -> bool {
+    if r.mode != .Text || r.writing is .Some(_) || host.input.focused != NONE { return false }
+    let .Some(part) = r.chosen_part else { return false }
+    r.write_block(mut host, part, .Some(s.clone()))
+    true
+}
+
+/// What was typed for block `block`, as listed in version `stamp`. No text
+/// takes the block away.
+fn Reader.replace_text(mut r: Reader, page: u64, block: u64, stamp: u64, text: str) {
+    if stamp != r.stamp { return r.say(.Bad, "Not changed, as the page changed first: $text", .None) }
+    let .Some((old, _, _)) = r.block(Part { page, n: block }) else { return }
+    if old == text { return }
+    r.change(.Text { page, block, stamp, op: .Replace(text.clone()) })
+}
+
+fn Reader.block_width(r: Reader, host: ovel.host.HeadlessHost) -> Option<f32> {
+    let .Some(w) = r.writing else { return .None }
+    let .Some(n) = w.block else { return .None }
+    let .Some((_, _, rect)) = r.block(Part { page: w.page, n }) else { return .None }
+    let (left, _) = r.on_window(host, w.page, rect.x0, rect.y0)
+    let (right, _) = r.on_window(host, w.page, rect.x1, rect.y1)
+    .Some(right - left + 8.0)
+}
+
+/// A key for the picked block or link. False for one it has no use for.
+fn Reader.content_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods: u8) -> bool {
+    if r.mode == .Read || (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 { return false }
+    let .Some(part) = r.chosen_part else { return false }
+    if key == ovel.input.KEY_DELETE || key == ovel.input.KEY_BACKSPACE {
+        if r.busy() { return true }
+        if r.mode == .Text {
+            if r.block(part) is .Some((_, locked, _)) && !locked.is_empty() {
+                r.say(.Bad, sentence(locked), .None)
+                return true
+            }
+            r.change(.Text { page: part.page, block: part.n, stamp: r.stamp, op: .Delete })
+        } else {
+            r.change(.RemoveLink { page: part.page, n: part.n, stamp: r.stamp })
+        }
+        r.chosen_part = .None
+        return true
+    }
+    if key == ovel.input.KEY_ENTER && r.mode == .Text {
+        r.write_block(mut host, part, .None)
+        return true
+    }
+    // Its letter comes as text.
+    key == ovel.input.KEY_SPACE && r.mode == .Text
+}
+
+/// The link at a point of the window.
+fn Reader.link_at(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<octavo.LinkTarget> {
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let i = r.links_of(page)?
+    let n = r.links[i].list.len()
+    for k in 0..n {
+        let b = r.links[i].list[n - 1 - k].rect
+        if across >= b.x0 && across <= b.x1 && down >= b.y0 && down <= b.y1 {
+            let target = r.links[i].list[n - 1 - k].target.clone()
+            if !(target is .Other) { return .Some(target) }
+        }
+    }
+    .None
+}
+
+/// A press while reading: it follows the link when it is let go there.
+fn Reader.press_link(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    r.pressed_link = .None
+    if host.input.clicks > 1 { return }
+    if r.link_at(host, x, y) is .Some(target) { r.pressed_link = .Some(Followed { target, x, y }) }
+}
+
+fn Reader.follow(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    let .Some(f) = std.mem.replace(mut r.pressed_link, .None) else { return }
+    // A drag selects the words of the link instead.
+    if (x - f.x).abs() > 3.0 || (y - f.y).abs() > 3.0 { return }
+    match f.target {
+        .Page(p) => r.go_to(host, p)
+        .Web(address) => {
+            if !may_follow(address) { return r.say(.Bad, "Only web and mail links are opened: $address", .None) }
+            r.wishes.push(.Follow(address.clone()))
+            r.say(.Done, "Opening $address", .None)
+        }
+        .Other => {}
+    }
+}
+
+/// Remember where the link under the pointer leads, to show it before a click.
+fn Reader.hover_link(mut r: Reader, host: ovel.host.HeadlessHost, over: u32, x: f32, y: f32) {
+    let follows = r.has_pages() && r.placing is .None && !r.hand && r.mode != .Text && r.is_page(host.tree, over)
+    r.over_link = if follows && r.link_at(host, x, y) is .Some(target) { target_name(target) } else { "" }
+}
+
+/// The address at the bottom left of the view.
+fn Reader.place_address(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = !r.over_link.is_empty() && !r.organizing
+    host.tree.set_visible(r.n.address_back, on)
+    host.tree.set_visible(r.n.address, on)
+    if !on { return }
+    let (_, h) = host.size()
+    let x = r.view_start(host) + 4.0
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let y = h - line - 8.0
+    let wide = write_note(mut host.tree, r.n.address, r.over_link, x + 4.0, y + 2.0, r.view_end(host) - x - 12.0)
+    let _ = host.tree.set_rect(r.n.address_back, x, y, wide + 8.0, line + 4.0)
+}
+
+/// Outline the boxes of the pages that show, and ask for what is missing.
+fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let pages = r.shown_pages(host)
+    r.ask_lists(pages)
+    let (_, h) = host.size()
+    let (from, to) = (r.view_start(host), r.view_end(host))
+    let shapes: Vec<(u64, octavo.Rect, u32, f32)> = []
+    if r.mode != .Read {
+        for page in pages {
+            let boxes = r.boxes(page)
+            for n in 0..boxes.len() {
+                let here = r.chosen_part == .Some(Part { page, n })
+                let rect = boxes[n]
+                if here && r.mode == .Text && r.sweep is .Some(s) {
+                    let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0)
+                    rect = octavo.Rect { x0: rect.x0 + dx, y0: rect.y0 + dy, x1: rect.x1 + dx, y1: rect.y1 + dy }
+                }
+                let locked = r.mode == .Text && r.block(Part { page, n }) is .Some((_, why, _)) && !why.is_empty()
+                let color = if here { BLOCK_INK } else if locked { LOCKED_INK } else { ovel.display.with_alpha(BLOCK_INK, 0x66) }
+                shapes.push((page, rect, color, if here { 1.5 } else { 0.5 }))
+            }
+        }
+        // The link that is being drawn.
+        if r.mode == .Links && r.sweep is .Some(s) {
+            shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, BLOCK_INK, 1.0))
+        }
+    }
+    host.tree.set_visible(r.n.part_fill, false)
+    let used: u64 = 0
+    for (page, f, color, thick) in shapes {
+        if used == PARTS { break }
+        let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
+        let (bx, by) = r.on_window(host, page, f.x1, f.y1)
+        let (x, y) = (ax - 1.0, ay - 1.0)
+        if thick == 1.5 {
+            host.tree.set_visible(r.n.part_fill, true)
+            let _ = host.tree.set_rect(r.n.part_fill, x, y.max(BAR), bx - ax + 2.0, (by + 1.0 - y.max(BAR)).max(0.0))
+        }
+        let (w, t) = (bx - ax + 2.0, by - ay + 2.0)
+        if x + w <= from || x >= to || y + t <= BAR || y >= h { continue }
+        let sides: [(f32, f32, f32, f32); 4] = [(x, y, w, thick), (x, y + t - thick, w, thick), (x, y, thick, t), (x + w - thick, y, thick, t)]
+        for k in 0..4u64 {
+            let (sx, sy, sw, sh) = sides[k]
+            let (left, top) = (sx.max(from), sy.max(BAR))
+            let (right, bottom) = ((sx + sw).min(to), (sy + sh).min(h))
+            let id = r.n.parts[used * 4 + k]
+            let on = right > left && bottom > top
+            host.tree.set_visible(id, on)
+            if on {
+                let _ = host.tree.set_rect(id, left, top, right - left, bottom - top)
+                host.tree.set_bg(id, color)
+            }
+        }
+        used += 1
+    }
+    for i in (used * 4)..PART_SIDES { host.tree.set_visible(r.n.parts[i], false) }
+}

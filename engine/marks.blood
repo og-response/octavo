@@ -1,0 +1,258 @@
+/// Watermarks, headers and footers. Each is a stream of its own that says what
+/// it is, so that it can be taken away again.
+namespace octavo
+
+const WATERMARK: str = "Watermark"
+const HEADER: str = "Header"
+const FOOTER: str = "Footer"
+
+/// The texts of a header or a footer. `{page}` stands for the number of the
+/// page and `{pages}` for the number of pages. Empty ones are left out.
+@derive(Eq, Show)
+pub struct Running {
+    pub left: str
+    pub center: str
+    pub right: str
+}
+
+/// A frame that turns by `angle` degrees against the clock around the middle
+/// of the page, x to the right and y down.
+fn turned_frame(mut out: std.bytes.Bytes, page: PageSize, angle: f64) {
+    let turn = angle * 3.141592653589793 / 180.0
+    push_op(mut out, [turn.cos(), -turn.sin(), turn.sin(), turn.cos(), page.width / 2.0, page.height / 2.0], "cm")
+}
+
+fn opacity_byte(opacity: f64) -> u8 fails { EditError } {
+    if !(opacity > 0.0 && opacity <= 1.0) { fail refused("the opacity must be more than 0 and at most 1") }
+    std.num.max((opacity * 255.0).round().to_u64(), 1).to_u8()
+}
+
+fn Editor.check_pages(e: Editor, pages: [u64]) fails { EditError } {
+    if pages.is_empty() { fail refused("no page was chosen") }
+    let seen: Set<u64> = Set.new()
+    for i in pages {
+        e.check_page(i)?
+        if !seen.insert(i) { fail refused("page ${i + 1} is named twice") }
+    }
+}
+
+/// The body of a mark as marked content that is no part of the text.
+fn artifact(kind: str, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("/Artifact << /Type /Pagination")
+    if kind == WATERMARK { out.push_str(" /Subtype /Watermark") } else { out.push_str(if kind == HEADER { " /Subtype /Header" } else { " /Subtype /Footer" }) }
+    out.push_str(" >> BDC\n")
+    out.push_bytes(body)
+    out.push_str("EMC\n")
+    out.into_vec()
+}
+
+/// Write `text` across the middle of each of `pages`, turned by `angle`
+/// degrees against the clock. `opacity` 1 hides what lies under it.
+pub fn Editor.add_text_watermark(mut e: Editor, pages: [u64], text: str, style: TextStyle, opacity: f64, angle: f64) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.text_watermark_now(pages, text, style, opacity, angle)
+    e.end_change(done)?
+}
+
+fn Editor.text_watermark_now(mut e: Editor, pages: [u64], text: str, style: TextStyle, opacity: f64, angle: f64) needs { SystemFonts } fails { EditError } {
+    e.check_pages(pages)?
+    check_size(style.size)?
+    let alpha = opacity_byte(opacity)?
+    if !(angle.abs() <= 360.0) { fail refused("the angle must be at most 360 degrees") }
+    if text.len() > MAX_TEXT { fail refused("the text is too long") }
+    if text.trim().is_empty() { fail refused("the watermark has no text") }
+    let lines = lines_of(text)
+    let font = e.font_for(lines, style.face)?
+    for i in pages {
+        let page = e.page_size(i)?
+        let out = std.bytes.Bytes.new()
+        let resources: Vec<Named> = [e.font_resource(font)]
+        e.push_alpha(mut out, alpha, alpha, mut resources)
+        turned_frame(mut out, page, angle)
+        out.push_str("BT\n/${resources[0].name} ")
+        push_op(mut out, [style.size], "Tf")
+        push_color(mut out, style.color, "rg")
+        // The middle of the block of lines lies in the middle of the page.
+        let top = -(style.size * LINE_HEIGHT * lines.len().to_f64()) / 2.0
+        for k in 0..lines.len() {
+            let width = e.width_of(font, lines[k]) * style.size
+            let baseline = top + style.size * (BASELINE + LINE_HEIGHT * k.to_f64())
+            push_op(mut out, [1.0, 0.0, 0.0, -1.0, -width / 2.0, baseline], "Tm")
+            e.push_shown(mut out, font, lines[k])?
+        }
+        out.push_str("ET\n")
+        e.append_stream(i, artifact(WATERMARK, out.view_of()), move resources, false, WATERMARK)?
+    }
+}
+
+/// Put a JPEG or a PNG, `width` points wide and as high as its proportions make
+/// it, in the middle of each of `pages`.
+pub fn Editor.add_picture_watermark(mut e: Editor, pages: [u64], bytes: [u8], width: f64, opacity: f64, angle: f64) fails { EditError } {
+    e.begin_change()
+    let done = try e.picture_watermark_now(pages, bytes, width, opacity, angle)
+    e.end_change(done)?
+}
+
+fn Editor.picture_watermark_now(mut e: Editor, pages: [u64], bytes: [u8], width: f64, opacity: f64, angle: f64) fails { EditError } {
+    e.check_pages(pages)?
+    let alpha = opacity_byte(opacity)?
+    if !(angle.abs() <= 360.0) { fail refused("the angle must be at most 360 degrees") }
+    let .Some((w, h)) = picture_size(bytes) else { fail refused("the picture is neither a JPEG nor a PNG") }
+    let (num, turn) = e.picture_object(bytes)?
+    let height = if w == 0 { width } else { width * h.to_f64() / w.to_f64() }
+    check_rect(Rect { x0: 0.0, y0: 0.0, x1: width, y1: height })?
+    let name = "OcI$num"
+    for i in pages {
+        let page = e.page_size(i)?
+        let out = std.bytes.Bytes.new()
+        let resources: Vec<Named> = [Named { kind: "XObject", name: name.clone(), value: ref_value(num) }]
+        e.push_alpha(mut out, alpha, alpha, mut resources)
+        turned_frame(mut out, page, angle)
+        push_op(mut out, [width, 0.0, 0.0, -height, -width / 2.0, height / 2.0], "cm")
+        if turn != IDENTITY { push_op(mut out, [turn.a, turn.b, turn.c, turn.d, turn.e, turn.f], "cm") }
+        out.push_str("/$name Do\n")
+        e.append_stream(i, artifact(WATERMARK, out.view_of()), move resources, false, WATERMARK)?
+    }
+}
+
+/// Write `texts` at the top of each of `pages`, `margin` points from the edges.
+pub fn Editor.add_header(mut e: Editor, pages: [u64], texts: Running, style: TextStyle, margin: f64) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.running_now(pages, texts, style, margin, HEADER)
+    e.end_change(done)?
+}
+
+/// The same at the bottom.
+pub fn Editor.add_footer(mut e: Editor, pages: [u64], texts: Running, style: TextStyle, margin: f64) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.running_now(pages, texts, style, margin, FOOTER)
+    e.end_change(done)?
+}
+
+fn numbered(text: str, page: u64, pages: u64) -> str { text.replace("{pages}", "$pages").replace("{page}", "${page + 1}") }
+
+fn Editor.running_now(mut e: Editor, pages: [u64], texts: Running, style: TextStyle, margin: f64, kind: str) needs { SystemFonts } fails { EditError } {
+    e.check_pages(pages)?
+    check_size(style.size)?
+    if !(margin >= 0.0 && margin <= MAX_PAGE_SIDE) { fail refused("the margin cannot be less than nothing") }
+    let parts = [texts.left.clone(), texts.center.clone(), texts.right.clone()]
+    for part in parts {
+        if part.len() > MAX_TEXT { fail refused("the text is too long") }
+        if part.contains("\n") { fail refused("a header or a footer is one line") }
+    }
+    if parts[0].trim().is_empty() && parts[1].trim().is_empty() && parts[2].trim().is_empty() { fail refused("there is no text to write") }
+    let count = e.page_count()
+    for i in pages {
+        let lines = [numbered(parts[0], i, count), numbered(parts[1], i, count), numbered(parts[2], i, count)]
+        let font = e.font_for(lines, style.face)?
+        let page = e.page_size(i)?
+        let top = if kind == HEADER { margin } else { page.height - margin - style.size * LINE_HEIGHT }
+        let out = std.bytes.Bytes.new()
+        let resources: Vec<Named> = [e.font_resource(font)]
+        e.push_alpha(mut out, style.color.a, 255, mut resources)
+        out.push_str("BT\n/${resources[0].name} ")
+        push_op(mut out, [style.size], "Tf")
+        push_color(mut out, style.color, "rg")
+        // Where the text before ends.
+        let taken = margin
+        for k in 0..lines.len() {
+            if lines[k].is_empty() { continue }
+            let width = e.width_of(font, lines[k]) * style.size
+            let x = if k == 0 { margin } else if k == 1 { (page.width - width) / 2.0 } else { page.width - margin - width }
+            if x < taken - 0.01 || x + width > page.width - margin + 0.01 || top < 0.0 || top + style.size > page.height {
+                fail refused("the texts do not fit beside each other on page ${i + 1}")
+            }
+            taken = x + width
+            push_op(mut out, [1.0, 0.0, 0.0, -1.0, x, top + style.size * BASELINE], "Tm")
+            e.push_shown(mut out, font, lines[k])?
+        }
+        out.push_str("ET\n")
+        e.append_stream(i, artifact(kind, out.view_of()), move resources, false, kind)?
+    }
+}
+
+/// Take the watermarks of ours from `pages`, and tell how many went.
+pub fn Editor.remove_watermarks(mut e: Editor, pages: [u64]) -> u64 fails { EditError } { e.remove_marks(pages, [WATERMARK], "watermark")? }
+
+/// The same for headers, and for footers.
+pub fn Editor.remove_headers(mut e: Editor, pages: [u64]) -> u64 fails { EditError } { e.remove_marks(pages, [HEADER], "header")? }
+
+pub fn Editor.remove_footers(mut e: Editor, pages: [u64]) -> u64 fails { EditError } { e.remove_marks(pages, [FOOTER], "footer")? }
+
+/// Both, at once.
+pub fn Editor.remove_headers_and_footers(mut e: Editor, pages: [u64]) -> u64 fails { EditError } {
+    e.remove_marks(pages, [HEADER, FOOTER], "header or footer")?
+}
+
+fn Editor.remove_marks(mut e: Editor, pages: [u64], kinds: [str], what: str) -> u64 fails { EditError } {
+    e.begin_change()
+    let done = try e.remove_marks_now(pages, kinds)
+    let count: u64 = 0
+    let result: Result<(), EditError> = match done {
+        .Ok(n) => {
+            count = n
+            if n == 0 { .Err(refused("there is no $what of Octavo on these pages")) } else { .Ok(()) }
+        }
+        .Err(why) => .Err(why)
+    }
+    e.end_change(result)?
+    count
+}
+
+fn Editor.remove_marks_now(mut e: Editor, pages: [u64], kinds: [str]) -> u64 fails { EditError } {
+    e.check_pages(pages)?
+    let count: u64 = 0
+    for i in pages {
+        let dict = e.page_dict(i)
+        if e.is_lost(value_in(dict, "Contents")) { fail refused("a part of page ${i + 1} cannot be read") }
+        let items = e.content_of(dict)
+        let kept: Vec<Value> = []
+        let gone: Vec<Value> = []
+        for item in items {
+            let mark = value_in(entries_of(e.resolve(item.clone())), MARK_KEY)
+            let goes = false
+            for kind in kinds { if is_name_value(mark, std.bytes.of_str(kind)) { goes = true } }
+            if goes { gone.push(item.clone()) } else { kept.push(item.clone()) }
+        }
+        if gone.is_empty() { continue }
+        count += gone.len()
+        let removed = e.decoded_content(gone)
+        let left = e.decoded_content(kept)
+        set_key(mut dict, "Contents", .Array(kept))
+        e.drop_unused(mut dict, removed, left)
+        e.set_page_dict(i, move dict)
+    }
+    count
+}
+
+/// Take from the resources of `dict` what `removed` named of ours and `left`
+/// does not.
+fn Editor.drop_unused(mut e: Editor, mut dict: Vec<Entry>, removed: [u8], left: [u8]) {
+    let all = entries_of(e.lookup(dict, "Resources"))
+    let changed = false
+    for kind in ["Font", "XObject", "ExtGState"] {
+        let part = entries_of(e.lookup(all, kind))
+        let names: Vec<Vec<u8>> = []
+        for entry in part {
+            if !entry.key.view_of().starts_with("Oc") { continue }
+            let name = std.bytes.Bytes.new()
+            push_name(mut name, entry.key)
+            name.push_byte(' ')
+            if holds_bytes(removed, name.view_of()) && !holds_bytes(left, name.view_of()) { names.push(entry.key.clone()) }
+        }
+        if names.is_empty() { continue }
+        for name in names { drop_key(mut part, name) }
+        set_key(mut all, kind, .Dict(part))
+        changed = true
+    }
+    if changed { set_key(mut dict, "Resources", .Dict(all)) }
+}
+
+fn holds_bytes(data: [u8], what: [u8]) -> bool {
+    if what.len() > data.len() { return false }
+    for at in 0..=(data.len() - what.len()) {
+        if data[at..(at + what.len())].eq(what) { return true }
+    }
+    false
+}

@@ -1,0 +1,105 @@
+/// The export tool: it asks where to save and has the worker write there.
+namespace octavo_app
+
+@derive(Copy, Eq, Show)
+enum Export {
+    Word
+    Slides
+    Page
+    Pages
+    Web
+    Rich
+    Plain
+}
+
+fn export_format(x: Export) -> octavo_export.Format {
+    match x {
+        .Word => .Docx
+        .Slides => .Pptx
+        .Page | .Pages => .Png
+        .Web => .Html
+        .Rich => .Rtf
+        .Plain => .Text
+    }
+}
+
+fn export_ending(x: Export) -> str {
+    match x {
+        .Word => "docx"
+        .Slides => "pptx"
+        .Page | .Pages => "png"
+        .Web => "html"
+        .Rich => "rtf"
+        .Plain => "txt"
+    }
+}
+
+fn kind(deed: Deed, sign: Sign, label: str, ending: str) -> Entry { keyed(deed, sign, label, ending, true) }
+
+fn export_rows(busy: bool) -> Vec<Entry> {
+    let rows = [
+        head("Office"),
+        kind(.Export(.Word), .Document, "Word", ".docx"),
+        kind(.Export(.Slides), .Slides, "PowerPoint", ".pptx"),
+        gap(),
+        head("Pictures"),
+        kind(.Export(.Page), .Picture, "PNG of this page", ".png"),
+        kind(.Export(.Pages), .Pictures, "All pages as PNG", ".png"),
+        gap(),
+        head("Text and web"),
+        kind(.Export(.Web), .Web, "HTML", ".html"),
+        kind(.Export(.Rich), .Lines, "RTF", ".rtf"),
+        kind(.Export(.Plain), .Lines, "Plain text", ".txt"),
+    ]
+    if busy { for i in 0..rows.len() { rows[i].enabled = false } }
+    rows
+}
+
+/// A name without its ending.
+fn stem_of(name: str) -> str {
+    let bytes = std.bytes.of_str(name)
+    let at = bytes.len()
+    while at > 1 {
+        at -= 1
+        if bytes[at] == '.' { return name[..at].clone() }
+        if bytes[at] == '/' || bytes[at] == '\\' { break }
+    }
+    name.clone()
+}
+
+/// The folder that holds `path`, or `.None` for a bare name.
+fn folder_of(path: str) -> Option<str> {
+    let bytes = std.bytes.of_str(path)
+    let at = bytes.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] == '/' || bytes[at] == '\\' { return .Some(path[..std.num.max(at, 1)].clone()) }
+    }
+    .None
+}
+
+/// `path` with the ending `ending`, and whether that is not the name that the
+/// user chose, who was not asked about a file of this name then.
+fn with_ending(path: str, ending: str) -> (str, bool) {
+    if std.text.lower(path).ends_with(".$ending") { (path.clone(), false) } else { ("$path.$ending", true) }
+}
+
+fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
+    if !r.has_pages() || r.exporting { return }
+    let stem = stem_of(r.name)
+    let page = r.page(host)
+    let name = match x {
+        .Page => "$stem-page-${page + 1}.png"
+        _ => "$stem.${export_ending(x)}"
+    }
+    r.ask_save(.Export { kind: x, page }, "Export", name, export_ending(x))
+}
+
+fn Reader.export_to(mut r: Reader, path: str, x: Export, page: u64) {
+    let (target, added) = with_ending(path, export_ending(x))
+    r.exporting = true
+    r.say(.Busy, "Exporting…", .None)
+    let from = if x == .Page { page } else { 0u64 }
+    let to = if x == .Page { page + 1 } else { r.sheets.sizes.len() }
+    r.ask_worker(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added, source: r.path.clone() }))
+}

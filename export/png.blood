@@ -1,0 +1,103 @@
+/// PNG pictures, in red, green and blue.
+namespace octavo_export
+
+const CRC_POLYNOMIAL: u32 = 0xEDB8_8320
+
+struct Crc {
+    table: Vec<u32>
+}
+
+fn Crc.new() -> Crc {
+    let table: Vec<u32> = []
+    for n in 0..256u32 {
+        let c = n
+        for _ in 0..8 { c = if c & 1 != 0 { CRC_POLYNOMIAL ^ (c >> 1) } else { c >> 1 } }
+        table.push(c)
+    }
+    Crc { table }
+}
+
+/// The CRC-32 of `data`, as PNG and ZIP have it.
+fn Crc.of(c: Crc, data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    for b in data { crc = c.table[((crc ^ b.to_u32()) & 0xFF).to_u64()] ^ (crc >> 8) }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// The bytes of a PNG file of an opaque picture, `dpi` dots to the inch.
+pub fn png(b: octavo.Bitmap, dpi: f64) -> Vec<u8> {
+    let crc = Crc.new()
+    let out: Vec<u8> = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+    let head: Vec<u8> = []
+    head.push_u32_be(b.width)
+    head.push_u32_be(b.height)
+    // Eight bits, truecolor, and the only compression, filter and order there are.
+    for v in [8u8, 2, 0, 0, 0] { head.push(v) }
+    push_chunk(crc, mut out, "IHDR", head)
+    let per_meter = (dpi / 0.0254).round().to_u32()
+    let size: Vec<u8> = []
+    size.push_u32_be(per_meter)
+    size.push_u32_be(per_meter)
+    size.push(1)
+    push_chunk(crc, mut out, "pHYs", size)
+    let packed = std.compress.deflate.deflate_zlib_level(filtered(b), 6)
+    push_chunk(crc, mut out, "IDAT", packed)
+    push_chunk(crc, mut out, "IEND", [])
+    out
+}
+
+fn push_chunk(crc: Crc, mut out: Vec<u8>, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_bytes(std.bytes.of_str(kind))
+    out.push_bytes(data)
+    let sum = crc.of(out.view_of()[from..])
+    out.push_u32_be(sum)
+}
+
+/// The rows of a picture, each behind the number of the filter that leaves the
+/// smallest numbers of it: none, the byte to the left or the byte above.
+fn filtered(b: octavo.Bitmap) -> Vec<u8> {
+    let width = b.width.to_u64()
+    let stride = width * 3
+    let out = Vec.with_capacity<u8>((stride + 1) * b.height.to_u64())
+    let row: Vec<u8> = Vec.filled(stride, 0)
+    let above: Vec<u8> = Vec.filled(stride, 0)
+    for y in 0..b.height.to_u64() {
+        for x in 0..width {
+            let px = b.pixels[y * width + x]
+            row[x * 3] = (px >> 24).to_u8()
+            row[x * 3 + 1] = (px >> 16).to_u8()
+            row[x * 3 + 2] = (px >> 8).to_u8()
+        }
+        let plain: u64 = 0
+        let left: u64 = 0
+        let up: u64 = 0
+        for i in 0..stride {
+            plain += far(row[i], 0)
+            left += far(row[i], if i >= 3 { row[i - 3] } else { 0 })
+            up += far(row[i], above[i])
+        }
+        let filter: u8 = if up <= left && up <= plain { 2 } else if left <= plain { 1 } else { 0 }
+        out.push(filter)
+        for i in 0..stride {
+            let guess = match filter {
+                1 => if i >= 3 { row[i - 3] } else { 0 }
+                2 => above[i]
+                _ => 0
+            }
+            out.push(minus(row[i], guess))
+        }
+        std.mem.swap(mut row, mut above)
+    }
+    out
+}
+
+@overflow(wrap)
+fn minus(a: u8, b: u8) -> u8 { a - b }
+
+/// How far a filtered byte is from zero, as a signed number.
+fn far(a: u8, b: u8) -> u64 {
+    let d = minus(a, b).to_u64()
+    std.num.min(d, 256 - d)
+}

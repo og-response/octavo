@@ -1,0 +1,240 @@
+/// The worker's side of changes: it keeps the session, and shows the document
+/// as it is after each one.
+namespace octavo_app
+
+/// What the window learns after a change.
+@derive(Eq, Show)
+struct Changed {
+    sizes: Vec<octavo.PageSize>
+    /// Pictures drawn from now on carry this number.
+    stamp: u64
+    can_undo: bool
+    can_redo: bool
+    dirty: bool
+    /// A page to bring into view.
+    show: Option<u64>
+    items: Vec<Item>
+    /// The item that was just put down or changed, 0 for none.
+    chosen: u64
+    fields: Vec<octavo.Field>
+    /// Saving rewrites the file, so that what was taken out is gone.
+    removed: bool = false
+}
+
+/// The session, made from the file at the first change.
+fn Worker.session(mut w: Worker) -> Session {
+    if std.mem.replace(mut w.session, .None) is .Some(s) { return s }
+    Session.new(std.mem.take(mut w.source))
+}
+
+/// Draw everything anew from what the session shows now.
+fn Worker.show(mut w: Worker, move s: Session, show: Option<u64>, chosen: u64) -> Told needs { octavo.SystemFonts } {
+    let told: Told = try {
+        let (bytes, items) = s.display()?
+        let fields = fields_of(s.bytes())?
+        let document = octavo.Document.open(move bytes)?
+        let sizes = Vec.with_capacity<octavo.PageSize>(document.page_count())
+        for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
+        w.document = .Some(document)
+        w.stamp += 1
+        w.list.clear()
+        w.done = 0
+        w.unread.clear()
+        w.thumbs.clear()
+        w.copying = .None
+        w.search = Search.none()
+        w.wanted.clear()
+        .Changed(Changed { sizes, stamp: w.stamp, can_undo: s.can_undo(), can_redo: s.can_redo(), dirty: s.is_dirty(), show, items, chosen, fields, removed: s.removed() })
+    } catch {
+        octavo.Unreadable { reason } => .Refused(reason)
+        octavo.EditError { reason } => .Refused(reason)
+    }
+    w.session = .Some(s)
+    told
+}
+
+fn Worker.change(mut w: Worker, change: Change) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    let s = w.session()
+    // A number from a list of another version may mean another thing now.
+    let stale = match change {
+        .Text { stamp, .. } | .RemoveLink { stamp, .. } => stamp != w.stamp
+        _ => false
+    }
+    let result: Result<(u64, u64), str> = if stale {
+        .Err("Not done: the page changed first.")
+    } else if change is .InsertFile { at, path, pages } {
+        insert_file(mut s, at, path, pages)
+    } else {
+        try {
+            .Ok(s.apply(change)?)
+        } catch {
+            octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+            octavo.EditError { reason } => .Err(sentence(reason))
+        }
+    }
+    match result {
+        .Ok(done) => {
+            let (page, chosen) = done
+            // A value in a field or an item leaves the view where it is.
+            let stays = !(change is .Rotate { .. } | .Delete(_) | .InsertBlank(_) | .Move { .. } | .InsertFile { .. })
+            w.show(move s, if stays { .None } else { .Some(page) }, chosen)
+        }
+        .Err(reason) => {
+            w.session = .Some(s)
+            .Refused(reason)
+        }
+    }
+}
+
+fn insert_file(mut s: Session, at: u64, path: str, pages: [u64]) -> Result<(u64, u64), str> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read(path)?
+        s.insert(at, move data, pages)?
+        .Ok((at, 0))
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("${name_of(path)} can't be read: $kind")
+        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+        octavo.EditError { reason } => .Err(sentence(reason))
+    }
+}
+
+/// A reason of the engine as a sentence.
+fn sentence(reason: str) -> str {
+    let out = ""
+    if reason.len() > 0 && std.bytes.of_str(reason)[0] < 128 {
+        out.push(reason[0..1].upper())
+        out.push(reason[1..reason.len()])
+    } else {
+        out.push(reason)
+    }
+    if !out.ends_with(".") { out.push(".") }
+    out
+}
+
+fn Worker.step(mut w: Worker, back: bool) -> Option<Told> needs { octavo.SystemFonts } {
+    let s = w.session()
+    // It is answered even when there is nothing to take back: the window waits.
+    let _ = if back { s.undo() } else { s.redo() }
+    .Some(w.show(move s, .None, 0))
+}
+
+@derive(Copy)
+struct SaveHow {
+    /// Refuse a file that is there already.
+    fresh: bool
+    flatten: bool
+}
+
+/// Write the document as it shows, whole or not at all.
+fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    let choice = std.mem.replace(mut w.erase, .None)
+    let s = w.session()
+    let told: Told = if how.fresh && exists(path) {
+        .NotSaved("${name_of(path)} is there already. Choose another name.")
+    } else {
+        try {
+            write_shown(mut s, path, how, choice)?
+        } catch {
+            std.sys.IoError { kind, .. } => .NotSaved("It could not be saved: $kind")
+            octavo.Unreadable { reason } => .NotSaved("It could not be saved: $reason")
+            octavo.EditError { reason } => .NotSaved("It could not be saved: $reason")
+        }
+    }
+    if told is .Saved(_) | .SavedWithRemains { .. } { s.keep_saved() }
+    w.session = .Some(s)
+    told
+}
+
+/// What was taken out leaves the file only when the whole of it is written
+/// anew, which a signature does not survive and a damaged file may not allow.
+fn write_shown(mut s: Session, path: str, how: SaveHow, choice: Option<bool>) -> Told needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError } {
+    let (bytes, _) = s.display()?
+    let removed = s.removed()
+    if removed && choice is .None {
+        // The page that shows the signature may be gone by now.
+        let e = octavo.Editor.open(s.original())?
+        if e.is_signed() { return .AskErase { path: path.clone(), fresh: how.fresh } }
+    }
+    let keep = removed && choice == .Some(false)
+    if !how.flatten && (!removed || keep) {
+        std.sys.Fs.write_atomic(path, bytes)?
+        return if keep { .SavedWithRemains { path: path.clone(), why: "" } } else { .Saved(path.clone()) }
+    }
+    let why = ""
+    if !keep {
+        let e = octavo.Editor.open(bytes.clone())?
+        if how.flatten { e.flatten()? }
+        let compact: Option<Vec<u8>> = try {
+            .Some(e.save_compact()?)
+        } catch {
+            octavo.EditError { reason } => {
+                why = reason.clone()
+                .None
+            }
+        }
+        if compact is .Some(out) {
+            std.sys.Fs.write_atomic(path, out)?
+            return .Saved(path.clone())
+        }
+    }
+    if how.flatten {
+        let e = octavo.Editor.open(move bytes)?
+        e.flatten()?
+        std.sys.Fs.write_atomic(path, e.save()?)?
+    } else {
+        std.sys.Fs.write_atomic(path, bytes)?
+    }
+    if removed { .SavedWithRemains { path: path.clone(), why } } else { .Saved(path.clone()) }
+}
+
+struct ExtractHow {
+    fresh: bool
+    /// The open document, which is never written over.
+    source: str
+}
+
+/// Whether `path` reaches `source`, by whatever name. A place that cannot be
+/// looked at counts as the same.
+fn same_file(path: str, source: str) -> bool needs { std.sys.Fs } {
+    if path == source { return true }
+    try {
+        if source.is_empty() || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists(source)? { return false }
+        let from = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(source))?.file_id()
+        let into = std.sys.Fs.stat(path)?.file_id()
+        match (from, into) {
+            (.Some(a), .Some(b)) => a == b
+            _ => false
+        }
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+}
+
+/// Write the pages at `pages` of the document as it shows to a file of their own.
+fn Worker.extract(mut w: Worker, path: str, pages: [u64], how: ExtractHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    let ExtractHow { fresh, source } = how
+    if same_file(path, source) { return .Exported(.Err("${name_of(path)} is the document itself, choose another name.")) }
+    if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
+    let s = w.session()
+    let result: Result<bool, str> = try {
+        let (bytes, _) = s.display()?
+        let e = octavo.Editor.open(move bytes)?
+        std.sys.Fs.write_atomic(path, e.extract(pages)?)?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("It could not be written: $kind")
+        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+        octavo.EditError { reason } => .Err(reason)
+    }
+    w.session = .Some(s)
+    match result {
+        .Ok(_) => .Exported(.Ok(Exported { path: path.clone(), files: 1, left_out: false }))
+        .Err(reason) => .Exported(.Err(reason))
+    }
+}
+
+/// The fields of the form of a document.
+fn fields_of(move bytes: Vec<u8>) -> Vec<octavo.Field> fails { octavo.Unreadable } {
+    let e = octavo.Editor.open(move bytes)?
+    e.fields()
+}

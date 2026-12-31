@@ -1,0 +1,83 @@
+namespace octavo_app
+
+fn two_pages() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 90 60] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ])
+}
+
+/// The export that it asked the worker for last.
+fn Reader.export_asked(mut r: Reader) -> Option<ExportJob> {
+    let job: Option<ExportJob> = .None
+    for w in std.mem.take(mut r.wishes) { if w is .Export(j) { job = .Some(j.clone()) } }
+    job
+}
+
+test "a row of the export asks where to save and writes there" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.show_tool(mut h, .Some(.Export))
+    r.settle(mut h)
+    r.wishes.clear()
+    assert r.pick_row(mut h, "Word")
+    assert r.wishes == [.AskSave { title: "Export", name: "bread.docx", kind: "docx" }]
+    r.wishes.clear()
+    r.on_event(mut h, .SavePath("C:\\out\\bread.docx"))
+    let Option.Some(job) = r.export_asked() else { assert false; return }
+    assert job.path.eq("C:\\out\\bread.docx") && job.format == .Docx && !job.fresh && job.to == 2
+    assert r.exporting && h.tree.shown(r.n.notice.back)
+    // Nothing else starts until this is done.
+    assert !r.n.tools.entries[0].enabled
+    r.hear(mut h, .Exported(.Ok(Exported { path: "C:\\out\\bread.docx", files: 1, left_out: false })))
+    assert !r.exporting && h.tree.shown(r.n.notice.show)
+    r.click_on(mut h, r.n.notice.show)
+    assert r.wishes == [.Reveal("C:\\out")]
+    r.click_on(mut h, r.n.notice.shut.node)
+    assert !h.tree.shown(r.n.notice.back)
+}
+
+test "a path without the ending gets one, and may then not replace a file" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.start_export(h, .Plain)
+    r.on_event(mut h, .SavePath("notes.md"))
+    let Option.Some(job) = r.export_asked() else { assert false; return }
+    assert job.path.eq("notes.md.txt") && job.fresh
+}
+
+test "an answer without a question, or for a document that was left, does nothing" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.on_event(mut h, .SavePath("a.txt"))
+    assert r.export_asked() is .None
+    r.start_export(h, .Plain)
+    r.on_event(mut h, .File("other.pdf"))
+    r.on_event(mut h, .SavePath("a.txt"))
+    assert r.export_asked() is .None
+    assert numbered("a/b.png", 6, 120).eq("a/b-007.png")
+}
+
+test "pictures of all pages are written one at a time, and over nothing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, octavo.SystemFonts.None } {
+    let dir = std.r#test.TempDir.with_prefix("octavo")?
+    let file = "${dir.path()}/two.pdf"
+    let out = "${dir.path()}/page.png"
+    std.sys.Fs.write_atomic(file, two_pages()) catch { _ => assert false }
+    let w = Worker.new()
+    let job = ExportJob { path: out.clone(), format: .Png, from: 0, to: 2, numbered: true, fresh: false, source: file.clone() }
+        assert w.take(.Open(file)) is .Some(.Opened { .. })
+        assert w.take(.Export(job.clone())) is .None && !w.is_idle()
+        let Option.Some(.Exporting { done, total }) = w.go_on() else { assert false; return }
+        assert done == 1 && total == 2
+        let Option.Some(.Exported(.Ok(x))) = w.go_on() else { assert false; return }
+        assert x == Exported { path: numbered(out, 1, 2), files: 2, left_out: false }
+        assert w.is_idle() && exists(numbered(out, 0, 2)) && exists(numbered(out, 1, 2))
+        assert w.take(.Export(job.clone())) is .None
+        let Option.Some(.Exported(.Err(reason))) = w.go_on() else { assert false; return }
+        assert reason.ends_with("Choose another name.")
+        dir.close()?
+    }
+}
