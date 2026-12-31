@@ -277,31 +277,12 @@ fn Editor.rewrite_all(mut e: Editor) -> Vec<u8> fails { EditError } {
     let c = Copying.new(Map.new<u32, Changed>())
     for i in 0..e.pages.len() { c.kept.insert(e.pages[i].num) }
     let (_, _, catalog) = e.catalog()
-    if e.removed.len() > 0 { e.leave_behind(mut c, mut catalog) }
     if value_in(catalog, "Pages") is .Ref { num, .. } {
         c.kept.insert(num)
         // Nodes under the root go on while a page names one of them as its parent.
         if !e.rebuilt { e.keep_nodes(mut c) }
     }
     e.write_new(mut c, catalog, true)?
-}
-
-/// Keep what only stood on deleted pages out of a new file, whatever else
-/// still names it: their annotations, and the fields that were only there.
-fn Editor.leave_behind(mut e: Editor, mut c: Copying, mut catalog: Vec<Entry>) {
-    let stay: Set<u32> = Set.new()
-    for i in 0..e.pages.len() { e.annotations_of(i, mut stay) }
-    for page in e.removed.items_view() {
-        let dict = entries_of(e.load(page))
-        for item in items_of(e.lookup(dict, "Annots")) {
-            if item is .Ref { num, .. } && !stay.contains(num) { c.over.insert(num, Changed { gen: 0, value: .Null }) }
-        }
-    }
-    if !has_key(catalog, "AcroForm") { return }
-    let all: Vec<u64> = []
-    for i in 0..e.pages.len() { all.push(i) }
-    let form = e.form_of_pages(mut c, all, true)
-    if !(form is .Null) { set_key(mut catalog, "AcroForm", move form) } else if !e.form().is_empty() { drop_key(mut catalog, "AcroForm") }
 }
 
 /// Keep the nodes of the tree of pages that stand above the pages.
@@ -325,7 +306,9 @@ fn Editor.write_pages_of(mut e: Editor, indices: [u64]) -> Vec<u8> fails { EditE
     let pages = value_in(old, "Pages")
     if pages is .Ref { num, .. } { c.kept.insert(num) }
     let catalog: Vec<Entry> = [entry_of("Type", name_value("Catalog")), entry_of("Pages", pages)]
-    let form = e.form_of_pages(mut c, indices, false)
+    e.stumbled = false
+    let form = e.form_of_pages(mut c, indices)
+    if e.stumbled { fail refused("a part of the form cannot be read, and the new file would lose it") }
     if !(form is .Null) { catalog.push(entry_of("AcroForm", move form)) }
     // Which layers show and which are hidden.
     if has_key(old, "OCProperties") { catalog.push(entry_of("OCProperties", value_in(old, "OCProperties"))) }

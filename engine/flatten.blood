@@ -14,6 +14,7 @@ fn Editor.appearance_of(mut e: Editor, dict: [Entry]) -> Option<(u32, Matrix)> {
         target = e.resolve(held.clone())
     }
     let .Ref { num, gen } = held else { return .None }
+    if !e.is_picture(held.clone()) { return .None }
     let .Stream(entries, data) = target else { return .None }
     let .Some(rect) = e.rect_of(value_in(dict, "Rect")) else { return .None }
     let .Some(bbox) = e.rect_of(value_in(entries, "BBox")) else { return .None }
@@ -33,12 +34,36 @@ fn Editor.appearance_of(mut e: Editor, dict: [Entry]) -> Option<(u32, Matrix)> {
     .Some((num, to))
 }
 
+/// Whether the box `annot` holds something that the user would miss.
+fn Editor.holds_value(mut e: Editor, annot: [Entry]) -> bool {
+    let at: Vec<Entry> = []
+    for entry in annot { at.push(Entry { key: entry.key.clone(), value: entry.value.clone() }) }
+    for _ in 0..MAX_FIELD_DEPTH {
+        if has_key(at, "V") { break }
+        let up = e.lookup(at, "Parent")
+        if !(up is .Dict(_)) { break }
+        at = entries_of(up)
+    }
+    let rect = e.rect_of(value_in(annot, "Rect"))
+    let seen = rect is .Some(r) && r.width() > 0.0 && r.height() > 0.0
+    if !seen { return false }
+    match e.lookup(at, "V") {
+        .Str(s) => !s.is_empty()
+        // A button that is off shows nothing of the name that another one holds.
+        .Name(n) => !n.view_of().eq("Off") && !is_name_value(e.lookup(annot, "AS"), "Off")
+        .Array(items) => !items.is_empty()
+        .Stream(_, _) => true
+        _ => false
+    }
+}
+
 /// Draw the annotations of page `i` into its content and take them off it.
 /// The numbers of the boxes of forms that went are added to `gone`.
 fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails { EditError } {
     let dict = e.page_dict(i)
     let list = items_of(e.lookup(dict, "Annots"))
     if list.is_empty() { return }
+    if list.len() > MAX_ANNOTATIONS { fail refused("page ${i + 1} has too many annotations to flatten") }
     let kept: Vec<Value> = []
     let popups: Vec<(Value, u32)> = []
     let flat: Set<u32> = Set.new()
@@ -47,7 +72,7 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
     for k in 0..list.len() {
         let annot = entries_of(e.resolve(list[k].clone()))
         let kind = e.lookup(annot, "Subtype")
-        if k >= MAX_ANNOTATIONS || is_name_value(kind, "Link") {
+        if is_name_value(kind, "Link") {
             kept.push(list[k].clone())
             continue
         }
@@ -66,6 +91,9 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
             out.push_str("/$name Do\nQ\n")
             resources.push(Named { kind: "XObject", name, value: ref_value(form) })
             drawn = true
+        }
+        if !drawn && widget && flags & HIDDEN_FLAGS == 0 && e.holds_value(annot) {
+            fail refused("a box on page ${i + 1} holds a value that has no picture")
         }
         // A box of a form goes even when it shows nothing, so that no form stays.
         if !drawn && !widget {
@@ -88,34 +116,18 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
 /// when `all` or when no field stays.
 fn Editor.shrink_form(mut e: Editor, gone: Set<u32>, all: bool) {
     let (num, gen, catalog) = e.catalog()
-    let held = value_in(catalog, "AcroForm")
-    if held is .Null { return }
-    let form = entries_of(e.resolve(held.clone()))
-    let stays: Set<u32> = Set.new()
+    if !has_key(catalog, "AcroForm") { return }
     if !all {
+        // A box that another page shows as well stays in the form.
+        let stays: Set<u32> = Set.new()
         for i in 0..e.pages.len() { e.annotations_of(i, mut stays) }
+        let went: Set<u32> = Set.new()
+        for n in gone.items_view() { if !stays.contains(n) { went.insert(n) } }
+        if e.shrunk(went) { return }
     }
-    for n in gone.items_view() { stays.remove(n) }
-    let over: Map<u32, Changed> = Map.new()
-    let seen: Set<u32> = Set.new()
-    let top = items_of(e.lookup(form, "Fields"))
-    let left = if all { Vec.new<Value>() } else { e.pruned(top, stays, mut over, mut seen, true, 0) }
-    for changed in over.keys() {
-        if over.get_view(changed) is .Some(c) { e.put(changed, c.gen, c.value.clone()) }
-    }
-    if left.is_empty() {
-        drop_key(mut catalog, "AcroForm")
-        e.put(num, gen, .Dict(catalog))
-        return
-    }
-    drop_key(mut form, "XFA")
-    set_key(mut form, "Fields", .Array(left))
-    if held is .Ref { num: own, gen: own_gen } {
-        e.put(own, own_gen, .Dict(form))
-    } else {
-        set_key(mut catalog, "AcroForm", .Dict(form))
-        e.put(num, gen, .Dict(catalog))
-    }
+    let (_, _, catalog) = e.catalog()
+    drop_key(mut catalog, "AcroForm")
+    e.put(num, gen, .Dict(catalog))
 }
 
 /// Whether the form says that its pictures are out of date.
@@ -127,9 +139,15 @@ fn Editor.redraw(mut e: Editor) -> Redraw {
 /// Draw what forms and annotations show into page `i`: it then looks the same
 /// and nothing of it can be changed. Links stay.
 pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.flatten_page_now(i)
+    e.end_change(done)?
+}
+
+fn Editor.flatten_page_now(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.check_page(i)?
     let redraw = e.redraw()
-    let _ = e.draw_missing("", redraw, true)?
+    let _ = e.draw_missing("", redraw, .On(i))?
     let gone: Set<u32> = Set.new()
     e.flatten_annotations(i, mut gone)?
     if gone.len() > 0 { e.shrink_form(gone, false) }
@@ -137,8 +155,14 @@ pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { 
 
 /// The same for every page, after which the document has no form.
 pub fn Editor.flatten(mut e: Editor) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.flatten_now()
+    e.end_change(done)?
+}
+
+fn Editor.flatten_now(mut e: Editor) needs { SystemFonts } fails { EditError } {
     let redraw = e.redraw()
-    let _ = e.draw_missing("", redraw, true)?
+    let _ = e.draw_missing("", redraw, .All)?
     let gone: Set<u32> = Set.new()
     for i in 0..e.pages.len() { e.flatten_annotations(i, mut gone)? }
     e.shrink_form(gone, true)

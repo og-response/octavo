@@ -194,3 +194,127 @@ test "names of the states of buttons carry no control characters" {
     let fields = e.fields()
     assert fields[0].choices[0].value == "a b"
 }
+
+/// Make the table of `file` lead past the object that starts with `head`.
+fn lose(mut file: Vec<u8>, head: str) {
+    let at = std.bytes.find(file, 0, file.len(), head)
+    file[at] = '9'
+}
+
+/// The text of the first page.
+fn first_text(out: [u8]) -> str needs { SystemFonts } fails { Unreadable } {
+    let d = Document.open(out.to_vec())?
+    let t = d.read_text(0)
+    t.string(0, t.letters.len())
+}
+
+test "an addition is refused rather than replace resources that cannot be read" {
+    provide { SystemFonts.None } {
+        let file = pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font 4 0 R >> >>",
+            "<< >>",
+            "<< /Title (Loss) >>",
+        ])
+        lose(mut file, "4 0 obj")
+        let e = Editor.open(file)?
+        let style = TextStyle { face: Face { family: .Sans, bold: false, italic: false }, size: 10.0, color: Color.rgb(0, 0, 0) }
+        assert (try e.add_text(0, 5.0, 5.0, "x", style)).is_err()
+        // Nothing of the refused change stays.
+        assert !e.is_changed()
+    }
+}
+
+test "a value whose list of boxes cannot be read is not dropped" {
+    provide { SystemFonts.None } {
+        let file = page_form("/Fields [4 0 R]", "5 0 R", [
+            "<< /FT /Tx /T (acct) /V (KEEP) /Kids 6 0 R >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 70 90 90] >>",
+            "[5 0 R]",
+        ])
+        lose(mut file, "6 0 obj")
+        let e = Editor.open(file)?
+        assert (try e.extract([0])).is_err()
+        assert (try e.flatten()).is_err()
+        assert !e.is_changed()
+    }
+}
+
+test "flattening draws a value whose picture is not there" {
+    provide { SystemFonts.None } {
+        for ap in ["/AP null", "/AP << >>", "/AP << /N 9 0 R >>"] {
+            let e = Editor.open(page_form("/Fields [4 0 R]", "4 0 R", [
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (VALUE) /Rect [10 70 90 90] $ap >>",
+            ]))?
+            e.flatten()?
+            assert first_text(e.save()?)? == "VALUE"
+        }
+        let e = Editor.open(page_form("/Fields [4 0 R]", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (on) /V /Yes /AS /Yes /Rect [10 70 30 90] /AP << /N << /Yes 8 0 R /Off 9 0 R >> >> >>",
+        ]))?
+        e.flatten()?
+        assert inked(e.save()?, 10)? > 20
+        // Outside the form nothing can draw it, so it must stay as it is.
+        let orphan = Editor.open(page_form("/Fields []", "4 0 R", [
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (VALUE) /Rect [10 70 90 90] >>",
+        ]))?
+        assert (try orphan.flatten()).is_err()
+    }
+}
+
+test "flattening is refused for a choice that no box can show" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(page_form("/Fields [4 0 R]", "5 0 R 6 0 R", [
+            "<< /FT /Btn /Ff 32768 /T (size) /V /Large /Kids [5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 70 30 90] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [40 70 60 90] >>",
+        ]))?
+        assert (try e.flatten()).is_err()
+        assert !e.is_changed()
+    }
+}
+
+test "deleting a page takes its fields out of the form, also for a later rewrite" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /CO [5 0 R 6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        "<< /FT /Tx /T (g) /V (SECRET) /Kids [7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (s) /V (PLAIN) /Rect [10 70 90 90] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [10 70 90 90] >>",
+        "<< /Title (Loss) >>",
+    ])
+    let e = Editor.open(file)?
+    e.delete(0)?
+    let saved = e.save()?
+    let later = Editor.open(saved)?
+    assert later.fields().len() == 1
+    let out = later.save_compact()?
+    assert !holds(out, "SECRET") && holds(out, "PLAIN")
+    // The order of calculation keeps what is left.
+    assert holds(out, "/CO [")
+}
+
+test "an entry that leads to the start of the file is a free number" {
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Thumb 4 0 R >>",
+        "<< >>",
+        "<< /Title (Loss) >>",
+    ])
+    // The place of object 4 in the table becomes 0.
+    let at = std.bytes.find(file, 0, file.len(), "4 0 obj")
+    let digits = "$at"
+    for _ in digits.len()..10 {
+        let longer = "0"
+        longer.push(digits)
+        digits = longer
+    }
+    let entry = std.bytes.find(file, 0, file.len(), digits)
+    for k in 0..10u64 { file[entry + k] = '0' }
+    let e = Editor.open(file)?
+    let _ = e.save_compact()?
+}

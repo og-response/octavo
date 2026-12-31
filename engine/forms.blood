@@ -407,6 +407,12 @@ fn Editor.hold(mut e: Editor, n: Node, move value: Value) {
 
 /// Write `value` into the text field `name`.
 pub fn Editor.set_text(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.set_text_now(name, value)
+    e.end_change(done)?
+}
+
+fn Editor.set_text_now(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
     let kinds = [FieldKind.Text]
     let nodes = e.named_fields(name, kinds, "text field")?
     for n in nodes {
@@ -426,6 +432,12 @@ pub fn Editor.set_text(mut e: Editor, name: str, value: str) needs { SystemFonts
 /// Choose values of the list or drop-down field `name`, by what they hold or
 /// by their labels. A drop-down that takes text takes any one value.
 pub fn Editor.set_choice(mut e: Editor, name: str, values: [str]) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.set_choice_now(name, values)
+    e.end_change(done)?
+}
+
+fn Editor.set_choice_now(mut e: Editor, name: str, values: [str]) needs { SystemFonts } fails { EditError } {
     let kinds = [FieldKind.Combo, .List]
     let nodes = e.named_fields(name, kinds, "list")?
     for n in nodes {
@@ -479,6 +491,12 @@ pub fn Editor.set_choice(mut e: Editor, name: str, values: [str]) needs { System
 
 /// Turn the check box `name` on or off.
 pub fn Editor.set_checked(mut e: Editor, name: str, on: bool) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.set_checked_now(name, on)
+    e.end_change(done)?
+}
+
+fn Editor.set_checked_now(mut e: Editor, name: str, on: bool) needs { SystemFonts } fails { EditError } {
     let kinds = [FieldKind.Checkbox]
     let nodes = e.named_fields(name, kinds, "check box")?
     for n in nodes {
@@ -492,6 +510,12 @@ pub fn Editor.set_checked(mut e: Editor, name: str, on: bool) needs { SystemFont
 /// Choose a button of the radio group `name`, by what it holds. An empty
 /// value chooses none.
 pub fn Editor.set_radio(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
+    e.begin_change()
+    let done = try e.set_radio_now(name, value)
+    e.end_change(done)?
+}
+
+fn Editor.set_radio_now(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
     let kinds = [FieldKind.Radio]
     let nodes = e.named_fields(name, kinds, "radio group")?
     for n in nodes {
@@ -548,7 +572,7 @@ fn Editor.settle_form(mut e: Editor, changed: str) needs { SystemFonts } fails {
         set_key(mut catalog, "AcroForm", .Dict(form))
         e.put(num, gen, .Dict(catalog))
     }
-    if asked && e.draw_missing(changed, .All, false)? {
+    if asked && e.draw_missing(changed, .All, .None)? {
         // A field could not be drawn: others still have to be told to do it.
         let again = entries_of(e.resolve(value_in(entries_of(e.load(num)), "AcroForm")))
         set_key(mut again, "NeedAppearances", .Bool(true))
@@ -581,29 +605,89 @@ enum Redraw {
     All
 }
 
+/// Whose value has to show when the drawing is done.
+@derive(Copy)
+enum Must {
+    None
+    All
+    /// The fields with a box on this page.
+    On(u64)
+}
+
+fn Must.holds(m: Must, f: Field) -> bool {
+    match m {
+        .None => false
+        .All => true
+        .On(page) => {
+            for w in f.widgets { if w.page == page { return true } }
+            false
+        }
+    }
+}
+
+/// Whether `v` is a stream that says something.
+fn Editor.is_picture(mut e: Editor, move v: Value) -> bool {
+    if v is .Ref { num, .. } && !e.objects.contains(num) {
+        let .Some(id) = e.find(num) else { return false }
+        e.file.unpacked = 0
+        return e.file.stream(id) is .Some(_)
+    }
+    e.resolve(move v) is .Stream(_, _)
+}
+
+/// The appearance of a box as it is shown in the state `state`.
+fn Editor.picture_of(mut e: Editor, box: [Entry], state: [u8]) -> Value {
+    let all = entries_of(e.lookup(box, "AP"))
+    let normal = value_in(all, "N")
+    if e.resolve(normal.clone()) is .Dict(states) { value_in(states, state) } else { normal }
+}
+
+/// Fail for a button that holds a name which none of its boxes can show.
+fn Editor.check_choice(mut e: Editor, n: Node) fails { EditError } {
+    let held = n.name_held.view_of()
+    if held.is_empty() || n.boxes.len() < 2 { return }
+    let name = shown_name(held)
+    for k in 0..n.boxes.len() {
+        if n.states[k].view_of().eq(held) { return }
+        if k < n.field.choices.len() && n.field.choices[k].value == name { return }
+        let state = e.lookup(entries_of(e.load(n.boxes[k])), "AS")
+        if state is .Name(s) && !s.view_of().eq("Off") { return }
+    }
+    fail refused("the field '${n.field.name}' holds '$name', and no box can be told to show it")
+}
+
 /// Draw the text fields and lists that have a value and no picture of it, or
 /// all with a value, as `redraw` says, and give buttons their states. `skip` names a
 /// field that was drawn already. A field that cannot be drawn keeps the
 /// picture it has; true when one has none. That fails when `must`, as the
 /// value would not show.
-fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: bool) -> bool needs { SystemFonts } fails { EditError } {
+fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> bool needs { SystemFonts } fails { EditError } {
     let left = false
     for n in move e.read_fields() {
         if !(n.field.kind is .Text | .Combo | .List) {
             if n.field.kind is .Checkbox | .Radio {
-                for k in 0..n.boxes.len() { e.draw_button_box(n, k) }
+                if must.holds(n.field) { e.check_choice(n)? }
+                for k in 0..n.boxes.len() {
+                    // One picture for all states is kept when nothing is chosen anew.
+                    let one = e.lookup(entries_of(e.load(n.boxes[k])), "AP")
+                    if !(must is .None) && e.is_picture(value_in(entries_of(one), "N")) { continue }
+                    e.draw_button_box(n, k)
+                }
             }
             continue
         }
         if n.field.name == skip || n.field.values.is_empty() { continue }
         let missing = false
         for box in n.boxes {
-            if !has_key(entries_of(e.load(box)), "AP") { missing = true }
+            let dict = entries_of(e.load(box))
+            let state = if e.lookup(dict, "AS") is .Name(s) { s.clone() } else { Vec.new<u8>() }
+            let shown = e.picture_of(dict, state)
+            if !e.is_picture(move shown) { missing = true }
         }
         if !missing && redraw is .Missing { continue }
         let drawn = try e.draw_value(n)
         if drawn is .Err(why) && missing {
-            if must { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
+            if must.holds(n.field) { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
             left = true
         }
     }
@@ -718,7 +802,9 @@ fn appearance_stream(frame: BoxFrame, content: [u8], move fonts: Vec<Entry>) -> 
 /// and the state that its field holds when it says none.
 fn Editor.draw_button_box(mut e: Editor, n: Node, k: u64) {
     let dict = entries_of(e.load(n.boxes[k]))
-    let undrawn = e.on_state(dict) is .None
+    let lit_state = n.states[k].clone()
+    let on_picture = e.picture_of(dict, lit_state)
+    let undrawn = e.on_state(dict) is .None || !e.is_picture(move on_picture)
     let unsaid = !has_key(dict, "AS")
     if !undrawn && !unsaid { return }
     if undrawn && !e.draw_states(n, k, mut dict) { return }
@@ -1000,10 +1086,18 @@ fn Editor.set_appearance(mut e: Editor, n: Node, k: u64, move stream: Value) {
     e.put(n.boxes[k], e.gen_of(n, k), .Dict(dict))
 }
 
-/// The fields that lead to one of the boxes in `stays`. Nodes that lose some
-/// of theirs go changed into `over`, and what goes is null there. A field with
-/// no box on any page stays when `unshown`.
-fn Editor.pruned(mut e: Editor, items: [Value], stays: Set<u32>, mut over: Map<u32, Changed>, mut seen: Set<u32>, unshown: bool, depth: u64) -> Vec<Value> {
+/// Which boxes of a form stay.
+@derive(Copy)
+enum Boxes {
+    /// Those in the set.
+    Only
+    /// All but those in the set.
+    AllBut
+}
+
+/// The fields that still have a box. Nodes that lose some of theirs go changed
+/// into `over`, and what goes is null there.
+fn Editor.pruned(mut e: Editor, items: [Value], listed: Set<u32>, boxes: Boxes, mut over: Map<u32, Changed>, mut seen: Set<u32>, depth: u64) -> Vec<Value> {
     let out: Vec<Value> = []
     for item in items {
         let .Ref { num, gen } = item else { continue }
@@ -1011,11 +1105,11 @@ fn Editor.pruned(mut e: Editor, items: [Value], stays: Set<u32>, mut over: Map<u
         let dict = entries_of(e.load(num))
         let kids = items_of(e.lookup(dict, "Kids"))
         if kids.is_empty() {
-            // One that cannot be read stays, so that a new file is refused.
-            if stays.contains(num) || e.unreadable.contains(num) || (unshown && !has_key(dict, "Rect")) { out.push(.Ref { num, gen }) } else { over.insert(num, Changed { gen, value: .Null }) }
+            let stays = if boxes is .Only { listed.contains(num) } else { !listed.contains(num) }
+            if stays { out.push(.Ref { num, gen }) } else { over.insert(num, Changed { gen, value: .Null }) }
             continue
         }
-        let left = e.pruned(kids, stays, mut over, mut seen, unshown, depth + 1)
+        let left = e.pruned(kids, listed, boxes, mut over, mut seen, depth + 1)
         if left.is_empty() {
             over.insert(num, Changed { gen, value: .Null })
             continue
@@ -1037,22 +1131,68 @@ fn Editor.annotations_of(mut e: Editor, i: u64, mut out: Set<u32>) {
     }
 }
 
-/// The form of a new document of some pages.
-fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64], unshown: bool) -> Value {
+/// The order of calculation without the fields that `over` took.
+fn Editor.keep_order(mut e: Editor, mut form: Vec<Entry>, over: Map<u32, Changed>) {
+    if !has_key(form, "CO") { return }
+    let left: Vec<Value> = []
+    for item in items_of(e.lookup(form, "CO")) {
+        let went = item is .Ref { num, .. } && over.get_view(num) is .Some(c) && c.value is .Null
+        if !went { left.push(item.clone()) }
+    }
+    set_key(mut form, "CO", .Array(left))
+}
+
+/// The form without what `pruned` took, written over the old one. False when
+/// no field is left.
+fn Editor.shrunk(mut e: Editor, listed: Set<u32>) -> bool {
+    let form = e.form()
+    let over: Map<u32, Changed> = Map.new()
+    let seen: Set<u32> = Set.new()
+    let top = items_of(e.lookup(form, "Fields"))
+    let left = e.pruned(top, listed, .AllBut, mut over, mut seen, 0)
+    if over.len() == 0 { return !left.is_empty() }
+    for num in over.keys() {
+        if over.get_view(num) is .Some(c) { e.put(num, c.gen, c.value.clone()) }
+    }
+    e.keep_order(mut form, over)
+    // It holds the values of all fields, also of those that go.
+    drop_key(mut form, "XFA")
+    let any = !left.is_empty()
+    set_key(mut form, "Fields", .Array(left))
+    e.put_form(move form)
+    any
+}
+
+/// Take the annotations of page `i`, which is about to go, out of the document
+/// with the fields that are only there.
+fn Editor.forget_boxes(mut e: Editor, i: u64) {
+    let gone: Set<u32> = Set.new()
+    e.annotations_of(i, mut gone)
+    if gone.len() == 0 { return }
+    for k in 0..e.pages.len() {
+        if k == i { continue }
+        let dict = entries_of(e.load(e.pages[k].num))
+        for item in items_of(e.lookup(dict, "Annots")) {
+            if item is .Ref { num, .. } { let _ = gone.remove(num) }
+        }
+    }
     let (_, _, catalog) = e.catalog()
+    if has_key(catalog, "AcroForm") { let _ = e.shrunk(gone) }
+    for num in gone.items_view() { e.put(num, 0, .Null) }
+}
+
+/// The form of a new document of some pages.
+fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value {
     let form = e.form()
     let top = items_of(e.lookup(form, "Fields"))
-    let lost = e.is_lost(value_in(catalog, "AcroForm")) || e.is_lost(value_in(form, "Fields"))
-    if lost { c.lost = .Some(0) }
     if top.is_empty() { return .Null }
     let stays: Set<u32> = Set.new()
     for i in indices { e.annotations_of(i, mut stays) }
     let seen: Set<u32> = Set.new()
-    let left = e.pruned(top, stays, mut c.over, mut seen, unshown, 0)
+    let left = e.pruned(top, stays, .Only, mut c.over, mut seen, 0)
     if left.is_empty() { return .Null }
     drop_key(mut form, "XFA")
-    // The order of calculation may name fields that are gone.
-    drop_key(mut form, "CO")
+    e.keep_order(mut form, c.over)
     set_key(mut form, "Fields", .Array(left))
     .Dict(form)
 }
