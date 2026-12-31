@@ -1,27 +1,67 @@
-# Octavo
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="Octavo">
+</p>
 
-A fast, small PDF reader and editor in [Blood](https://github.com/anomalyco/blood), with its interface in [Ovel](https://github.com/og-response/Ovel).
+<h1 align="center">Octavo</h1>
 
-![A book in Octavo's window](docs/window.png)
+<p align="center">
+  A small, fast PDF reader and editor, written from the ground up in
+  <a href="https://github.com/anomalyco/blood">Blood</a>, with its interface in
+  <a href="https://github.com/og-response/Ovel">Ovel</a>.
+</p>
 
-Octavo is at its start. Today it shows the pages of a PDF in a window, with their text, shapes and pictures:
+![Reading a document in Octavo](docs/screenshots/read.png)
+
+Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF engine is its own: no browser inside, and no PDF library underneath.
+
+- **Read** with tabs, search, selection, bookmarks and small pages in groups of eight.
+- **Edit** the text that a page already has, add text, pictures, links, watermarks, headers and footers.
+- **Fill and sign** forms, place check marks, dates and a signature.
+- **Order pages**: drag, rotate, delete, extract, and insert from other files.
+- **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text.
+- **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
+
+Octavo is young. It is developed and tried on Windows; the code for macOS and Linux is there but has not been tried. There is no download yet, so build it from the source.
+
+## A look around
+
+| Edit | Fill and sign |
+| --- | --- |
+| ![The tools for editing](docs/screenshots/edit.png) | ![The tools for filling and signing](docs/screenshots/sign.png) |
+| **Order pages** | **Export** |
+| ![All pages at once](docs/screenshots/pages.png) | ![The formats to export to](docs/screenshots/export.png) |
+
+A light theme is one press away:
+
+![Octavo in its light theme](docs/screenshots/light.png)
+
+## Build
+
+You need Blood 0.0.28, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK.
+
+```powershell
+git clone --recurse-submodules https://github.com/og-response/octavo.git
+```
 
 ```powershell
 blood build octavo_app.main -o octavo_app.exe
+```
+
+```powershell
 .\octavo_app.exe report.pdf
 ```
 
-The same pages, and their text, come from the command line:
+The checks:
 
 ```powershell
-blood build octavo_cli.main -o octavo.exe
-.\octavo.exe info report.pdf
-.\octavo.exe text report.pdf
-.\octavo.exe render report.pdf 1 page.png
-.\octavo.exe export report.pdf report.docx --pages 2-5
+blood check
+blood lint engine fonts export app cli bench
+blood test engine export app cli
 ```
 
-`export` writes PNG (one file per page, `--dpi`), plain text, HTML, RTF, DOCX or PPTX, by the ending of the name. The text formats keep the order of reading, paragraphs, headings, bold, italic and pictures; PPTX has one slide for each page, with boxes where the page has its text. Shapes and lines of a page are only in the PNG files, and tables come out as lines of text.
+To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
+
+## Keys
 
 | Keys | What they do |
 | --- | --- |
@@ -42,12 +82,6 @@ blood build octavo_cli.main -o octavo.exe
 | Del, arrows | Take away or move what is picked on a page. |
 | Tab, Space | Go through the boxes of a form, and tick or choose. |
 
-The top row holds the menus, the tabs, save, undo, redo, search and the theme; on Windows it is also the title bar. The rail at the left edge switches between reading, editing, signing, ordering the pages and exporting. Under the page is a bar with Select and Move, the page number, the zoom and the fit. The column at the right shows the small pages in groups of eight, or the outline of the document, with branches that fold; at its foot stand the properties of what is picked.
-
-## The look of what is added
-
-The foot of the column has the colors, and for text the size and the face; it changes the picked item, too. In a window without the column a small bar over the page does the same. The handles at the corners of a picked item change its size.
-
 ## The tools
 
 Editing, signing and exporting open their tools beside the rail:
@@ -59,7 +93,23 @@ Editing, signing and exporting open their tools beside the rail:
 
 Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file. After text, pages, links or marks were taken out it writes the whole file anew instead, so that they are really gone.
 
-## From the command line
+## The look of what is added
+
+The foot of the column has the colors, and for text the size and the face; it changes the picked item, too. In a window without the column a small bar over the page does the same. The handles at the corners of a picked item change its size.
+
+## Command line
+
+The same things, and more, from a terminal:
+
+```powershell
+blood build octavo_cli.main -o octavo.exe
+.\octavo.exe info report.pdf
+.\octavo.exe text report.pdf
+.\octavo.exe render report.pdf 1 page.png
+.\octavo.exe export report.pdf report.docx --pages 2-5
+```
+
+`export` writes PNG (one file per page, `--dpi`), plain text, HTML, RTF, DOCX or PPTX, by the ending of the name. The text formats keep the order of reading, paragraphs, headings, bold, italic and pictures, and put the cells of a simple table in rows.
 
 The command line also changes PDFs. The new file follows the bytes of the old one, so that signatures over them hold; `compact` writes a new one of only what is used. `compact`, `extract` and `flatten` break the signature of a signed file, so they are refused for one, as is writing over a signed file, unless `--break-signature` stands at the end. The window asks first.
 
@@ -102,19 +152,6 @@ Text that is changed or taken away is no longer on the page, but `save` adds to 
 | `ovel/` | [Ovel](https://github.com/og-response/Ovel) as a Git submodule. |
 | `tools/` | Python scripts that write the glyph names, the fonts of the tests and the icon. |
 
-## Build
-
-You need Blood 0.0.28, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK.
-
-```powershell
-git submodule update --init
-blood check
-blood lint engine fonts export app cli bench
-blood test engine export app
-```
-
-To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
-
 ## Not yet
 
 - The window adds no picture watermark; the command line does.
@@ -122,7 +159,7 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 - Pages that come from another file leave its outline, named places, attachments and tags for screen readers behind.
 - A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.
 - New text of letters that the standard fonts lack needs a TrueType font of the computer; it is not shaped, so scripts that join or run right to left come out wrong.
-- Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
+- Shadings, patterns, blend modes other than Multiply and soft masks of groups are not drawn, and layers that a file hides are shown.
 - Scans packed as JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
 - Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.
