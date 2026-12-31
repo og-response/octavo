@@ -78,7 +78,7 @@ fn TextReader.add(mut r: TextReader, em: Matrix, width: f64) {
     for i in 0..codes.len() {
         let c = codes[i]
         let from = step * i.to_f64()
-        let area = letter_area(em, from, from + step)
+        let area = letter_area(em, from, from + step).within(r.width, r.height)
         if c == ' ' || c == 0xA0 || c == '\t' { r.add_space(area) } else if c >= 0x20 { r.letters.push(Letter { code: std.text.Char.check(c) ?? UNKNOWN_LETTER, area }) }
     }
 }
@@ -95,6 +95,11 @@ fn letter_area(em: Matrix, from: f64, to: f64) -> Rect {
         x1: a.x.max(b.x).max(c.x).max(d.x).to_f64()
         y1: a.y.max(b.y).max(c.y).max(d.y).to_f64()
     }
+}
+
+/// The part of a box on a page of this size.
+fn Rect.within(r: Rect, width: f64, height: f64) -> Rect {
+    Rect { x0: r.x0.max(0.0).min(width), y0: r.y0.max(0.0).min(height), x1: r.x1.max(0.0).min(width), y1: r.y1.max(0.0).min(height) }
 }
 
 /// A space or a line end between two characters that stand apart.

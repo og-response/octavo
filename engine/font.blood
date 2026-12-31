@@ -24,6 +24,8 @@ pub struct Font {
     /// What the codes mean, read when somebody asks for the text.
     priv to_unicode: Option<pdf.ObjId>
     priv meanings: Option<UnicodeMap>
+    /// The character of each one-byte code by its name, `UNASKED` until the first use.
+    priv named: Vec<u32>
     /// Glyphs of a Type 3 font: small pages, by name.
     pub procs: Option<pdf.ObjId>
     pub resources: Option<pdf.ObjId>
@@ -60,6 +62,7 @@ fn Font.empty() -> Font {
         default_width: 0.0
         to_unicode: .None
         meanings: .None
+        named: Vec.filled(256, UNASKED)
         procs: .None
         resources: .None
         to_em: IDENTITY
@@ -259,22 +262,37 @@ pub fn Font.name_of(f: Font, code: u8) -> Option<str> {
 }
 
 /// Put the characters that a code means into `out`.
-fn Font.read(mut f: Font, mut file: File, code: u32, mut out: Vec<u32>) {
+fn Font.read(mut f: Font, mut files: FontFiles, mut file: File, code: u32, mut out: Vec<u32>) {
     out.clear()
     if f.meanings is .None {
         let bytes: Vec<u8> = []
         if f.to_unicode is .Some(id) { bytes = file.stream(id) ?? [] }
-        f.meanings = .Some(UnicodeMap.parse(bytes))
+        let m = UnicodeMap.parse(bytes)
+        files.size += m.size()
+        f.meanings = .Some(m)
     }
     if f.meanings is .Some(m) && m.look_up(code, mut out) { return }
-    let c = if f.cmap is .Some(_) { 0 } else { f.meaning_of(code.to_u8()) }
+    let c: u32 = 0
+    if f.cmap is .None {
+        let i = code.to_u64()
+        if f.named[i] == UNASKED { f.named[i] = f.meaning_of(files.outlines(f.file), code.to_u8()) }
+        c = f.named[i]
+    }
     out.push(if c == 0 { UNKNOWN_LETTER } else { c })
 }
 
 /// The character of a one-byte code by its name, 0 for none.
-fn Font.meaning_of(f: Font, code: u8) -> u32 {
+fn Font.meaning_of(f: Font, o: Outlines, code: u8) -> u32 {
     if f.stand_in is .Some(face) && face.family is .Dingbats { return dingbat_of(code) }
-    unicode_of(f.name_of(code) ?? WIN_ANSI_NAMES[code.to_u64()].clone())
+    if f.stand_in is .Some(face) && face.family is .Symbol { return unicode_of(f.given_name(code) ?? SYMBOL_NAMES[code.to_u64()].clone()) }
+    if f.name_of(code) is .Some(n) { return unicode_of(n) }
+    // Without names in the PDF, the font's own ones count.
+    let own = match o {
+        .Classic(t) => t.name_of(code)
+        .Compact(c) => c.name_of(code)
+        _ => ""
+    }
+    unicode_of(if own.is_empty() || own == ".notdef" { WIN_ANSI_NAMES[code.to_u64()].clone() } else { own })
 }
 
 fn some_glyph(g: u32) -> u32 { if g == 0 { NO_GLYPH } else { g } }
