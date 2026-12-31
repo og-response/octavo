@@ -1,0 +1,92 @@
+/// Where the pages of a document stand: one under the other, in units of the
+/// window. Only numbers, so a document of any length costs the same to scroll.
+namespace octavo_app
+
+/// Units for a point at 100 %: 96 pixels to an inch, 2 pixels to a unit.
+const UNITS_PER_POINT: f64 = 96.0 / 72.0 / 2.0
+const GAP: f64 = 8.0
+
+const MIN_ZOOM: f64 = 0.1
+const MAX_ZOOM: f64 = 16.0
+
+struct Sheets {
+    sizes: Vec<octavo.PageSize>
+    /// The points of all pages before each page, and of all pages at the end.
+    above: Vec<f64>
+    widest: f64
+    /// 1 at 100 %.
+    zoom: f64
+}
+
+/// A spot in the document that stays the same at any zoom: `points` down
+/// page `page`, and `rest` units into the gap around it.
+@derive(Copy, Show)
+struct Spot {
+    page: u64
+    points: f64
+    rest: f64
+}
+
+fn Sheets.new(move sizes: Vec<octavo.PageSize>) -> Sheets {
+    let above = Vec.with_capacity<f64>(sizes.len() + 1)
+    let total: f64 = 0.0
+    let widest: f64 = 1.0
+    above.push(0.0)
+    for s in sizes {
+        total += s.height
+        widest = widest.max(s.width)
+        above.push(total)
+    }
+    Sheets { sizes, above, widest, zoom: 1.0 }
+}
+
+fn Sheets.scale(s: Sheets) -> f64 { s.zoom * UNITS_PER_POINT }
+
+fn Sheets.top(s: Sheets, page: u64) -> f64 { s.above[page] * s.scale() + GAP * (page + 1).to_f64() }
+
+fn Sheets.height(s: Sheets) -> f64 { s.top(s.sizes.len()) }
+
+fn Sheets.width(s: Sheets) -> f64 { s.widest * s.scale() + GAP * 2.0 }
+
+/// The page at `y`, the gap above a page counted to it; the last page below all.
+fn Sheets.page_at(s: Sheets, y: f64) -> u64 requires s.sizes.len() > 0 {
+    let low: u64 = 0
+    let high = s.sizes.len() - 1
+    while low < high {
+        let middle = (low + high) / 2
+        if s.top(middle + 1) - GAP > y { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+
+fn Sheets.spot(s: Sheets, y: f64) -> Spot requires s.sizes.len() > 0 {
+    let page = s.page_at(y)
+    let inside = y - s.top(page)
+    let units = s.sizes[page].height * s.scale()
+    let on_page = inside.max(0.0).min(units)
+    Spot { page, points: on_page / s.scale(), rest: inside - on_page }
+}
+
+fn Sheets.y_of(s: Sheets, spot: Spot) -> f64 { s.top(spot.page) + spot.points * s.scale() + spot.rest }
+
+/// The zoom at which the widest page fills a view `width` wide, and with
+/// `height` page `page` also shows whole.
+fn Sheets.zoom_to_fit(s: Sheets, page: u64, width: f64, height: Option<f64>) -> f64 {
+    let across = (width - GAP * 2.0) / (s.widest * UNITS_PER_POINT)
+    let zoom = if height is .Some(h) { across.min((h - GAP * 2.0) / (s.sizes[page].height * UNITS_PER_POINT)) } else { across }
+    zoom.max(MIN_ZOOM).min(MAX_ZOOM)
+}
+
+const STEPS: [f64; 18] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
+
+/// The next step of the zoom, larger or smaller.
+fn next_zoom(zoom: f64, larger: bool) -> f64 {
+    // A zoom that fits the window may stand a hair from a step.
+    if larger {
+        for s in STEPS { if s > zoom * 1.005 { return s } }
+        return MAX_ZOOM
+    }
+    let below = MIN_ZOOM
+    for s in STEPS { if s < zoom * 0.995 { below = s } }
+    below
+}

@@ -30,7 +30,15 @@ pub fn Document.open(move data: Vec<u8>) -> Document fails { Unreadable } {
         let pages = pdf.collect_pages(file.data, mut file.doc)?
         Document { file, pages, painter: Painter.new() }
     } catch {
-        e => fail Unreadable { reason: pdf.format_pdf_error(e) }
+        e => fail Unreadable { reason: reason_of(e) }
+    }
+}
+
+fn reason_of(e: pdf.Error) -> str {
+    match e {
+        .InvalidHeader => "It is not a PDF"
+        .Unsupported { what } => "Octavo can't read this yet: $what"
+        _ => "It is damaged: ${pdf.format_pdf_error(e)}"
     }
 }
 
@@ -84,21 +92,41 @@ fn PageSize.fit(p: PageSize, scale: f64) -> f64 {
     scale.min(MAX_SIDE / p.width.max(p.height)).min((MAX_PIXELS / (p.width * p.height)).sqrt())
 }
 
+/// A box of pixels in the picture of a page.
+@derive(Copy, Eq, Show)
+pub struct Crop {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+}
+
+/// The whole picture of a page drawn with `scale` pixels for each point.
+pub fn PageSize.whole(p: PageSize, scale: f64) -> Crop {
+    Crop { x: 0, y: 0, width: side(p.width * scale), height: side(p.height * scale) }
+}
+
 /// Draw page `index` with `scale` pixels for each point, or with fewer when
 /// the picture would be too large.
 pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap needs { SystemFonts } {
-    let r = d.page_box(index)
-    let turn = d.rotation(index)
     let size = d.page_size(index)
     let s = size.fit(scale)
+    d.render_part(index, s, size.whole(s))
+}
+
+/// Draw only `part` of what `render` would draw, so that a page can be far
+/// larger than a picture.
+pub fn Document.render_part(mut d: Document, index: u64, scale: f64, part: Crop) -> Bitmap needs { SystemFonts } {
+    let r = d.page_box(index)
+    let turn = d.rotation(index)
     let to_px = match turn {
-        90 => Matrix { a: 0.0, b: s, c: s, d: 0.0, e: -r.y0 * s, f: -r.x0 * s }
-        180 => Matrix { a: -s, b: 0.0, c: 0.0, d: s, e: r.x1 * s, f: -r.y0 * s }
-        270 => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: r.y1 * s, f: r.x1 * s }
-        _ => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -r.x0 * s, f: r.y1 * s }
+        90 => Matrix { a: 0.0, b: scale, c: scale, d: 0.0, e: -r.y0 * scale, f: -r.x0 * scale }
+        180 => Matrix { a: -scale, b: 0.0, c: 0.0, d: scale, e: r.x1 * scale, f: -r.y0 * scale }
+        270 => Matrix { a: 0.0, b: -scale, c: -scale, d: 0.0, e: r.y1 * scale, f: r.x1 * scale }
+        _ => Matrix { a: scale, b: 0.0, c: 0.0, d: -scale, e: -r.x0 * scale, f: r.y1 * scale }
     }
     d.file.unpacked = 0
-    d.painter.start(side(size.width * s), side(size.height * s), to_px)
+    d.painter.start(part.width, part.height, Matrix { e: to_px.e - part.x.to_f64(), f: to_px.f - part.y.to_f64(), ..to_px })
     let content = d.content(index)
     let resources = d.pages[index].inh_resources
     if resources is .Some(id) { resources = d.file.resolve(id) }

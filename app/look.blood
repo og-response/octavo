@@ -1,0 +1,92 @@
+/// Colors and measures of the window. It is quiet, so that the page is what
+/// one sees; the one color is the red that old books set their headings in.
+namespace octavo_app
+
+/// Units for a pixel on a 100 % screen: the measure Ovel's controls are made for.
+const ZOOM: f32 = 2.0
+const FONT_PX: f32 = 13.0
+
+const BAR: f32 = 22.0
+const BUTTON: f32 = 15.0
+const ICON: f32 = 8.0
+const EDGE: f32 = 4.0
+
+fn theme_of(dark: bool) -> ovel.visual.Theme {
+    if dark {
+        ovel.visual.Theme {
+            bg: 0x151517FF
+            surface: 0x1F1F22FF
+            surface_alt: 0x2E2E33FF
+            border: 0xFFFFFF1C
+            text: 0xEDEDEFFF
+            text_muted: 0xA0A0A8FF
+            accent: 0xC4402FFF
+            ..ovel.visual.Theme.crimson()
+        }
+    } else {
+        ovel.visual.Theme {
+            bg: 0xE4E4E7FF
+            surface: 0xFBFBFCFF
+            surface_alt: 0xE9E9EDFF
+            border: 0x0000001F
+            text: 0x1C1C1FFF
+            text_muted: 0x62626AFF
+            accent: 0xC23B2AFF
+            ..ovel.visual.Theme.pearl()
+        }
+    }
+}
+
+/// White on the accent, in both themes.
+const ON_ACCENT: u32 = 0xFFFFFFFF
+
+/// A square button with an icon. Its name shows under it when the pointer rests on it.
+struct Key {
+    node: u32
+    icon: u32
+    name: str
+}
+
+fn key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, code: u32, name: str) -> Key {
+    let node = t.add_node(ovel.core.NO_NODE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, BUTTON, BUTTON, 0, theme.text)
+    t.set_radius(node, theme.radius)
+    let icon = ovel.display.smooth_icon(mut t, node, 0, code, 0.0, 0.0, ICON, theme.text)
+    Key { node, icon, name: name.clone() }
+}
+
+fn Key.move_to(k: Key, mut t: ovel.core.Tree, x: f32, y: f32) {
+    t.move_to(k.node, x, y)
+    t.move_to(k.icon, x + (BUTTON - ICON) / 2.0, y + (BUTTON - ICON) / 2.0)
+}
+
+fn Key.set_enabled(k: Key, mut t: ovel.core.Tree, theme: ovel.visual.Theme, on: bool) {
+    t.set_fg(k.icon, if on { theme.text } else { (theme.text & 0xFFFFFF00) | 0x50 })
+    t.set_focusable(k.node, on)
+}
+
+/// Text without a box, one line high.
+fn note(mut t: ovel.core.Tree, ink: u32) -> u32 {
+    t.add_node(ovel.core.NO_NODE, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, ink)
+}
+
+/// Write `s` into `id` from `x`, cut with an ellipsis where it would pass `room`.
+fn write_note(mut t: ovel.core.Tree, id: u32, s: str, x: f32, y: f32, room: f32) -> f32 {
+    let shown = fitted(t, s, room)
+    t.set_text(id, shown)
+    let w = ovel.widgets.text_width(t, shown)
+    let _ = t.set_rect(id, x, y, w, ovel.widgets.text_height(t, 1))
+    w
+}
+
+fn fitted(t: ovel.core.Tree, s: str, room: f32) -> str {
+    if ovel.widgets.text_width(t, s) <= room { return s.clone() }
+    let shown = "…"
+    let kept = ""
+    for c in s.chars() {
+        std.text.push_char(mut kept, c)
+        let longer = "$kept…"
+        if ovel.widgets.text_width(t, longer) > room { return shown }
+        shown = longer
+    }
+    shown
+}

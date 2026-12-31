@@ -1,0 +1,280 @@
+/// The reader: the pages of a document under a bar of controls. It turns the
+/// events of a window into a new picture and into wishes, and touches neither
+/// files nor threads, so the tests drive it without a window.
+namespace octavo_app
+
+const NONE: u32 = ovel.core.NO_NODE
+const NO_PAGE: u64 = 18446744073709551615
+
+/// What the reader asks of the program around it.
+@derive(Eq, Show)
+enum Wish {
+    /// Ask the user for a file.
+    Choose
+    Open(str)
+    /// These pictures. `taken` counts the ones it had when it made the list.
+    Draw { list: Vec<Want>, taken: u64 }
+    Title(str)
+}
+
+enum State {
+    Empty
+    Opening
+    Failed(str)
+    Pages
+}
+
+@derive(Copy, Eq, Show)
+enum Fit {
+    /// As wide as the view, but no larger than people like to read.
+    Auto
+    Width
+    Page
+    Free
+}
+
+const AUTO_ZOOM: f64 = 1.25
+
+struct Reader {
+    dark: bool
+    n: Nodes
+    state: State
+    sheets: Sheets
+    name: str
+    /// What stands at the top left of the view, in units of the document.
+    x: f64
+    y: f64
+    fit: Fit
+    /// The page that was at the top when the view was last put in place.
+    at: u64
+    /// Files that were asked for and not answered yet. Only the last one counts.
+    waits: u64
+    /// The pictures the worker is at.
+    asked: Vec<Want>
+    /// How many it has got.
+    taken: u64
+    wishes: Vec<Wish>
+    /// The button under the pointer, and how long until its name shows; 0 for never.
+    hot: u32
+    rest: f32
+    /// Seconds that the file has been opening for.
+    opening: f32
+    /// The focus came with the Tab key, so it shows.
+    by_key: bool
+    /// Where in the thumb of the scroll bar it is held.
+    grip: f32
+}
+
+fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
+    let r = Reader {
+        dark
+        n: build(mut host.tree, theme_of(dark))
+        state: .Empty
+        sheets: Sheets.new([])
+        name: ""
+        x: 0.0
+        y: 0.0
+        fit: .Auto
+        at: 0
+        waits: 0
+        asked: []
+        taken: 0
+        wishes: []
+        hot: NONE
+        rest: 0.0
+        opening: 0.0
+        by_key: false
+        grip: 0.0
+    }
+    host.spec.clear_rgba = theme_of(dark).bg
+    r.settle(mut host)
+    r
+}
+
+/// Build all nodes again in the other theme. They get the ids they had, so
+/// the pointer and the focus stay where they are.
+fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) {
+    if dark == r.dark { return }
+    r.dark = dark
+    let old = std.mem.replace(mut host.tree, ovel.core.Tree.with_capacity(256))
+    host.tree.set_scale(old.scale)
+    host.tree.set_zoom(ZOOM)
+    let mono = old.fonts.pop() ?? ovel.font.Font.bitmap()
+    let ui = old.fonts.pop() ?? ovel.font.Font.bitmap()
+    host.tree.set_fonts(move ui, move mono)
+    let n = build(mut host.tree, theme_of(dark))
+    for i in 0..SLOTS {
+        let s = r.n.slots[i]
+        host.tree.set_image(n.slots[i].sheet, s.image)
+        n.slots[i].page = s.page
+        n.slots[i].image = s.image
+        n.slots[i].shows = s.shows
+    }
+    r.n = n
+    host.spec.clear_rgba = theme_of(dark).bg
+    host.draw_list.clear()
+    host.full = true
+    r.hot = NONE
+    r.rest = 0.0
+    r.settle(mut host)
+}
+
+fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
+    r.name = name_of(path)
+    r.state = .Opening
+    r.opening = 0.0
+    r.waits += 1
+    r.n.menu.close(mut host.tree)
+    r.drop_pages(mut host)
+    r.wishes.push(.Open(path.clone()))
+    r.wishes.push(.Title("${r.name} - Octavo"))
+    r.settle(mut host)
+}
+
+/// The last part of a path, on any system.
+fn name_of(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let from: u64 = 0
+    for i in 0..bytes.len() { if bytes[i] == '/' || bytes[i] == '\\' { from = i + 1 } }
+    path[from..].clone()
+}
+
+fn Reader.drop_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.sheets = Sheets.new([])
+    r.asked.clear()
+    for i in 0..SLOTS { r.free_slot(mut host, i) }
+}
+
+fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    let s = r.n.slots[i]
+    if s.page == NO_PAGE { return }
+    let _ = host.draw_list.images.remove(s.image)
+    host.tree.set_visible(s.paper, false)
+    host.tree.set_visible(s.sheet, false)
+    r.n.slots[i].page = NO_PAGE
+    r.n.slots[i].image = ovel.image.NO_IMAGE
+    r.n.slots[i].shows = NO_WANT
+}
+
+/// Take what the worker tells.
+fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told) {
+    if told is .Drawn { .. } { r.taken += 1 } else { r.waits -= 1 }
+    // Before the last file is open, all that comes is from the ones that were left.
+    if r.waits > 0 { return }
+    match told {
+        .Opened { sizes, title, .. } => {
+            r.sheets = Sheets.new(move sizes)
+            r.state = .Pages
+            r.fit = .Auto
+            r.x = 0.0
+            r.y = 0.0
+            r.at = 0
+            if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
+            r.refit(host)
+        }
+        .Failed { reason, .. } => { r.state = .Failed(reason) }
+        .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
+    }
+    r.settle(mut host)
+}
+
+fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Want, move picture: octavo.Bitmap) {
+    let left = Vec.with_capacity<Want>(r.asked.len())
+    for a in r.asked { if a != want { left.push(a) } }
+    r.asked = left
+    for i in 0..SLOTS {
+        let s = r.n.slots[i]
+        if s.page != want.page { continue }
+        let _ = host.draw_list.images.remove(s.image)
+        let image = host.draw_list.images.add(picture.width, picture.height, move picture.pixels)
+        host.tree.set_image(s.sheet, image)
+        r.n.slots[i].image = image
+        r.n.slots[i].shows = want
+        return
+    }
+}
+
+/// The size of the view, in units.
+fn view_size(host: ovel.host.HeadlessHost) -> (f64, f64) {
+    let (w, h) = host.size()
+    (w.to_f64(), (h - BAR).max(1.0).to_f64())
+}
+
+fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }
+
+/// How far the document can go right and down.
+fn Reader.most(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
+    let (w, h) = view_size(host)
+    ((r.sheets.width() - w).max(0.0), (r.sheets.height() - h).max(0.0))
+}
+
+fn Reader.scroll_to(mut r: Reader, host: ovel.host.HeadlessHost, x: f64, y: f64) {
+    if !r.has_pages() { return }
+    let (most_x, most_y) = r.most(host)
+    r.x = x.max(0.0).min(most_x)
+    r.y = y.max(0.0).min(most_y)
+}
+
+/// Zoom so that what is `across` and `down` in the view stays there.
+fn Reader.zoom_to(mut r: Reader, host: ovel.host.HeadlessHost, zoom: f64, across: f64, down: f64) {
+    if !r.has_pages() { return }
+    let (w, _) = view_size(host)
+    let spot = r.sheets.spot(r.y + down)
+    let from_middle = (r.x + across - r.sheets.width().max(w) / 2.0) / r.sheets.scale()
+    r.sheets.zoom = zoom.max(MIN_ZOOM).min(MAX_ZOOM)
+    r.scroll_to(host, from_middle * r.sheets.scale() + r.sheets.width().max(w) / 2.0 - across, r.sheets.y_of(spot) - down)
+}
+
+fn Reader.step_zoom(mut r: Reader, host: ovel.host.HeadlessHost, larger: bool) {
+    let (w, h) = view_size(host)
+    r.fit = .Free
+    r.zoom_to(host, next_zoom(r.sheets.zoom, larger), w / 2.0, h / 2.0)
+}
+
+fn Reader.set_fit(mut r: Reader, host: ovel.host.HeadlessHost, fit: Fit) {
+    r.fit = fit
+    r.refit(host)
+}
+
+/// Follow the size of the view.
+fn Reader.refit(mut r: Reader, host: ovel.host.HeadlessHost) {
+    if !r.has_pages() { return }
+    let (w, h) = view_size(host)
+    let page = r.at
+    let zoom = match r.fit {
+        .Free => r.sheets.zoom
+        .Auto => r.sheets.zoom_to_fit(page, w, .None).min(AUTO_ZOOM)
+        .Width => r.sheets.zoom_to_fit(page, w, .None)
+        .Page => r.sheets.zoom_to_fit(page, w, .Some(h))
+    }
+    r.zoom_to(host, zoom, w / 2.0, 0.0)
+    if r.fit == .Page { r.go_to(host, page) }
+}
+
+/// The page that one reads: the one a third down the view, but at the end the last.
+fn Reader.page(r: Reader, host: ovel.host.HeadlessHost) -> u64 {
+    let (_, h) = view_size(host)
+    let (_, most) = r.most(host)
+    if most > 0.0 && r.y >= most { return r.sheets.sizes.len() - 1 }
+    let top = r.sheets.page_at(r.y)
+    // A page that begins in the upper third is the current one, the first when there are more.
+    if r.sheets.top(top) >= r.y { top } else { std.num.min(r.sheets.page_at(r.y + h / 3.0), top + 1) }
+}
+
+fn Reader.go_to(mut r: Reader, host: ovel.host.HeadlessHost, page: u64) {
+    if !r.has_pages() { return }
+    r.scroll_to(host, r.x, r.sheets.top(std.num.min(page, r.sheets.sizes.len() - 1)) - GAP)
+}
+
+fn Reader.turn(mut r: Reader, host: ovel.host.HeadlessHost, forward: bool) {
+    if !r.has_pages() { return }
+    let page = r.page(host)
+    if forward { return r.go_to(host, page + 1) }
+    // At the end several pages show, and only one above them moves the view.
+    let was = r.y
+    let to = page
+    while to > 0 && r.y >= was {
+        to -= 1
+        r.go_to(host, to)
+    }
+}

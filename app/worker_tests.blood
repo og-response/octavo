@@ -1,0 +1,40 @@
+namespace octavo_app
+
+fn want(page: u64) -> Want { Want { page, scale: 1.0, part: octavo.Crop { x: 0, y: 0, width: 90, height: 60 } } }
+
+test "a file that is missing or no PDF fails with a reason" {
+    let w = Worker.new()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("note.txt", std.bytes.of_str("Buy bread"))?
+        let Option.Some(.Failed { reason, .. }) = w.take(.Open("note.txt")) else { assert false; return }
+        assert reason.eq("It is not a PDF")
+        let Option.Some(.Failed { reason: missing, .. }) = w.take(.Open("gone.pdf")) else { assert false; return }
+        assert missing.eq("The file is not there anymore")
+    }
+}
+
+test "each picture is drawn once, also when the window asks before it has it" {
+    let w = Worker.new()
+    let file = octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 90 60] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ])
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("two.pdf", file)?
+        let Option.Some(.Opened { sizes, .. }) = w.take(.Open("two.pdf")) else { assert false; return }
+        assert sizes.len() == 2
+    }
+    provide { octavo.SystemFonts.None, std.sys.Fs = std.sys.Fs.Empty } {
+        assert w.take(.Draw { list: [want(0), want(1)], taken: 0 }) is .None
+        assert w.draw() is .Some(.Drawn { .. })
+        // The window has not taken page 1 yet, and scrolled on.
+        assert w.take(.Draw { list: [want(1), want(0)], taken: 0 }) is .None
+        let Option.Some(.Drawn { want: next, .. }) = w.draw() else { assert false; return }
+        assert next == want(1) && w.draw() is .None
+        // It let both go, and comes back to page 1.
+        assert w.take(.Draw { list: [want(0)], taken: 2 }) is .None
+        assert w.draw() is .Some(.Drawn { .. }) && w.draw() is .None
+    }
+}
