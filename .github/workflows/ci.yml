@@ -83,6 +83,7 @@ jobs:
         run: |
           exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
           python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          mkdir -p shots
           $python tools/sample_pdf.py shots/sample.pdf
           "./out/octavo$exe" info shots/sample.pdf
           "./out/octavo$exe" render shots/sample.pdf 1 shots/page.png
