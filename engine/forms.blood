@@ -678,7 +678,9 @@ fn Editor.check_choice(mut e: Editor, n: Node) fails { EditError } {
 /// value would not show.
 fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> bool needs { SystemFonts } fails { EditError } {
     let left = false
-    let fonts = e.form_fonts()
+    // Read once, for the first field that is drawn: a damaged font that no
+    // field needs must not stop the change.
+    let fonts: Option<Vec<Entry>> = .None
     for n in move e.read_fields() {
         if !(n.field.kind is .Text | .Combo | .List) {
             if n.field.kind is .Checkbox | .Radio {
@@ -701,7 +703,8 @@ fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> 
             if !e.is_picture(move shown) { missing = true }
         }
         if !missing && redraw is .Missing { continue }
-        let drawn = try e.draw_value(n, fonts)
+        if fonts is .None { fonts = .Some(e.form_fonts()) }
+        let drawn: Result<(), EditError> = if fonts is .Some(named) { try e.draw_value(n, named) } else { .Ok(()) }
         if drawn is .Err(why) && missing {
             if must.holds(n.field) { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
             left = true

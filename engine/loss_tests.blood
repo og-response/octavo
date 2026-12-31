@@ -360,3 +360,21 @@ test "flattened annotations take names that the page does not have" {
         assert !holds(out, "/OcX4_3 ") && !holds(out, "/Annots")
     }
 }
+
+test "flattening reads no names and no fonts when it draws nothing" {
+    // Object 5 is both the XObjects of the page and the fonts of the form.
+    let file = pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font 5 0 R >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /Resources << /XObject 5 0 R >> >>",
+        "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] >>",
+        "<< >>",
+        "<< /Title (Loss) >>",
+    ])
+    lose(mut file, "5 0 obj")
+    provide { SystemFonts.None } {
+        let e = Editor.open(file)?
+        e.flatten()?
+        let _ = e.save()?
+    }
+}
