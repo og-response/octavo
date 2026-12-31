@@ -336,7 +336,8 @@ fn Reader.press_handle(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u3
     }
     if grip == 0 { return false }
     let .Some(item) = r.picked_item() else { return false }
-    let (_, across, down) = r.point_on_page(host, x, y)
+    // Measured on the page of the item, though the handle may be beside it.
+    let (across, down) = r.point_of(host, item.page, x, y)
     r.hold = .Some(Hold { page: item.page, x0: across, y0: down, x1: across, y1: down, moving: item.id, grip })
     host.input.capture(r.n.view, 0.0)
     true
