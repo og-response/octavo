@@ -1,0 +1,251 @@
+/// Strokes a path: every line becomes a quad, and joins and caps fill the
+/// rest. All pieces turn the same way and share their edges, so together
+/// they cover each pixel once.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub enum Cap {
+    Butt
+    Round
+    Square
+}
+
+@derive(Copy, Eq, Show)
+pub enum Join {
+    Miter
+    Round
+    Bevel
+}
+
+@derive(Copy, Eq, Show)
+pub struct Pen {
+    pub width: f64
+    pub cap: Cap
+    pub join: Join
+    pub miter: f64
+}
+
+/// Thinner lines are drawn this wide, in pixels, as they would fade away.
+const THINNEST: f64 = 1.0
+/// A shorter dash pattern, in pixels, is a solid line to the eye.
+const SHORTEST_PATTERN: f64 = 0.1
+
+/// The pen's half width as a transform: it takes a direction of the page to
+/// an offset in pixels, also when the page is stretched one way.
+struct Nib {
+    to_px: Matrix
+    from_px: Matrix
+    cap: Cap
+    join: Join
+    miter: f64
+    /// The angle between two points of a round join, in radians.
+    step: f64
+}
+
+@derive(Copy, Eq, Show)
+struct Way {
+    x: f64
+    y: f64
+}
+
+fn scaled(m: Matrix, by: f64) -> Matrix {
+    Matrix { a: m.a * by, b: m.b * by, c: m.c * by, d: m.d * by, e: 0.0, f: 0.0 }
+}
+
+fn Pen.nib(p: Pen, ctm: Matrix) -> Nib {
+    let half = p.width.abs() * 0.5
+    let radius = half * ctm.determinant().abs().sqrt()
+    let thin = scaled(IDENTITY, THINNEST * 0.5)
+    let to_px = if radius * 2.0 < THINNEST { thin } else { scaled(ctm, half) }
+    let from_px = to_px.inverse()
+    if from_px is .None { to_px = thin }
+    Nib {
+        to_px
+        from_px: from_px ?? scaled(IDENTITY, 2.0 / THINNEST)
+        cap: p.cap
+        join: p.join
+        miter: p.miter
+        step: (8.0 * FLATNESS.to_f64() / radius.max(THINNEST)).sqrt().min(1.0)
+    }
+}
+
+/// `from` moved by the pen's offset for the direction `w`.
+@inline
+fn Nib.offset(n: Nib, from: Point, w: Way) -> Point {
+    Point {
+        x: from.x + (n.to_px.a * w.x + n.to_px.c * w.y).to_f32()
+        y: from.y + (n.to_px.b * w.x + n.to_px.d * w.y).to_f32()
+    }
+}
+
+/// The direction from `a` to `b` on the page, `.None` for one point.
+fn Nib.way(n: Nib, a: Point, b: Point) -> Option<Way> {
+    let dx = (b.x - a.x).to_f64()
+    let dy = (b.y - a.y).to_f64()
+    let x = n.from_px.a * dx + n.from_px.c * dy
+    let y = n.from_px.b * dx + n.from_px.d * dy
+    let len = (x * x + y * y).sqrt()
+    if len > 1.0e-9 { .Some(Way { x: x / len, y: y / len }) } else { .None }
+}
+
+fn Way.left(w: Way) -> Way { Way { x: -w.y, y: w.x } }
+
+fn Way.back(w: Way) -> Way { Way { x: -w.x, y: -w.y } }
+
+/// Add a convex piece, turned the same way as all the others.
+fn add_piece(mut r: Raster, corners: [Point]) {
+    let n = corners.len()
+    let area: f32 = 0.0
+    let o = corners[0]
+    for i in 1..n - 1 {
+        let a = corners[i]
+        let b = corners[i + 1]
+        area += (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    }
+    let from = corners[n - 1]
+    for to in corners {
+        if area >= 0.0 { r.add_line(from, to) } else { r.add_line(to, from) }
+        from = to
+    }
+}
+
+/// The pie from direction `a` to direction `b`, `sweep` radians apart.
+fn Nib.add_arc(n: Nib, mut r: Raster, at: Point, a: Way, sweep: f64) {
+    let count = (sweep.abs() / n.step).ceil().max(1.0)
+    let from = n.offset(at, a)
+    let i: f64 = 1.0
+    while i <= count {
+        let (sin, cos) = std.f64.sin_cos(sweep * i / count)
+        let to = n.offset(at, Way { x: a.x * cos - a.y * sin, y: a.x * sin + a.y * cos })
+        add_piece(mut r, [at, from, to])
+        from = to
+        i += 1.0
+    }
+}
+
+fn Nib.add_cap(n: Nib, mut r: Raster, at: Point, out: Way) {
+    match n.cap {
+        .Butt => {}
+        .Round => n.add_arc(mut r, at, out.left().back(), std.f64.PI)
+        .Square => {
+            let left = out.left()
+            let tip = n.offset(at, out)
+            add_piece(mut r, [n.offset(at, left), n.offset(at, left.back()), n.offset(tip, left.back()), n.offset(tip, left)])
+        }
+    }
+}
+
+fn Nib.add_join(n: Nib, mut r: Raster, at: Point, before: Way, after: Way) {
+    let cross = before.x * after.y - before.y * after.x
+    let dot = before.x * after.x + before.y * after.y
+    if cross.abs() < 1.0e-6 && dot > 0.0 { return }
+    // The gap is on the outer side of the turn.
+    let a = if cross > 0.0 { before.left().back() } else { before.left() }
+    let b = if cross > 0.0 { after.left().back() } else { after.left() }
+    match n.join {
+        .Round => n.add_arc(mut r, at, a, std.f64.atan2(cross, dot))
+        .Miter if 2.0 <= n.miter * n.miter * (1.0 + dot) => {
+            let k = 1.0 / (1.0 + dot)
+            add_piece(mut r, [at, n.offset(at, a), n.offset(at, Way { x: (a.x + b.x) * k, y: (a.y + b.y) * k }), n.offset(at, b)])
+        }
+        _ => add_piece(mut r, [at, n.offset(at, a), n.offset(at, b)])
+    }
+}
+
+/// Stroke one run of points. A closed one has a join where it ends.
+fn Nib.add_run(n: Nib, mut r: Raster, points: [Point], closed: bool) {
+    let first: Option<Way> = .None
+    let last: Option<Way> = .None
+    let count = points.len()
+    let from = points[0]
+    for i in 1..=count {
+        if i == count && !closed { break }
+        let to = points[if i == count { 0 } else { i }]
+        let .Some(w) = n.way(from, to) else { continue }
+        let left = w.left()
+        add_piece(mut r, [n.offset(from, left), n.offset(from, left.back()), n.offset(to, left.back()), n.offset(to, left)])
+        if last is .Some(before) { n.add_join(mut r, from, before, w) } else { first = .Some(w) }
+        last = .Some(w)
+        from = to
+    }
+    match (first, last) {
+        (.Some(a), .Some(b)) => {
+            if closed {
+                n.add_join(mut r, points[0], b, a)
+            } else {
+                n.add_cap(mut r, points[0], a.back())
+                n.add_cap(mut r, from, b)
+            }
+        }
+        // A line of no length shows as its caps.
+        _ => {
+            n.add_cap(mut r, from, Way { x: 1.0, y: 0.0 })
+            n.add_cap(mut r, from, Way { x: -1.0, y: 0.0 })
+        }
+    }
+}
+
+/// Stroke `path`, given in pixels, with a pen given in the units of `ctm`.
+/// `dash` holds the lengths of the dashes and gaps, empty for a solid line.
+pub fn Raster.add_stroke(mut r: Raster, path: Path, pen: Pen, ctm: Matrix, dash: [f64], phase: f64) {
+    let n = pen.nib(ctm)
+    let pattern: f64 = 0.0
+    for d in dash { pattern += d.max(0.0) }
+    let back = ctm.inverse()
+    let solid = !(pattern * ctm.determinant().abs().sqrt() > SHORTEST_PATTERN) || back is .None
+    let run: Vec<Point> = []
+    for s in 0..path.subs.len() {
+        let points = path.points.view_of()[path.subs[s].start..path.sub_end(s)]
+        let closed = path.subs[s].closed
+        if solid {
+            n.add_run(mut r, points, closed)
+        } else {
+            n.add_dashes(mut r, points, closed, back ?? IDENTITY, dash, phase, pattern, mut run)
+        }
+    }
+}
+
+fn Nib.add_dashes(n: Nib, mut r: Raster, points: [Point], closed: bool, back: Matrix, dash: [f64], phase: f64, pattern: f64, mut run: Vec<Point>) {
+    // An odd pattern runs twice before it repeats.
+    let period = if dash.len() % 2 == 1 { pattern * 2.0 } else { pattern }
+    let left = phase - (phase / period).floor() * period
+    let at: u64 = 0
+    while left >= dash[at % dash.len()].max(0.0) {
+        left -= dash[at % dash.len()].max(0.0)
+        at += 1
+    }
+    let room = dash[at % dash.len()].max(0.0) - left
+    run.clear()
+    let count = points.len()
+    let from = points[0]
+    if at % 2 == 0 { run.push(from) }
+    for i in 1..=count {
+        if i == count && !closed { break }
+        let to = points[if i == count { 0 } else { i }]
+        let dx = (to.x - from.x).to_f64()
+        let dy = (to.y - from.y).to_f64()
+        let ux = back.a * dx + back.c * dy
+        let uy = back.b * dx + back.d * dy
+        let len = (ux * ux + uy * uy).sqrt()
+        let done: f64 = 0.0
+        while len - done > room {
+            done += room
+            let t = done / len
+            let p = Point { x: from.x + (dx * t).to_f32(), y: from.y + (dy * t).to_f32() }
+            if at % 2 == 0 {
+                run.push(p)
+                n.add_run(mut r, run, false)
+                run.clear()
+            } else {
+                run.push(p)
+            }
+            at += 1
+            room = dash[at % dash.len()].max(0.0)
+        }
+        room -= len - done
+        if at % 2 == 0 { run.push(to) }
+        from = to
+    }
+    if at % 2 == 0 && run.len() > 1 { n.add_run(mut r, run, false) }
+    run.clear()
+}
