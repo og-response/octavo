@@ -1,1 +1,1 @@
-Workspace { members: ["engine", "fonts", "cli", "bench"] }
+Workspace { members: ["engine", "fonts", "cli", "app", "bench", "ovel", "ovel/window"] }

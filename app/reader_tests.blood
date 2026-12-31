@@ -1,0 +1,250 @@
+namespace octavo_app
+
+/// A window of 400 by 300 units.
+fn small_window() -> ovel.host.HeadlessHost {
+    let h = ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width: 800, height: 600, clear_rgba: 0, transparent_glass: false })
+    h.tree.set_zoom(ZOOM)
+    h
+}
+
+/// A reader with `pages` pages of 300 by 600 points.
+fn reading(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("C:\\books\\bread.pdf"))
+    let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
+    r.hear(mut h, .Opened { path: "", title: .None, sizes })
+    r
+}
+
+/// The pictures it asked for last, taken from its wishes.
+fn Reader.asks(mut r: Reader) -> Vec<Want> {
+    let list: Vec<Want> = []
+    for w in std.mem.take(mut r.wishes) { if w is .Draw(l) { list = l.clone() } }
+    list
+}
+
+/// Give it every picture that it asks for, until it has all.
+fn Reader.serve(mut r: Reader, mut h: ovel.host.HeadlessHost) {
+    let list = r.asks()
+    while !list.is_empty() {
+        for want in list { r.hear(mut h, .Drawn { want, picture: blank(want) }) }
+        list = r.asks()
+    }
+}
+
+fn blank(want: Want) -> octavo.Bitmap {
+    let p = want.part
+    octavo.Bitmap { width: p.width, height: p.height, pixels: Vec.filled(p.width.to_u64() * p.height.to_u64(), 0xFFFFFFFF) }
+}
+
+fn Reader.press_key(mut r: Reader, mut h: ovel.host.HeadlessHost, key: u32, mods: u8) { r.on_event(mut h, .KeyDown { key, mods, repeat: false }) }
+
+fn Reader.press_at(mut r: Reader, mut h: ovel.host.HeadlessHost, x: f32, y: f32) {
+    r.on_event(mut h, .PointerMove { x, y })
+    r.on_event(mut h, .PointerDown { x, y, button: .Left, mods: 0, time: 0 })
+}
+
+fn Reader.click_on(mut r: Reader, mut h: ovel.host.HeadlessHost, node: u32) {
+    let i = node.to_u64()
+    let (x, y) = (h.tree.x[i] + h.tree.w[i] / 2.0, h.tree.y[i] + h.tree.h[i] / 2.0)
+    r.press_at(mut h, x, y)
+    r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+}
+
+test "a file that is dropped or chosen is opened and named" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.click_on(mut h, r.n.choose)
+    assert r.wishes == [.Choose]
+    r.wishes.clear()
+    r.on_event(mut h, .File("C:\\books\\bread.pdf"))
+    assert r.wishes == [.Open("C:\\books\\bread.pdf"), .Title("bread.pdf - Octavo")]
+    assert name_of("/home/a/b.pdf").eq("b.pdf") && name_of("b.pdf").eq("b.pdf")
+}
+
+test "a file that can't be read says why and offers another" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("note.txt"))
+    r.hear(mut h, .Failed { path: "note.txt", reason: "It is not a PDF" })
+    assert h.tree.text(r.n.say).eq(b"Octavo can't open note.txt")
+    assert h.tree.text(r.n.why).eq(b"It is not a PDF")
+    assert h.tree.shown(r.n.choose) && !h.tree.shown(r.n.zoom)
+    r.on_event(mut h, .File("bread.pdf"))
+    assert !h.tree.shown(r.n.choose)
+}
+
+test "a file that opens slowly says that it opens" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("bread.pdf"))
+    assert r.tick(mut h, 0.1) && !h.tree.shown(r.n.why)
+    let _ = r.tick(mut h, SLOW_S)
+    assert h.tree.shown(r.n.why) && h.tree.text(r.n.why).eq("Opening…") && !r.tick(mut h, 0.1)
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: 9.0, height: 9.0 }] })
+    assert !h.tree.shown(r.n.why)
+}
+
+test "the pages in view are asked for first, then the ones beside them" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let pages: Vec<u64> = [w.page for w in r.asks()]
+    assert pages == [0, 1]
+    r.scroll_to(h, 0.0, r.sheets.top(5) - 100.0)
+    r.settle(mut h)
+    pages = [w.page for w in r.asks()]
+    assert pages == [4, 5, 6, 3]
+}
+
+test "a picture is asked for once, and those far from the view are let go" {
+    let h = small_window()
+    let r = reading(mut h, 40)
+    r.serve(mut h)
+    let held = h.draw_list.images.bytes_used()
+    assert held > 0
+    r.settle(mut h)
+    assert r.wishes.is_empty()
+    for page in 1..40u64 {
+        r.go_to(h, page)
+        r.settle(mut h)
+        r.serve(mut h)
+    }
+    assert h.draw_list.images.bytes_used() <= held * 2
+}
+
+test "the wheel zooms with Ctrl, and the spot under the pointer stays" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.scroll_to(h, 0.0, 700.0)
+    let before = r.sheets.spot(r.y + 150.0)
+    r.on_event(mut h, .Wheel { x: 200.0, y: BAR + 150.0, dx: 0.0, dy: -60.0, mods: ovel.input.MOD_CTRL })
+    let after = r.sheets.spot(r.y + 150.0)
+    assert r.sheets.zoom > 1.0 && after.page == before.page
+    assert (after.points - before.points).abs() < 0.001
+}
+
+test "while a new picture is drawn the old one is stretched over the page" {
+    let h = small_window()
+    let r = reading(mut h, 1)
+    r.serve(mut h)
+    let s = r.n.slots[r.slot_of(0)]
+    r.press_key(mut h, '=', ovel.input.MOD_CTRL)
+    let (paper, sheet) = (s.paper.to_u64(), s.sheet.to_u64())
+    assert r.asks().len() == 1 && s.image != ovel.image.NO_IMAGE
+    assert (h.tree.w[paper] - h.tree.w[sheet]).abs() < 1.0 && (h.tree.h[paper] - h.tree.h[sheet]).abs() < 1.0
+}
+
+test "of a page that is very large only the part in view is drawn" {
+    let h = small_window()
+    let r = reading(mut h, 1)
+    r.pick_zoom(h, 10)
+    r.settle(mut h)
+    let list = r.asks()
+    assert list.len() == 1
+    let p = list[0].part
+    assert p.width.to_u64() * p.height.to_u64() <= MOST_PIXELS && p.width >= 800 && p.height >= 556
+    r.hear(mut h, .Drawn { want: list[0], picture: blank(list[0]) })
+    // A little way on, all that shows is there already.
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.asks().is_empty()
+    r.press_key(mut h, ovel.input.KEY_PAGE_DOWN, 0)
+    assert r.asks().len() == 1
+}
+
+test "keys go through the document" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    assert r.page(h) == 1
+    r.press_key(mut h, ovel.input.KEY_LEFT, 0)
+    assert r.page(h) == 0
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert r.page(h) == 8 && r.y == r.sheets.height() - view_size(h).1
+    r.press_key(mut h, ovel.input.KEY_HOME, 0)
+    assert r.y == 0.0
+    r.press_key(mut h, ovel.input.KEY_SPACE, 0)
+    assert r.y == view_size(h).1 - KEEP
+    r.press_key(mut h, ovel.input.KEY_SPACE, ovel.input.MOD_SHIFT)
+    assert r.y == 0.0
+}
+
+test "a number and Enter go to that page, and Escape brings the number back" {
+    let h = small_window()
+    let r = reading(mut h, 30)
+    let digits = r.number()
+    assert digits.eq("1")
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("2a5"))
+    assert r.number().eq("25")
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.page(h) == 24
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("7"))
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.page(h) == 24 && r.number().eq("25")
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("900"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.page(h) == 29
+}
+
+fn Reader.number(r: Reader) -> str { r.n.field.content() }
+
+test "the thumb of the scroll bar takes the document with it" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let i = r.n.thumb.to_u64()
+    let x = h.tree.x[i] + 1.0
+    r.press_at(mut h, x, h.tree.y[i] + 2.0)
+    r.on_event(mut h, .PointerMove { x, y: 5000.0 })
+    assert r.page(h) == 8
+    r.on_event(mut h, .PointerMove { x, y: -5000.0 })
+    assert r.y == 0.0
+}
+
+test "a command of the zoom menu runs, and Escape only closes the menu" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.click_on(mut h, r.n.zoom)
+    assert r.n.menu.is_open()
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert !r.n.menu.is_open()
+    r.click_on(mut h, r.n.zoom)
+    r.click_on(mut h, r.n.menu.popup.rows[7])
+    assert !r.n.menu.is_open() && r.sheets.zoom == 1.5
+    assert h.tree.text(r.n.zoom).eq(b"150 %")
+}
+
+test "the page keeps its fit when the window changes" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, '0', ovel.input.MOD_CTRL)
+    let small = r.sheets.zoom
+    h.resize(1600, 1200)
+    r.on_event(mut h, .Resize { width: 800.0, height: 600.0 })
+    assert r.sheets.zoom > small
+    assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - view_size(h).1).abs() < 0.001
+}
+
+test "another theme keeps the pictures and the place" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.press_key(mut h, ovel.input.KEY_PAGE_DOWN, 0)
+    r.serve(mut h)
+    let (y, held) = (r.y, h.draw_list.images.bytes_used())
+    r.on_event(mut h, .Theme { dark: false })
+    assert r.wishes.is_empty() && r.y == y && h.draw_list.images.bytes_used() == held
+    let _ = h.step_frame(0.0)
+    assert h.fb.pixel_at(4, 4) == theme_of(false).surface
+}
+
+test "a button tells its name when the pointer rests on it" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let i = r.n.larger.node.to_u64()
+    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 2.0, y: h.tree.y[i] + 2.0 })
+    assert r.tick(mut h, 0.1) && !h.tree.shown(r.n.tip.node)
+    assert !r.tick(mut h, TIP_S) && h.tree.shown(r.n.tip.node)
+    r.on_event(mut h, .PointerLeave)
+    assert !h.tree.shown(r.n.tip.node)
+}

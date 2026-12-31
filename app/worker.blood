@@ -1,0 +1,113 @@
+/// The thread that holds the document. It draws what the window asks for and
+/// wakes it, so that a slow page never stops the window.
+namespace octavo_app
+
+/// A picture that the window wants: `part` of page `page`, drawn with
+/// `scale` pixels for each point.
+@derive(Copy, Eq, Show)
+struct Want {
+    page: u64
+    scale: f64
+    part: octavo.Crop
+}
+
+enum Ask {
+    Open(str)
+    /// Draw these, the first one first, and forget the list before. `taken`
+    /// counts the pictures the window had when it made the list.
+    Draw { list: Vec<Want>, taken: u64 }
+}
+
+enum Told {
+    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize> }
+    Failed { path: str, reason: str }
+    Drawn { want: Want, picture: octavo.Bitmap }
+}
+
+struct Worker {
+    document: Option<octavo.Document>
+    list: Vec<Want>
+    /// How many of the list are done with.
+    done: u64
+    /// The pictures that the window did not have yet when it made the list.
+    sent: Vec<Want>
+    drawn: u64
+}
+
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0 } }
+
+fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
+    match ask {
+        .Open(path) => {
+            w.list.clear()
+            w.done = 0
+            w.document = .None
+            .Some(w.open(path))
+        }
+        .Draw { list, taken } => {
+            let on_the_way = std.num.min(w.drawn - taken, w.sent.len())
+            w.sent = [w.sent[i] for i in w.sent.len() - on_the_way..w.sent.len()]
+            w.list = list
+            w.done = 0
+            .None
+        }
+    }
+}
+
+fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
+    try {
+        let document = octavo.Document.open(std.sys.Fs.read(path)?)?
+        let sizes = Vec.with_capacity<octavo.PageSize>(document.page_count())
+        for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
+        if sizes.is_empty() { fail octavo.Unreadable { reason: "It has no pages" } }
+        let title = document.title()
+        w.document = .Some(document)
+        .Opened { path: path.clone(), title, sizes }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let reason = match kind {
+                .NotFound => "The file is not there anymore"
+                .Denied => "You have no permission to read it"
+                _ => "The file can't be read: $kind"
+            }
+            .Failed { path: path.clone(), reason }
+        }
+        octavo.Unreadable { reason } => .Failed { path: path.clone(), reason }
+    }
+}
+
+/// Draw the first picture of the list that is not on its way already.
+fn Worker.draw(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    while w.done < w.list.len() {
+        let want = w.list[w.done]
+        w.done += 1
+        if w.sent.contains(want) { continue }
+        let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+        let picture = document.render_part(want.page, want.scale, want.part)
+        w.document = .Some(document)
+        w.sent.push(want)
+        w.drawn += 1
+        return .Some(.Drawn { want, picture })
+    }
+    .None
+}
+
+/// Answer until `asks` is closed. A new question comes before the next picture.
+fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {
+    let w = Worker.new()
+    while true {
+        let answer: Option<Told> = .None
+        if w.done == w.list.len() {
+            let ask = (try asks.recv()).ok()
+            if ask is .Some(a) { answer = w.take(move a) } else { return }
+        } else {
+            let next = asks.try_recv()
+            if next is .Err(.Closed) { return }
+            if next is .Ok(a) { answer = w.take(move a) } else { answer = w.draw() }
+        }
+        if answer is .Some(a) {
+            if told.send(move a) is .Err(_) { return }
+            ovel_window.wake()
+        }
+    }
+}

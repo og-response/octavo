@@ -1,0 +1,86 @@
+/// The nodes of the window, which the reader then moves and fills.
+namespace octavo_app
+
+/// Pages that show at once at most: with small pages far zoomed out the rest waits for a scroll.
+const SLOTS: u64 = 48
+
+/// A place for a page: white paper, and its picture once there is one.
+@derive(Copy)
+struct Slot {
+    page: u64
+    paper: u32
+    sheet: u32
+    image: u32
+    /// What `image` shows.
+    shows: Want
+}
+
+const NO_WANT: Want = Want { page: NO_PAGE, scale: 0.0, part: octavo.Crop { x: 0, y: 0, width: 0, height: 0 } }
+
+struct Nodes {
+    view: u32
+    slots: Vec<Slot>
+    thumb: u32
+    bar: u32
+    line: u32
+    open: Key
+    title: u32
+    back: Key
+    forward: Key
+    field: ovel.controls.TextInput
+    count: u32
+    smaller: Key
+    zoom: u32
+    larger: Key
+    light: Key
+    /// What stands in the middle while there are no pages.
+    say: u32
+    why: u32
+    choose: u32
+    menu: ovel.pickers.Menu
+    tip: ovel.controls.Tooltip
+    ring: ovel.controls.FocusRing
+}
+
+const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
+const MENU_KEYS: [str; 6] = ["Ctrl+2", "Ctrl+0", "", "", "", "Ctrl+1"]
+const MENU_ZOOMS: [f64; 11] = [0.0, 0.0, 0.0, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0, 8.0]
+const MENU_W: f32 = 74.0
+
+fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
+    let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, BAR, 1.0, 1.0, theme.bg, theme.text)
+    t.set_focusable(view, false)
+    let layer = t.add_scroll_layer(view)
+    let slots = Vec.with_capacity<Slot>(SLOTS)
+    for _ in 0..SLOTS {
+        let paper = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, 0)
+        let sheet = t.add_node(view, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, 1.0, 1.0, 0, 0xFFFFFFFF)
+        t.set_visible(paper, false)
+        t.set_visible(sheet, false)
+        slots.push(Slot { page: NO_PAGE, paper, sheet, image: ovel.image.NO_IMAGE, shows: NO_WANT })
+    }
+    let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
+    t.set_radius(thumb, 1.5)
+    let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
+    let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR - 0.5, 1.0, 0.5, theme.border, theme.text)
+    let open = key(mut t, theme, ovel.icons.FOLDER, "Open a file (Ctrl+O)")
+    let title = note(mut t, theme.text)
+    let back = key(mut t, theme, ovel.icons.CHEVRON_UP, "Page before")
+    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 22.0)
+    let count = note(mut t, theme.text_muted)
+    let forward = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next page")
+    let smaller = key(mut t, theme, ovel.icons.MINUS, "Smaller (Ctrl+-)")
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 26.0, BUTTON, 0, theme.text)
+    t.set_radius(zoom, theme.radius)
+    let larger = key(mut t, theme, ovel.icons.PLUS, "Larger (Ctrl++)")
+    let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
+    let say = note(mut t, theme.text)
+    let why = note(mut t, theme.text_muted)
+    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 70.0, 16.0).node_id
+    t.set_fg(choose, ON_ACCENT)
+    let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
+    menu.popup.hot_bg = theme.surface_alt
+    let tip = ovel.controls.tooltip(mut t, theme)
+    let ring = ovel.controls.focus_ring(mut t, theme)
+    Nodes { view, slots, thumb, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, light, say, why, choose, menu, tip, ring }
+}
