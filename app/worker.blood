@@ -18,6 +18,10 @@ enum Ask {
     Draw { list: Vec<Want>, taken: u64 }
     /// Read the text of these pages, and forget the ones before.
     Read(Vec<u64>)
+    /// Draw these small pictures when nothing that shows waits, and forget the
+    /// ones asked for before.
+    Thumbs(Vec<Want>)
+    Outline
     /// Look for `what` on every page, on `from` and the ones after it first. Empty ends the search.
     Find { what: str, from: u64 }
     Copy(Stretch)
@@ -27,6 +31,8 @@ enum Told {
     Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize> }
     Failed { path: str, reason: str }
     Drawn { want: Want, picture: octavo.Bitmap }
+    Thumb { want: Want, picture: octavo.Bitmap }
+    Outline(Vec<octavo.OutlineEntry>)
     Read { page: u64, text: octavo.PageText }
     /// What one page has of `what`, or none with the last page. `left` pages are still to come.
     Found { what: str, hits: Vec<Hit>, left: u64 }
@@ -43,6 +49,10 @@ struct Worker {
     drawn: u64
     /// Pages to read, the next one last.
     unread: Vec<u64>
+    /// Small pictures to draw, the next one last.
+    thumbs: Vec<Want>
+    /// The window waits for the outline.
+    outline: bool
     copying: Option<Copying>
     search: Search
 }
@@ -65,7 +75,7 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], copying: .None, search: Search.none() } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none() } }
 
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
     match ask {
@@ -73,6 +83,8 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             w.list.clear()
             w.done = 0
             w.unread.clear()
+            w.thumbs.clear()
+            w.outline = false
             w.copying = .None
             w.search = Search.none()
             w.document = .None
@@ -87,6 +99,14 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
         }
         .Read(pages) => {
             w.unread = [pages[pages.len() - 1 - i] for i in 0..pages.len()]
+            .None
+        }
+        .Thumbs(list) => {
+            w.thumbs = [list[list.len() - 1 - i] for i in 0..list.len()]
+            .None
+        }
+        .Outline => {
+            w.outline = true
             .None
         }
         .Find { what, from } => {
@@ -186,14 +206,36 @@ fn Worker.gather(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     .None
 }
 
-/// What the window waits for most: pictures, then what it copies, the text of what shows and the search.
+/// One small picture.
+fn Worker.thumb(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
+    let .Ok(want) = (try w.thumbs.pop()) else { return .None }
+    if want.page >= w.pages() { return .None }
+    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let picture = document.render_part(want.page, want.scale, want.part)
+    w.document = .Some(document)
+    .Some(.Thumb { want, picture })
+}
+
+fn Worker.contents(mut w: Worker) -> Option<Told> {
+    w.outline = false
+    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let entries = document.outline()
+    w.document = .Some(document)
+    .Some(.Outline(entries))
+}
+
+/// What the window waits for most: pictures, then what it copies, the text of
+/// what shows, the panel beside the pages and the search.
 fn Worker.go_on(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     if w.done < w.list.len() { return w.draw() }
     if w.copying is .Some(_) { return w.gather() }
-    if w.unread.is_empty() { w.look() } else { w.read() }
+    if !w.unread.is_empty() { return w.read() }
+    if w.outline { return w.contents() }
+    if !w.thumbs.is_empty() { return w.thumb() }
+    w.look()
 }
 
-fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.search.left == 0 }
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 }
 
 /// Answer until `asks` is closed. A new question comes before the next picture.
 fn work(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs } {

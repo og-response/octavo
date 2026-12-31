@@ -49,6 +49,8 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
                 .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
                 .Read(pages) => { let _ = asks.send(.Read(pages.clone())) }
+                .Thumbs(list) => { let _ = asks.send(.Thumbs(list.clone())) }
+                .Outline => { let _ = asks.send(.Outline) }
                 .Find { what, from } => { let _ = asks.send(.Find { what: what.clone(), from }) }
                 .Copy(s) => { let _ = asks.send(.Copy(s)) }
                 .Clip(s) => { let _ = window.set_clipboard(s) }

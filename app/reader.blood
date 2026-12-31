@@ -15,6 +15,9 @@ enum Wish {
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
     Read(Vec<u64>)
+    /// The small pictures, instead of the ones asked for before.
+    Thumbs(Vec<Want>)
+    Outline
     Find { what: str, from: u64 }
     /// Copy this from the document.
     Copy(Stretch)
@@ -88,6 +91,18 @@ struct Reader {
     by_key: bool
     /// Where in the thumb of the scroll bar it is held.
     grip: f32
+    /// The panel beside the pages is open, and which of its tabs.
+    side: bool
+    tab: u64
+    /// The grid of the panel has the pages of this document.
+    side_ready: bool
+    /// The page that the grid followed to.
+    side_page: u64
+    thumbs: Vec<Thumb>
+    /// The small pictures the worker is at.
+    thumbs_asked: Vec<Want>
+    outline: Option<Vec<octavo.OutlineEntry>>
+    outline_asked: bool
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -118,6 +133,14 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         opening: 0.0
         by_key: false
         grip: 0.0
+        side: false
+        tab: PAGES_TAB
+        side_ready: false
+        side_page: NO_PAGE
+        thumbs: []
+        thumbs_asked: []
+        outline: .None
+        outline_asked: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -136,6 +159,11 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     let ui = old.fonts.pop() ?? ovel.font.Font.bitmap()
     host.tree.set_fonts(move ui, move mono)
     let n = build(mut host.tree, theme_of(dark))
+    let grid_at = r.n.grid.bar.aim
+    let chosen = r.n.grid.chosen
+    let folds = r.n.toc.open.clone()
+    let (entry, toc_at) = (r.n.toc.selected, r.n.toc.bar.aim)
+    let (ready, followed) = (r.side_ready, r.side_page)
     for i in 0..SLOTS {
         let s = r.n.slots[i]
         host.tree.set_image(n.slots[i].sheet, s.image)
@@ -151,7 +179,24 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     host.full = true
     r.hot = NONE
     r.rest = 0.0
+    // The panel as it was: its tab, its folds and where it is scrolled to.
+    if r.side { host.tree.set_bg(r.n.side.node, theme_of(dark).surface_alt) }
+    r.n.tabs.select(mut host.tree, r.tab)
+    if r.outline is .Some(entries) {
+        r.show_outline(mut host, entries.clone())
+        for i in 0..std.num.min(folds.len(), r.n.toc.count()) { if !folds[i] { r.n.toc.set_open(mut host.tree, i, false) } }
+    }
+    // The grid stands where it stood before the pictures are sorted out.
+    if ready {
+        r.size_grid(mut host)
+        r.ready_grid(mut host)
+        r.n.grid.choose(mut host.tree, chosen)
+        let _ = r.n.grid.scroll_by(mut host.tree, grid_at - r.n.grid.bar.aim)
+        r.side_page = followed
+    }
     r.settle(mut host)
+    r.n.toc.select(mut host.tree, entry)
+    let _ = r.n.toc.scroll_by(mut host.tree, toc_at - r.n.toc.bar.aim)
 }
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
@@ -183,6 +228,8 @@ fn Reader.drop_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.grasp = .None
     r.find = Find.new()
     for i in 0..SLOTS { r.free_slot(mut host, i) }
+    r.drop_thumbs(mut host)
+    r.drop_outline(mut host)
 }
 
 fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
@@ -215,6 +262,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
+        .Thumb { want, picture } => r.show_thumb(mut host, want, move picture)
+        .Outline(entries) => r.show_outline(mut host, move entries)
         .Read { page, text } => {
             r.reading = [p for p in r.reading if p != page]
             if r.words(page) is .None { r.texts.push(PageWords { page, text }) }
@@ -241,17 +290,17 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
     }
 }
 
-/// The size of the view, in units.
-fn view_size(host: ovel.host.HeadlessHost) -> (f64, f64) {
+/// The size of the view of the pages, in units.
+fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
     let (w, h) = host.size()
-    (w.to_f64(), (h - BAR).max(1.0).to_f64())
+    ((w - r.left()).max(1.0).to_f64(), (h - BAR).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }
 
 /// How far the document can go right and down.
 fn Reader.most(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     ((r.sheets.width() - w).max(0.0), (r.sheets.height() - h).max(0.0))
 }
 
@@ -265,7 +314,7 @@ fn Reader.scroll_to(mut r: Reader, host: ovel.host.HeadlessHost, x: f64, y: f64)
 /// Zoom so that what is `across` and `down` in the view stays there.
 fn Reader.zoom_to(mut r: Reader, host: ovel.host.HeadlessHost, zoom: f64, across: f64, down: f64) {
     if !r.has_pages() { return }
-    let (w, _) = view_size(host)
+    let (w, _) = r.view_size(host)
     let spot = r.sheets.spot(r.y + down)
     let from_middle = (r.x + across - r.sheets.width().max(w) / 2.0) / r.sheets.scale()
     r.sheets.zoom = zoom.max(MIN_ZOOM).min(MAX_ZOOM)
@@ -273,7 +322,7 @@ fn Reader.zoom_to(mut r: Reader, host: ovel.host.HeadlessHost, zoom: f64, across
 }
 
 fn Reader.step_zoom(mut r: Reader, host: ovel.host.HeadlessHost, larger: bool) {
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     r.fit = .Free
     r.zoom_to(host, next_zoom(r.sheets.zoom, larger), w / 2.0, h / 2.0)
 }
@@ -286,7 +335,7 @@ fn Reader.set_fit(mut r: Reader, host: ovel.host.HeadlessHost, fit: Fit) {
 /// Follow the size of the view.
 fn Reader.refit(mut r: Reader, host: ovel.host.HeadlessHost) {
     if !r.has_pages() { return }
-    let (w, h) = view_size(host)
+    let (w, h) = r.view_size(host)
     let page = r.at
     let zoom = match r.fit {
         .Free => r.sheets.zoom
@@ -300,7 +349,7 @@ fn Reader.refit(mut r: Reader, host: ovel.host.HeadlessHost) {
 
 /// The page that one reads: the one a third down the view, but at the end the last.
 fn Reader.page(r: Reader, host: ovel.host.HeadlessHost) -> u64 {
-    let (_, h) = view_size(host)
+    let (_, h) = r.view_size(host)
     let (_, most) = r.most(host)
     if most > 0.0 && r.y >= most { return r.sheets.sizes.len() - 1 }
     let top = r.sheets.page_at(r.y)

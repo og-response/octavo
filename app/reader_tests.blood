@@ -159,11 +159,11 @@ test "keys go through the document" {
     r.press_key(mut h, ovel.input.KEY_LEFT, 0)
     assert r.page(h) == 0
     r.press_key(mut h, ovel.input.KEY_END, 0)
-    assert r.page(h) == 8 && r.y == r.sheets.height() - view_size(h).1
+    assert r.page(h) == 8 && r.y == r.sheets.height() - r.view_size(h).1
     r.press_key(mut h, ovel.input.KEY_HOME, 0)
     assert r.y == 0.0
     r.press_key(mut h, ovel.input.KEY_SPACE, 0)
-    assert r.y == view_size(h).1 - KEEP
+    assert r.y == r.view_size(h).1 - KEEP
     r.press_key(mut h, ovel.input.KEY_SPACE, ovel.input.MOD_SHIFT)
     assert r.y == 0.0
 }
@@ -223,7 +223,7 @@ test "the page keeps its fit when the window changes" {
     h.resize(1600, 1200)
     r.on_event(mut h, .Resize { width: 800.0, height: 600.0 })
     assert r.sheets.zoom > small
-    assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - view_size(h).1).abs() < 0.001
+    assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - r.view_size(h).1).abs() < 0.001
 }
 
 test "another theme keeps the pictures and the place" {

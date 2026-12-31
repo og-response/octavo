@@ -1,0 +1,209 @@
+namespace octavo_app
+
+/// A reader of `pages` pages with the panel open.
+fn beside(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
+    let r = reading(mut h, pages)
+    r.press_key(mut h, KEY_F4, 0)
+    r
+}
+
+/// The small pictures it asked for last, taken from its wishes.
+fn Reader.asks_thumbs(mut r: Reader) -> Vec<Want> {
+    let list: Vec<Want> = []
+    for w in std.mem.take(mut r.wishes) { if w is .Thumbs(l) { list = l.clone() } }
+    list
+}
+
+/// Give it every small picture that it asks for.
+fn Reader.serve_thumbs(mut r: Reader, mut h: ovel.host.HeadlessHost) {
+    for want in r.asks_thumbs() { r.hear(mut h, .Thumb { want, picture: blank(want) }) }
+    r.wishes.clear()
+}
+
+fn Reader.thumb_pages(r: Reader) -> Vec<u64> {
+    let pages: Vec<u64> = [t.page for t in r.thumbs]
+    pages.sort()
+    pages
+}
+
+test "F4 and the button open the panel, which takes its width from the pages" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
+    assert !h.tree.shown(r.n.grid.view()) && !h.tree.shown(r.n.tabs.track)
+    r.press_key(mut h, '2', ovel.input.MOD_CTRL)
+    let wide = h.tree.w[paper]
+    r.press_key(mut h, KEY_F4, 0)
+    assert h.tree.shown(r.n.grid.view()) && h.tree.x[r.n.view.to_u64()] == SIDE
+    assert h.tree.w[paper] < wide && h.tree.x[paper] >= SIDE
+    r.click_on(mut h, r.n.side.node)
+    assert !h.tree.shown(r.n.grid.view()) && h.tree.x[r.n.view.to_u64()] == 0.0 && h.tree.w[paper] == wide
+}
+
+test "small pictures are asked for only for the cells there are" {
+    let h = small_window()
+    let r = reading(mut h, 500)
+    r.wishes.clear()
+    r.press_key(mut h, KEY_F4, 0)
+    let list = r.asks_thumbs()
+    assert list.len() > 0 && list.len() < 16 && list[0].page == 0 && list[1].page == 1
+    // Small: they fit a cell of the panel.
+    for w in list { assert w.part.width.to_f32() <= SIDE * ZOOM && w.part.height.to_f32() <= THUMB_MOST * ZOOM }
+}
+
+test "rows of the panel are made before the menu, so none lies over it" {
+    let h = small_window()
+    let r = beside(mut h, 500)
+    r.serve_thumbs(mut h)
+    for cell in r.n.grid.cells { assert cell < r.n.menu.popup.rows[0] }
+    r.click_on(mut h, r.n.tabs.segs[1])
+    r.hear(mut h, .Outline([contents_entry("One", 0, 3) for _ in 0..200u64]))
+    h.resize(1600, 2000)
+    r.on_event(mut h, .Resize { width: 800.0, height: 1000.0 })
+    for row in r.n.toc.rows { assert row < r.n.menu.popup.rows[0] }
+}
+
+test "the pictures of cells that went are dropped" {
+    let h = small_window()
+    let r = beside(mut h, 500)
+    r.serve_thumbs(mut h)
+    let held = r.thumbs.len()
+    assert held > 0 && r.thumb_pages()[0] == 0
+    let cells = r.n.grid.cells.len()
+    for _ in 0..50 {
+        r.on_event(mut h, .Wheel { x: 20.0, y: 200.0, dx: 0.0, dy: 180.0, mods: 0 })
+        r.serve_thumbs(mut h)
+        assert r.thumbs.len() <= cells
+    }
+    assert r.thumb_pages()[0] > 40 && r.y == 0.0
+    // Only the pictures of the panel and of the pages are left.
+    assert h.draw_list.images.bytes_used() < 2_000_000
+}
+
+test "the page that one reads is marked and followed" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.press_key(mut h, 'g', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("30"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.n.grid.chosen == 29 && r.n.grid.image_of(29) != NONE
+    r.press_key(mut h, ovel.input.KEY_HOME, 0)
+    assert r.n.grid.chosen == 0 && r.n.grid.image_of(0) != NONE
+}
+
+test "a click on a small page goes there, and the keys keep scrolling" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.click_on(mut h, r.n.grid.image_of(1))
+    assert r.page(h) == 1 && r.n.grid.chosen == 1 && h.input.focused == NONE
+    let y = r.y
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.y == y + LINE
+}
+
+test "the arrows in the grid go from page to page, also back from the end" {
+    let h = small_window()
+    let r = beside(mut h, 9)
+    h.input.focus(r.n.grid.view())
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    assert r.page(h) == 8 && r.n.grid.chosen == 8
+    r.press_key(mut h, ovel.input.KEY_UP, 0)
+    assert r.page(h) == 7 && r.n.grid.chosen == 7
+}
+
+test "closing the panel lets the small pictures go" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    let held = h.draw_list.images.bytes_used()
+    r.press_key(mut h, KEY_F4, 0)
+    assert r.thumbs.is_empty() && h.draw_list.images.bytes_used() < held
+    r.press_key(mut h, KEY_F4, 0)
+    assert r.asks_thumbs().len() > 0
+}
+
+test "another file starts with its own small pages and outline" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    r.click_on(mut h, r.n.tabs.segs[1])
+    r.hear(mut h, .Outline([contents_entry("One", 0, 3)]))
+    r.on_event(mut h, .File("milk.pdf"))
+    assert r.thumbs.is_empty() && r.outline is .None && !h.tree.shown(r.n.toc.view())
+    r.wishes.clear()
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, A4] })
+    assert r.wishes.contains(.Outline)
+}
+
+fn contents_entry(title: str, depth: u8, page: u64) -> octavo.OutlineEntry {
+    octavo.OutlineEntry { title: title.clone(), depth, page: .Some(page), down: 100.0 }
+}
+
+test "the outline is asked for when its tab shows, and an entry goes there" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    assert !r.wishes.contains(.Outline)
+    r.wishes.clear()
+    r.click_on(mut h, r.n.tabs.segs[1])
+    assert r.wishes.contains(.Outline) && r.wishes.contains(.Thumbs([]))
+    assert h.tree.shown(r.n.toc_note) && h.tree.text(r.n.toc_note).eq("Reading…")
+    r.wishes.clear()
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    assert !r.wishes.contains(.Outline) && h.tree.shown(r.n.toc.view()) && !h.tree.shown(r.n.toc_note)
+    r.click_on(mut h, r.n.toc.node_of(1))
+    assert r.page(h) == 20 && r.y == r.sheets.top(20) + 100.0 * r.sheets.scale() - GAP
+}
+
+test "a document without an outline says so" {
+    let h = small_window()
+    let r = beside(mut h, 3)
+    r.click_on(mut h, r.n.tabs.segs[1])
+    r.hear(mut h, .Outline([]))
+    assert h.tree.text(r.n.toc_note).eq("No outline") && !h.tree.shown(r.n.toc.view())
+}
+
+test "another theme keeps the panel and its pictures" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.serve_thumbs(mut h)
+    r.click_on(mut h, r.n.tabs.segs[1])
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    r.n.toc.set_open(mut h.tree, 0, false)
+    r.click_on(mut h, r.n.tabs.segs[0])
+    r.on_event(mut h, .Wheel { x: 20.0, y: 200.0, dx: 0.0, dy: 300.0, mods: 0 })
+    r.serve_thumbs(mut h)
+    let (pages, at) = (r.thumb_pages(), r.n.grid.bar.aim)
+    r.wishes.clear()
+    r.on_event(mut h, .Theme { dark: false })
+    assert r.thumb_pages() == pages
+    assert r.n.grid.bar.aim == at
+    assert r.asks_thumbs().is_empty()
+    assert !r.n.toc.open[0]
+}
+
+test "letters are selected beside the panel as without it" {
+    let h = small_window()
+    let r = beside(mut h, 3)
+    let (left, top) = r.corner(h, 0)
+    let (page, across, down) = r.point_on_page(h, SIDE + (left / 2.0).to_f32() + 10.0, BAR + (top / 2.0).to_f32() + 5.0)
+    assert page == 0 && (across * r.sheets.scale() * 2.0 - 20.0).abs() < 1.0 && (down * r.sheets.scale() * 2.0 - 10.0).abs() < 1.0
+}
+
+test "a window with the panel open comes to rest" {
+    let h = small_window()
+    let r = beside(mut h, 9)
+    r.serve(mut h)
+    r.press_key(mut h, KEY_F4, 0)
+    r.press_key(mut h, KEY_F4, 0)
+    r.serve_thumbs(mut h)
+    r.serve(mut h)
+    r.on_event(mut h, .PointerMove { x: 30.0, y: 70.0 })
+    let turns: u64 = 0
+    while r.tick(mut h, 0.05) && turns < 100 { turns += 1 }
+    assert turns < 100 && !r.tick(mut h, 0.05)
+    let _ = h.step_frame(0.0)
+    r.settle(mut h)
+    let idle = h.step_frame(0.0)
+    // Nothing is asked for, written or painted any more.
+    assert r.wishes.is_empty() && idle.damage_px == 0 && idle.encoded_cmds == 0
+}

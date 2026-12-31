@@ -79,3 +79,31 @@ test "the worker reads, finds and copies text" {
         assert w.take(.Find { what: "", from: 0 }) is .None && w.is_idle()
     }
 }
+
+test "small pictures and the outline come after the pages that show" {
+    let w = Worker.new()
+    let file = octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 90 60] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /First 6 0 R >>",
+        "<< /Title (Second) /Dest [4 0 R /Fit] >>",
+    ])
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("two.pdf", file)?
+        assert w.take(.Open("two.pdf")) is .Some(.Opened { .. })
+        assert w.take(.Thumbs([want(1), want(0), want(7)])) is .None
+        assert w.take(.Outline) is .None
+        assert w.take(.Draw { list: [want(0)], taken: 0 }) is .None
+        assert w.go_on() is .Some(.Drawn { .. })
+        let Option.Some(.Outline(entries)) = w.go_on() else { assert false; return }
+        assert entries.len() == 1 && entries[0].page == .Some(1)
+        let Option.Some(.Thumb { want: first, .. }) = w.go_on() else { assert false; return }
+        assert first == want(1)
+        let Option.Some(.Thumb { want: next, .. }) = w.go_on() else { assert false; return }
+        assert next == want(0) && !w.is_idle()
+        // There is no eighth page.
+        assert w.go_on() is .None && w.is_idle()
+    }
+}
