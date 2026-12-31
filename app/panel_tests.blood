@@ -324,3 +324,41 @@ test "a window with the panel open comes to rest" {
     // Nothing is asked for, written or painted any more.
     assert r.wishes.is_empty() && idle.damage_px == 0 && idle.encoded_cmds == 0
 }
+
+/// The answer to an undo or a redo: the pages have their sizes still.
+fn Reader.hear_undone(mut r: Reader, mut h: ovel.host.HeadlessHost, items: [Item]) {
+    r.changing = true
+    r.flying = .None
+    let sizes: Vec<octavo.PageSize> = [s for s in r.sheets.sizes]
+    r.hear(mut h, .Changed(Changed { sizes, stamp: r.stamp + 1, can_undo: false, can_redo: true, dirty: false, show: .None, items: [i.clone() for i in items], chosen: 0, fields: [] }))
+}
+
+test "the outline is read again after an undo, and keeps its folds when it is the same" {
+    let h = small_window()
+    let r = beside(mut h, 40)
+    r.click_on(mut h, r.n.bookmarks.node)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    r.n.toc.set_open(mut h.tree, 0, true)
+    r.wishes.clear()
+    r.hear_undone(mut h, [])
+    assert r.wishes.contains(.Outline)
+    r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
+    assert r.n.toc.open[0] && r.n.toc.shown == [0, 1]
+    // A page was moved back, and the entries with it.
+    r.hear_undone(mut h, [])
+    r.hear(mut h, .Outline([contents_entry("One", 0, 1), contents_entry("Two", 1, 20)]))
+    let .Some(entries) = r.outline else { assert false; return }
+    assert entries[0].page == .Some(1) && h.tree.shown(r.n.toc.view())
+}
+
+test "after the undo of the picked item the arrows scroll again" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.items = [Item { id: 7, page: 0, art: .Mark(.Check), x0: 100.0, y0: 100.0, x1: 114.0, y1: 114.0 }]
+    r.picked = 7
+    r.hear_undone(mut h, [])
+    r.wishes.clear()
+    let was = r.y
+    r.press_key(mut h, ovel.input.KEY_DOWN, 0)
+    assert r.y > was && r.picked == 0
+}
