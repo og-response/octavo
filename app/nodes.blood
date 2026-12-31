@@ -81,6 +81,10 @@ struct Nodes {
     redo: Key
     ask: Ask3
     drop_line: u32
+    /// The sides of the frame around a picked item.
+    frame: Vec<u32>
+    writer: ovel.controls.TextInput
+    sign: SignNodes
 }
 
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
@@ -169,6 +173,15 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
     let notice = notice_nodes(mut t, theme)
     let drop_line = drop_line_node(mut t, theme)
+    let frame: Vec<u32> = []
+    for _ in 0..4 {
+        let side = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
+        t.set_visible(side, false)
+        frame.push(side)
+    }
+    let writer = ovel.controls.text_input(mut t, NONE, 0, theme, "Type here", 0.0, 0.0, WRITER_W)
+    for id in writer.box_id..=writer.caret { t.set_visible(id, false) }
+    let sign = sign_nodes(mut t, theme)
     let ask = confirm_nodes(mut t, theme)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let tip = ovel.controls.tooltip(mut t, theme)
@@ -179,5 +192,6 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
     for id in [notice.show, notice.shut.node, store.node, undo.node, redo.node, ask.save, ask.drop, ask.cancel] { touch.add(t, id) }
-    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice, store, undo, redo, ask, drop_line }
+    for id in sign.buttons() { touch.add(t, id) }
+    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice, store, undo, redo, ask, drop_line, frame, writer, sign }
 }

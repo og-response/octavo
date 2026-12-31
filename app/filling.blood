@@ -1,0 +1,487 @@
+/// Putting things on pages: a tool is chosen, and a click or a drag on a page
+/// puts it there. What is there can be picked, moved and taken away until the
+/// file is saved.
+namespace octavo_app
+
+/// What a press on a page puts there.
+@derive(Copy, Eq, Show)
+enum Put {
+    Text
+    Check
+    Cross
+    Dot
+    Line
+    Date
+    Signature
+    Initials
+    Image
+}
+
+@derive(Copy, Eq, Show)
+enum PictureFor {
+    Signature
+    Image
+}
+
+/// A press on a page that is not yet let go: from where to where, in points.
+@derive(Copy)
+struct Hold {
+    page: u64
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+    /// The item that it moves, 0 when it puts a new one down.
+    moving: u64
+}
+
+/// A text that is being typed on a page.
+struct Writing {
+    page: u64
+    x: f64
+    y: f64
+    /// The item that is changed, 0 for a new one.
+    id: u64
+    /// The field of the form that is filled, "" for none.
+    field: str
+}
+
+/// Points.
+const MARK: f64 = 14.0
+const TEXT_SIZE: f64 = 12.0
+const DATE_SIZE: f64 = 11.0
+const WRITER_W: f32 = 130.0
+
+fn Reader.fill_rows(r: Reader) -> Vec<Entry> {
+    let rows: Vec<Entry> = [
+        putting(r, .Text, .Words, "Add text"),
+        putting(r, .Check, .Tick, "Check mark"),
+        putting(r, .Cross, .CrossMark, "Cross"),
+        putting(r, .Dot, .Round, "Dot"),
+        putting(r, .Line, .Rule, "Line"),
+        putting(r, .Date, .Calendar, "Today's date"),
+        gap(),
+        putting(r, .Signature, .Signing, "Signature"),
+        keyed(.NewSignature(false), .Sheet, if r.signature is .Some(_) { "New signature…" } else { "Create signature…" }, "", true),
+        putting(r, .Initials, .Signing, "Initials"),
+        keyed(.NewSignature(true), .Sheet, if r.initials is .Some(_) { "New initials…" } else { "Create initials…" }, "", true),
+    ]
+    if r.signature is .Some(_) || r.initials is .Some(_) { rows.push(keyed(.Forget, .Remove, "Forget the saved ones", "", true)) }
+    r.item_rows(mut rows)
+    rows.push(gap())
+    let flat = keyed(.Flatten, if r.flatten { Sign.Tick } else { Sign.Round }, "Fix into page on save", "", true)
+    flat.lit = r.flatten
+    rows.push(flat)
+    rows.push(keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty))
+    rows.push(keyed(.SaveAs, .Save, "Save as…", "", true))
+    rows
+}
+
+/// What can be done with the picked item.
+fn Reader.item_rows(r: Reader, mut rows: Vec<Entry>) {
+    if r.picked_item() is .None { return }
+    rows.push(gap())
+    rows.push(keyed(.Grow(true), .Sheet, "Larger", "", true))
+    rows.push(keyed(.Grow(false), .Rule, "Smaller", "", true))
+    rows.push(keyed(.Erase, .Remove, "Delete item", "Del", true))
+}
+
+fn putting(r: Reader, put: Put, sign: Sign, label: str) -> Entry {
+    let e = keyed(.Put(put), sign, label, "", true)
+    e.lit = r.placing == .Some(put)
+    e
+}
+
+/// Choose what presses on the pages put there, or stop with the same again.
+fn Reader.choose_put(mut r: Reader, mut host: ovel.host.HeadlessHost, put: Put) {
+    if !r.has_pages() { return }
+    r.end_writing(mut host, true)
+    if r.placing == .Some(put) {
+        r.placing = .None
+        return
+    }
+    r.picked = 0
+    r.selection = .None
+    match put {
+        .Signature => { if r.signature is .None { return r.open_signing(mut host, false) } }
+        .Initials => { if r.initials is .None { return r.open_signing(mut host, true) } }
+        .Image => {
+            r.placing = .None
+            r.picture_for = .Some(.Image)
+            r.wishes.push(.ChoosePicture)
+            return
+        }
+        _ => {}
+    }
+    r.placing = .Some(put)
+}
+
+fn Reader.forget_signatures(mut r: Reader) {
+    r.signature = .None
+    r.initials = .None
+    if r.placing == .Some(.Signature) || r.placing == .Some(.Initials) { r.placing = .None }
+    r.wishes.push(.Keep { initials: false, bytes: [] })
+    r.wishes.push(.Keep { initials: true, bytes: [] })
+}
+
+/// The bytes of a chosen picture came.
+fn Reader.hear_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, result: Result<Vec<u8>, str>) {
+    let what = std.mem.replace(mut r.picture_for, .None)
+    let fits: Result<Vec<u8>, str> = match result {
+        .Ok(bytes) => if bytes.len() > MOST_PICTURE {
+            .Err("The picture is too large.")
+        } else if octavo.picture_size(bytes) is .None {
+            .Err("That is not a PNG or a JPEG.")
+        } else {
+            .Ok(bytes.clone())
+        }
+        .Err(reason) => .Err(reason.clone())
+    }
+    if what == .Some(.Signature) && r.signing is .Some(_) {
+        if std.mem.replace(mut r.signing, .None) is .Some(s) {
+            match fits {
+                .Ok(bytes) => {
+                    s.picture = .Some(bytes.clone())
+                    s.fault = ""
+                }
+                .Err(reason) => s.fault = reason.clone()
+            }
+            r.signing = .Some(s)
+        }
+        return
+    }
+    match fits {
+        .Ok(bytes) => {
+            r.picture = .Some(bytes.clone())
+            r.placing = .Some(.Image)
+            r.say(.Done, "Click or drag on a page to place the picture.", .None)
+        }
+        .Err(reason) => r.say(.Bad, reason, .None)
+    }
+    r.place_signing(mut host)
+}
+
+/// The item of `picked`, when it still is there.
+fn Reader.picked_item(r: Reader) -> Option<Item> {
+    for i in r.items { if i.id == r.picked { return .Some(i.clone()) } }
+    .None
+}
+
+/// The topmost item at a point of a page.
+fn Reader.item_at(r: Reader, page: u64, x: f64, y: f64) -> Option<Item> {
+    let slack = 3.0
+    for k in 0..r.items.len() {
+        let i = r.items[r.items.len() - 1 - k]
+        if i.page != page { continue }
+        let f = i.frame()
+        if x >= f.x0 - slack && x <= f.x1 + slack && y >= f.y0 - slack && y <= f.y1 + slack { return .Some(i.clone()) }
+    }
+    .None
+}
+
+/// A press on a page. False when it is for the text of the page.
+fn Reader.press_fill(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32) -> bool {
+    if !r.has_pages() { return false }
+    let (page, across, down) = r.point_on_page(host, x, y)
+    let size = r.sheets.sizes[page]
+    let inside = across >= 0.0 && down >= 0.0 && across <= size.width && down <= size.height
+    let wrote = r.writing is .Some(_)
+    r.end_writing(mut host, true)
+    // The press that ends a text does nothing else.
+    if wrote || r.changing { return true }
+    if r.placing is .Some(put) {
+        if !inside { return true }
+        if put == .Text {
+            r.start_writing(mut host, Writing { page, x: across, y: down - TEXT_SIZE * 0.6, id: 0, field: "" }, "")
+            return true
+        }
+        r.hold = .Some(Hold { page, x0: across, y0: down, x1: across, y1: down, moving: 0 })
+        host.input.capture(r.n.view, 0.0)
+        return true
+    }
+    if r.press_field(mut host, page, across, down) { return true }
+    let .Some(item) = r.item_at(page, across, down) else {
+        r.picked = 0
+        return false
+    }
+    // Twice on a text writes in it again.
+    if host.input.clicks > 1 && r.picked == item.id && item.art is .Text { text, italic: false, .. } {
+        r.start_writing(mut host, Writing { page, x: item.x0, y: item.y0, id: item.id, field: "" }, text)
+        return true
+    }
+    r.picked = item.id
+    r.selection = .None
+    r.hold = .Some(Hold { page, x0: across, y0: down, x1: across, y1: down, moving: item.id })
+    host.input.capture(r.n.view, 0.0)
+    true
+}
+
+/// The pointer that holds is at a point of the window.
+fn Reader.drag_hold(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
+    let .Some(h) = r.hold else { return }
+    // Always on the page where it began.
+    let moved = h
+    let px = host.tree.zoom.to_f64()
+    let (left, top) = r.corner(host, h.page)
+    let scale = r.sheets.scale() * px
+    moved.x1 = ((x - r.view_start(host)).to_f64() * px - left) / scale
+    moved.y1 = ((y - BAR).to_f64() * px - top) / scale
+    let size = r.sheets.sizes[h.page]
+    moved.x1 = moved.x1.max(0.0).min(size.width)
+    moved.y1 = moved.y1.max(0.0).min(size.height)
+    r.hold = .Some(moved)
+}
+
+/// The button came up: put down, or move.
+fn Reader.drop_hold(mut r: Reader) {
+    let .Some(h) = std.mem.replace(mut r.hold, .None) else { return }
+    let (dx, dy) = (h.x1 - h.x0, h.y1 - h.y0)
+    let dragged = dx.abs() > 3.0 || dy.abs() > 3.0
+    if h.moving != 0 {
+        if !dragged { return }
+        for i in r.items {
+            if i.id != h.moving { continue }
+            let to = i.clone()
+            to.x0 += dx
+            to.x1 += dx
+            to.y0 += dy
+            to.y1 += dy
+            r.change(.Update(to))
+            return
+        }
+        return
+    }
+    let .Some(put) = r.placing else { return }
+    r.put_down(put, h, dragged)
+}
+
+fn Reader.put_down(mut r: Reader, put: Put, h: Hold, dragged: bool) {
+    let item = Item { id: 0, page: h.page, art: .Line, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1 }
+    let asset: Option<Asset> = .None
+    // A box from the drag, or one of the usual size around the click.
+    let (wide, high) = (h.x1 - h.x0, h.y1 - h.y0)
+    let boxed = dragged && wide.abs() > 8.0 && high.abs() > 8.0
+    match put {
+        .Check | .Cross | .Dot => {
+            item.art = .Mark(if put == .Check { octavo.Mark.Check } else if put == .Cross { octavo.Mark.Cross } else { octavo.Mark.Dot })
+            if !boxed { around(mut item, h.x0, h.y0, MARK, MARK) }
+        }
+        .Line => {
+            if !dragged {
+                item.x0 = h.x0 - 60.0
+                item.x1 = h.x0 + 60.0
+            }
+        }
+        .Date => {
+            if r.today.is_empty() { return }
+            item.art = .Text { text: r.today.clone(), size: DATE_SIZE, italic: false }
+            item.y0 = h.y0 - DATE_SIZE * 0.6
+            item.x1 = item.x0
+            item.y1 = item.y0
+        }
+        .Signature | .Initials => {
+            let initials = put == .Initials
+            let kept = if initials { r.initials.clone() } else { r.signature.clone() }
+            let .Some(signature) = kept else { return }
+            let width = if initials { 56.0 } else { 140.0 }
+            match signature {
+                .Typed(name) => {
+                    let size = if initials { 18.0 } else { 22.0 }
+                    item.art = .Text { text: name.clone(), size, italic: true }
+                    item.y0 = h.y0 - size * 0.8
+                    item.x1 = item.x0
+                    item.y1 = item.y0
+                }
+                .Drawn { strokes, aspect } => {
+                    item.art = .Ink(0)
+                    asset = .Some(.Strokes(strokes.clone()))
+                    sized(mut item, h, boxed, width, aspect)
+                }
+                .Picture(bytes) => {
+                    item.art = .Ink(0)
+                    asset = .Some(.Picture(bytes.clone()))
+                    sized(mut item, h, boxed, width, aspect_of(bytes))
+                }
+            }
+            r.placing = .None
+        }
+        .Image => {
+            let .Some(bytes) = r.picture else { return }
+            item.art = .Ink(0)
+            sized(mut item, h, boxed, 180.0, aspect_of(bytes))
+            asset = .Some(.Picture(bytes.clone()))
+            r.placing = .None
+        }
+        .Text => return
+    }
+    r.change(.Place { item, asset })
+}
+
+fn around(mut i: Item, x: f64, y: f64, wide: f64, high: f64) {
+    i.x0 = x - wide / 2.0
+    i.x1 = x + wide / 2.0
+    i.y0 = y - high / 2.0
+    i.y1 = y + high / 2.0
+}
+
+fn aspect_of(bytes: [u8]) -> f64 {
+    let .Some((w, h)) = octavo.picture_size(bytes) else { return 1.0 }
+    if w == 0 { 1.0 } else { h.to_f64() / w.to_f64() }
+}
+
+/// The box of a picture or a drawing: as wide as dragged, or `width`, and as
+/// high as its shape makes it.
+fn sized(mut i: Item, h: Hold, boxed: bool, width: f64, aspect: f64) {
+    if boxed {
+        let wide = (h.x1 - h.x0).abs()
+        i.x0 = h.x0.min(h.x1)
+        i.y0 = h.y0.min(h.y1)
+        i.x1 = i.x0 + wide
+        i.y1 = i.y0 + wide * aspect
+    } else {
+        around(mut i, h.x0, h.y0, width, width * aspect)
+    }
+}
+
+/// Move the picked item by points.
+fn Reader.nudge(mut r: Reader, dx: f64, dy: f64) {
+    let .Some(item) = r.picked_item() else { return }
+    let to = item.clone()
+    to.x0 += dx
+    to.x1 += dx
+    to.y0 += dy
+    to.y1 += dy
+    r.change(.Update(to))
+}
+
+/// Make the picked item larger or smaller, from its top left corner.
+fn Reader.grow(mut r: Reader, larger: bool) {
+    let .Some(item) = r.picked_item() else { return }
+    let by = if larger { 1.2 } else { 1.0 / 1.2 }
+    let to = item.clone()
+    if item.art is .Text { text, size, italic } {
+        to.art = .Text { text: text.clone(), size: (size * by).max(5.0).min(96.0), italic }
+    } else {
+        to.x1 = to.x0 + (to.x1 - to.x0) * by
+        to.y1 = to.y0 + (to.y1 - to.y0) * by
+    }
+    r.change(.Update(to))
+}
+
+fn Reader.erase(mut r: Reader) {
+    if r.picked_item() is .None { return }
+    r.change(.Erase(r.picked))
+    r.picked = 0
+}
+
+fn Reader.start_writing(mut r: Reader, mut host: ovel.host.HeadlessHost, move w: Writing, text: str) {
+    r.writing = .Some(w)
+    r.n.writer.set_content(mut host.tree, text)
+    let field = r.n.writer.box_id
+    host.tree.set_visible(field, true)
+    host.input.focus(field)
+    r.place_writer(mut host)
+    let _ = r.n.writer.on_key(mut host.tree, field, SELECT_ALL, ovel.input.MOD_CTRL)
+}
+
+/// Close the text that is typed, keeping it or not.
+fn Reader.end_writing(mut r: Reader, mut host: ovel.host.HeadlessHost, keep: bool) {
+    let .Some(w) = std.mem.replace(mut r.writing, .None) else { return }
+    let text = r.n.writer.content().clone()
+    if host.input.focused == r.n.writer.box_id { host.input.focus(NONE) }
+    r.place_writer(mut host)
+    if !keep { return }
+    if !w.field.is_empty() { return r.fill_text(w.field, text) }
+    if w.id == 0 {
+        if text.trim().is_empty() { return }
+        let item = Item { id: 0, page: w.page, art: .Text { text, size: TEXT_SIZE, italic: false }, x0: w.x, y0: w.y, x1: w.x, y1: w.y }
+        r.change(.Place { item, asset: .None })
+        return
+    }
+    for i in r.items {
+        if i.id != w.id { continue }
+        let .Text { text: old, size, italic } = i.art else { return }
+        if old == text { return }
+        if text.trim().is_empty() { return r.change(.Erase(w.id)) }
+        let to = i.clone()
+        to.art = .Text { text, size, italic }
+        r.change(.Update(to))
+        return
+    }
+}
+
+/// Where a point of a page is in the window.
+fn Reader.on_window(r: Reader, host: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> (f32, f32) {
+    let px = host.tree.zoom.to_f64()
+    let (left, top) = r.corner(host, page)
+    let scale = r.sheets.scale() * px
+    (r.view_start(host) + ((left + x * scale) / px).to_f32(), BAR + ((top + y * scale) / px).to_f32())
+}
+
+/// The field to type in stands where the text will be.
+fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = r.writing is .Some(_) && r.has_pages()
+    for id in r.n.writer.box_id..=r.n.writer.caret { if !on { host.tree.set_visible(id, false) } }
+    if !on { return }
+    let .Some(w) = r.writing else { return }
+    let (x, y) = r.on_window(host, w.page, w.x, w.y)
+    let (_, h) = host.size()
+    let shows = y > BAR - 4.0 && y < h - 8.0
+    for id in [r.n.writer.box_id, r.n.writer.text_id] { host.tree.set_visible(id, shows) }
+    // No wider than the view, so that it lies on no panel.
+    let wide = WRITER_W.min(r.view_end(host) - r.view_start(host) - 4.0).max(20.0)
+    let x = x.min(r.view_end(host) - wide - 2.0).max(r.view_start(host) + 2.0)
+    move_field(r.n.writer, mut host.tree, x - 2.0, y - 2.0)
+    for id in [r.n.writer.box_id, r.n.writer.text_id] {
+        let i = id.to_u64()
+        let _ = host.tree.set_rect(id, host.tree.x[i], host.tree.y[i], wide, host.tree.h[i])
+    }
+    r.n.writer.show_focus(mut host.tree, host.input.focused)
+}
+
+/// The frame around the picked item, or around what a press is drawing.
+fn Reader.place_frame(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let shows: Option<(u64, octavo.Rect)> = if !r.has_pages() {
+        .None
+    } else if r.hold is .Some(h) {
+        if h.moving == 0 {
+            if h.x1 == h.x0 && h.y1 == h.y0 { .None } else { .Some((h.page, octavo.Rect { x0: h.x0.min(h.x1), y0: h.y0.min(h.y1), x1: h.x0.max(h.x1), y1: h.y0.max(h.y1) })) }
+        } else if r.picked_item() is .Some(i) {
+            let f = i.frame()
+            let (dx, dy) = (h.x1 - h.x0, h.y1 - h.y0)
+            .Some((i.page, octavo.Rect { x0: f.x0 + dx, y0: f.y0 + dy, x1: f.x1 + dx, y1: f.y1 + dy }))
+        } else {
+            .None
+        }
+    } else if r.picked_item() is .Some(i) {
+        .Some((i.page, i.frame()))
+    } else {
+        .None
+    }
+    let (_, h) = host.size()
+    let (from, to) = (r.view_start(host), r.view_end(host))
+    let sides: [(f32, f32, f32, f32); 4] = if shows is .Some((page, f)) && page < r.sheets.sizes.len() {
+        let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
+        let (bx, by) = r.on_window(host, page, f.x1, f.y1)
+        let (x, y) = (ax - 2.0, ay - 2.0)
+        let (w, t) = (bx - ax + 4.0, by - ay + 4.0)
+        [(x, y, w, 1.0), (x, y + t - 1.0, w, 1.0), (x, y, 1.0, t), (x + w - 1.0, y, 1.0, t)]
+    } else {
+        [(0.0, 0.0, 0.0, 0.0); 4]
+    }
+    for k in 0..4 {
+        let (x, y, w, t) = sides[k]
+        let (left, top) = (x.max(from), y.max(BAR))
+        let (right, bottom) = ((x + w).min(to), (y + t).min(h))
+        let on = right > left && bottom > top
+        host.tree.set_visible(r.n.frame[k], on)
+        if on { let _ = host.tree.set_rect(r.n.frame[k], left, top, right - left, bottom - top) }
+    }
+}
+
+/// Forms are filled in the next step.
+fn Reader.press_field(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> bool { false }
+
+fn Reader.fill_text(mut r: Reader, name: str, value: str) { r.change(.Fill { name: name.clone(), value: value.clone() }) }
+
+fn Reader.next_field(mut r: Reader, mut host: ovel.host.HeadlessHost, from: str, back: bool) {}

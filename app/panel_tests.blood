@@ -73,7 +73,7 @@ test "a page with a side next to nothing has its small picture" {
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("thin.pdf"))
     let tiny = 1.0e-51
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: tiny, height: 100.0 }, octavo.PageSize { width: 100.0, height: tiny }] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: tiny, height: 100.0 }, octavo.PageSize { width: 100.0, height: tiny }], fields: [] })
     r.press_key(mut h, KEY_F4, 0)
     r.serve_thumbs(mut h)
     assert r.thumb_pages() == [0, 1]
@@ -108,7 +108,7 @@ test "a page stands in the middle, also when a wide one makes the document wider
     let h = small_window()
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("mixed.pdf"))
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, octavo.PageSize { width: 1400.0, height: 595.0 }] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, octavo.PageSize { width: 1400.0, height: 595.0 }], fields: [] })
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = h.tree.w[r.n.view.to_u64()]
     assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - view / 2.0).abs() <= 1.0
@@ -215,7 +215,7 @@ test "another file starts with its own small pages and outline" {
     r.on_event(mut h, .File("milk.pdf"))
     assert r.thumbs.is_empty() && r.outline is .None && !h.tree.shown(r.n.toc.view())
     r.wishes.clear()
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, A4] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, A4], fields: [] })
     assert r.wishes.contains(.Outline)
 }
 

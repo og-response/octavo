@@ -28,6 +28,9 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_find(mut host)
     r.place_notice(mut host)
     r.place_page_marks(mut host)
+    r.place_frame(mut host)
+    r.place_writer(mut host)
+    r.place_signing(mut host)
     r.place_confirm(mut host)
     // A field that went away gives the keys back.
     if host.input.focused != NONE && !host.tree.shown(host.input.focused) { host.input.focus(NONE) }

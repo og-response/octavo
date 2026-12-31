@@ -1,0 +1,393 @@
+/// Signatures and initials: the card to draw, type or take one, and the form
+/// in which the one that was used last is kept for the next time.
+namespace octavo_app
+
+/// A signature as it is kept.
+@derive(Eq, Show)
+enum Signature {
+    /// Strokes in the unit square, and how high the box is for its width.
+    Drawn { strokes: Vec<Vec<Dab>>, aspect: f64 }
+    Typed(str)
+    Picture(Vec<u8>)
+}
+
+const MOST_STROKES: u64 = 500
+const MOST_DABS: u64 = 4000
+const MOST_PICTURE: u64 = 8_000_000
+/// The pad to draw on, in units.
+const PAD_W: f32 = 180.0
+const PAD_H: f32 = 66.0
+
+fn Signature.encode(s: Signature) -> Vec<u8> {
+    match s {
+        .Typed(name) => std.bytes.of_str("typed\n$name")
+        .Picture(bytes) => {
+            let out = std.bytes.of_str("picture\n")
+            out.push_bytes(bytes)
+            out
+        }
+        .Drawn { strokes, aspect } => {
+            let text = "drawn\n${(aspect * 10000.0).round().to_u64()}\n"
+            for stroke in strokes {
+                for d in stroke { text.push("${(d.x * 10000.0).round().to_u64()},${(d.y * 10000.0).round().to_u64()} ") }
+                text.push("\n")
+            }
+            std.bytes.of_str(text)
+        }
+    }
+}
+
+/// `.None` for bytes that are none of the three.
+fn decode_signature(bytes: [u8]) -> Option<Signature> {
+    let at = std.bytes.find(bytes, 0, bytes.len(), "\n")
+    if at >= bytes.len() { return .None }
+    let kind = std.text.from_utf8_lossy(bytes[..at])
+    let rest = bytes[(at + 1)..bytes.len()]
+    if kind == "picture" {
+        return if octavo.picture_size(rest) is .Some(_) && rest.len() <= MOST_PICTURE { .Some(.Picture(rest.to_vec())) } else { .None }
+    }
+    let text = std.text.from_utf8_lossy(rest)
+    if kind == "typed" {
+        let name = text.trim().clone()
+        return if name.is_empty() || name.len() > 200 { .None } else { .Some(.Typed(name)) }
+    }
+    if kind != "drawn" { return .None }
+    let lines = text.split("\n")
+    if lines.is_empty() { return .None }
+    let height = number_of(lines[0])?
+    let strokes: Vec<Vec<Dab>> = []
+    for k in 1..std.num.min(lines.len(), MOST_STROKES + 1) {
+        let stroke: Vec<Dab> = []
+        for pair in lines[k].split(" ") {
+            let parts = pair.split(",")
+            if parts.len() != 2 || stroke.len() >= MOST_DABS { continue }
+            let x = number_of(parts[0])?
+            let y = number_of(parts[1])?
+            stroke.push(Dab { x: x.min(10000.0) / 10000.0, y: y.min(10000.0) / 10000.0 })
+        }
+        if !stroke.is_empty() { strokes.push(stroke) }
+    }
+    if strokes.is_empty() || height <= 0.0 { return .None }
+    .Some(.Drawn { strokes, aspect: (height / 10000.0).min(4.0) })
+}
+
+fn number_of(text: str) -> Option<f64> {
+    let n: Option<u64> = try std.num.parse_u64(text.trim())
+    if n is .Some(v) { .Some(v.to_f64()) } else { .None }
+}
+
+/// What was drawn on the pad, in units of the pad, fitted to its own box.
+fn drawn_signature(strokes: [Vec<Dab>]) -> Option<Signature> {
+    let (x0, y0, x1, y1) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for stroke in strokes {
+        for d in stroke {
+            x0 = x0.min(d.x)
+            y0 = y0.min(d.y)
+            x1 = x1.max(d.x)
+            y1 = y1.max(d.y)
+        }
+    }
+    if x1 < x0 { return .None }
+    let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0))
+    let out: Vec<Vec<Dab>> = []
+    for stroke in strokes { out.push([Dab { x: (d.x - x0) / w, y: (d.y - y0) / h } for d in stroke]) }
+    .Some(.Drawn { strokes: out, aspect: (h / w).min(4.0).max(0.05) })
+}
+
+@derive(Copy, Eq, Show)
+enum Way {
+    Draw
+    Type
+    Image
+}
+
+/// The card while it is open.
+struct Signing {
+    initials: bool
+    way: Way
+    /// Units of the pad.
+    strokes: Vec<Vec<Dab>>
+    drawing: bool
+    picture: Option<Vec<u8>>
+    /// Why the last file was not taken.
+    fault: str
+}
+
+struct SignNodes {
+    dim: u32
+    edge: u32
+    back: u32
+    head: u32
+    tabs: Vec<u32>
+    pad: u32
+    ink: u32
+    name: ovel.controls.TextInput
+    choose: u32
+    says: u32
+    use_it: u32
+    wipe: u32
+    cancel: u32
+}
+
+fn plain_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, w: f32) -> u32 {
+    let id = ovel.widgets.button(mut t, NONE, 0, theme, text, w, 17.0).node_id
+    t.set_bg(id, theme.surface_alt)
+    t.set_fg(id, theme.text)
+    id
+}
+
+fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
+    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 2.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 2.0)
+    let head = note(mut t, theme.text)
+    let tabs: Vec<u32> = [plain_button(mut t, theme, "Draw", 40.0), plain_button(mut t, theme, "Type", 40.0), plain_button(mut t, theme, "Picture", 44.0)]
+    let pad = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, PAD_W, PAD_H, 0xFFFFFFFF, 0)
+    t.set_radius(pad, theme.radius)
+    let ink = t.add_node(NONE, ovel.core.KIND_PATH, 0, 0.0, 0.0, PAD_W, PAD_H, 0, 0x000000FF)
+    let name = ovel.controls.text_input(mut t, NONE, 0, theme, "Your name", 0.0, 0.0, PAD_W - 10.0)
+    let choose = plain_button(mut t, theme, "Choose a file…", 74.0)
+    let says = note(mut t, theme.text_muted)
+    let use_it = ovel.widgets.button(mut t, NONE, 0, theme, "Use", 36.0, 17.0).node_id
+    t.set_fg(use_it, theme.accent_ink())
+    let wipe = plain_button(mut t, theme, "Clear", 36.0)
+    let cancel = plain_button(mut t, theme, "Cancel", 44.0)
+    let n = SignNodes { dim, edge, back, head, tabs, pad, ink, name, choose, says, use_it, wipe, cancel }
+    for id in n.all() { t.set_visible(id, false) }
+    n
+}
+
+fn SignNodes.buttons(n: SignNodes) -> Vec<u32> { [n.tabs[0], n.tabs[1], n.tabs[2], n.choose, n.use_it, n.wipe, n.cancel] }
+
+fn SignNodes.all(n: SignNodes) -> Vec<u32> {
+    let out = [n.dim, n.edge, n.back, n.head, n.pad, n.ink, n.says]
+    for id in n.buttons() { out.push(id) }
+    for id in n.name.box_id..=n.name.caret { out.push(id) }
+    out
+}
+
+fn Reader.open_signing(mut r: Reader, mut host: ovel.host.HeadlessHost, initials: bool) {
+    r.end_writing(mut host, true)
+    r.signing = .Some(Signing { initials, way: .Draw, strokes: [], drawing: false, picture: .None, fault: "" })
+    r.n.sign.name.set_content(mut host.tree, "")
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    r.place_signing(mut host)
+    host.input.focus(r.n.sign.use_it)
+}
+
+fn Reader.close_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.signing = .None
+    r.picture_for = .None
+    host.input.focus(NONE)
+}
+
+fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = r.signing is .Some(_)
+    for id in r.n.sign.all() { if !on { host.tree.set_visible(id, false) } }
+    if !on { return }
+    let (way, initials, fault, taken, strokes) = if r.signing is .Some(s) {
+        (s.way, s.initials, s.fault.clone(), s.picture is .Some(_), s.strokes.clone())
+    } else {
+        return
+    }
+    let theme = theme_of(r.dark)
+    let (w, h) = host.size()
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let (wide, tall) = (PAD_W + 14.0, PAD_H + 70.0)
+    let (x, y) = ((w - wide) / 2.0, (h - tall) / 2.0)
+    let _ = host.tree.set_rect(r.n.sign.dim, 0.0, 0.0, w, h)
+    let _ = host.tree.set_rect(r.n.sign.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(r.n.sign.back, x, y, wide, tall)
+    for id in [r.n.sign.dim, r.n.sign.edge, r.n.sign.back, r.n.sign.head, r.n.sign.use_it, r.n.sign.wipe, r.n.sign.cancel] { host.tree.set_visible(id, true) }
+    let _ = write_note(mut host.tree, r.n.sign.head, if initials { "Initials" } else { "Signature" }, x + 7.0, y + 6.0, wide - 14.0)
+    let at = x + 7.0
+    let tabs_y = y + 8.0 + line
+    for i in 0..3 {
+        let tab = r.n.sign.tabs[i]
+        let lit = (i == 0 && way == .Draw) || (i == 1 && way == .Type) || (i == 2 && way == .Image)
+        host.tree.set_visible(tab, true)
+        host.tree.move_to(tab, at, tabs_y)
+        host.tree.set_bg(tab, if lit { theme.accent } else { theme.surface_alt })
+        host.tree.set_fg(tab, if lit { theme.accent_ink() } else { theme.text })
+        at += host.tree.w[tab.to_u64()] + 3.0
+    }
+    let pad_y = tabs_y + 21.0
+    let drawing = way == .Draw
+    host.tree.set_visible(r.n.sign.pad, drawing)
+    host.tree.set_visible(r.n.sign.ink, drawing)
+    for id in r.n.sign.name.box_id..=r.n.sign.name.caret { if way != .Type { host.tree.set_visible(id, false) } }
+    host.tree.set_visible(r.n.sign.choose, way == .Image)
+    let says = match way {
+        .Draw => if strokes.is_empty() { "Draw with the pointer." } else { "" }
+        .Type => ""
+        .Image => if !fault.is_empty() { fault.clone() } else if taken { "The picture is taken." } else { "A PNG or a JPEG." }
+    }
+    host.tree.set_visible(r.n.sign.says, !says.is_empty())
+    if drawing {
+        host.tree.move_to(r.n.sign.pad, x + 7.0, pad_y)
+        host.tree.move_to(r.n.sign.ink, x + 7.0, pad_y)
+        let path = ovel.path.Path.new()
+        for stroke in strokes {
+            for k in 0..stroke.len() {
+                let a = stroke[if k > 0 { k - 1 } else { 0 }]
+                let b = stroke[k]
+                // A first point alone is a dot.
+                let nudge = if k == 0 { 0.4 } else { 0.0 }
+                path.stroke(a.x.to_f32(), a.y.to_f32(), b.x.to_f32() + nudge, b.y.to_f32(), 1.2, 0.6)
+            }
+        }
+        host.tree.set_path(r.n.sign.ink, path)
+        let _ = write_note(mut host.tree, r.n.sign.says, says, x + 11.0, pad_y + 4.0, PAD_W - 8.0)
+        host.tree.set_fg(r.n.sign.says, 0x707080FF)
+    } else if way == .Type {
+        for id in [r.n.sign.name.box_id, r.n.sign.name.text_id] { host.tree.set_visible(id, true) }
+        move_field(r.n.sign.name, mut host.tree, x + 7.0, pad_y + 8.0)
+        r.n.sign.name.show_focus(mut host.tree, host.input.focused)
+    } else {
+        host.tree.move_to(r.n.sign.choose, x + 7.0, pad_y + 8.0)
+        host.tree.set_fg(r.n.sign.says, theme.text_muted)
+        let _ = write_note(mut host.tree, r.n.sign.says, says, x + 7.0, pad_y + 32.0, PAD_W)
+    }
+    let by = y + tall - 23.0
+    let right = x + wide - 7.0
+    let cancel_x = right - host.tree.w[r.n.sign.cancel.to_u64()]
+    let wipe_x = cancel_x - 3.0 - host.tree.w[r.n.sign.wipe.to_u64()]
+    host.tree.move_to(r.n.sign.cancel, cancel_x, by)
+    host.tree.move_to(r.n.sign.wipe, wipe_x, by)
+    host.tree.move_to(r.n.sign.use_it, x + 7.0, by)
+}
+
+/// A point of the window on the pad, kept on it.
+fn Reader.on_pad(r: Reader, t: ovel.core.Tree, x: f32, y: f32) -> Dab {
+    let i = r.n.sign.pad.to_u64()
+    Dab { x: (x - t.x[i]).max(0.0).min(PAD_W).to_f64(), y: (y - t.y[i]).max(0.0).min(PAD_H).to_f64() }
+}
+
+fn Reader.add_dab(mut r: Reader, dab: Dab, fresh: bool) {
+    let .Some(s) = std.mem.replace(mut r.signing, .None) else { return }
+    if fresh && s.strokes.len() < MOST_STROKES {
+        s.strokes.push([dab])
+        s.drawing = true
+    } else if s.drawing && !s.strokes.is_empty() {
+        let last = s.strokes.len() - 1
+        if s.strokes[last].len() < MOST_DABS { s.strokes[last].push(dab) }
+    }
+    r.signing = .Some(s)
+}
+
+/// An event while the card is open.
+fn Reader.signing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let drawing = if r.signing is .Some(s) { s.drawing } else { false }
+    let way = if r.signing is .Some(s) { s.way } else { Way.Draw }
+    let name = r.n.sign.name.box_id
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            if drawing { r.add_dab(r.on_pad(host.tree, x, y), false) }
+            let over = host.input.hovered
+            host.cursor = if r.n.sign.buttons().contains(over) { .Pointer } else { .Default }
+        }
+        .PointerDown { x, y, button, mods, time } => {
+            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(hit) && button is .Left {
+                if way == .Draw && (hit == r.n.sign.pad || hit == r.n.sign.ink || hit == r.n.sign.says) {
+                    r.add_dab(r.on_pad(host.tree, x, y), true)
+                } else if way == .Type {
+                    let _ = r.n.sign.name.on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, false)
+                }
+            }
+        }
+        .PointerUp { x, y, button, .. } => {
+            if std.mem.replace(mut r.signing, .None) is .Some(s) {
+                s.drawing = false
+                r.signing = .Some(s)
+            }
+            if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left && !drawing { r.signing_click(mut host, n) }
+        }
+        .PointerLost => {
+            if std.mem.replace(mut r.signing, .None) is .Some(s) {
+                s.drawing = false
+                r.signing = .Some(s)
+            }
+        }
+        .Text(t) => { let _ = r.n.sign.name.on_text(mut host.tree, host.input.focused, t) }
+        .ImeCommit(t) => { let _ = r.n.sign.name.on_text(mut host.tree, host.input.focused, t) }
+        .KeyDown { key, mods, .. } => {
+            if key == ovel.input.KEY_ESCAPE { return r.close_signing(mut host) }
+            if key == ovel.input.KEY_TAB {
+                // Tab goes round the card, and nowhere behind it.
+                let ring = r.signing_focus()
+                let at: u64 = 0
+                for i in 0..ring.len() { if ring[i] == host.input.focused { at = i } }
+                let step = if (mods & ovel.input.MOD_SHIFT) != 0 { ring.len() - 1 } else { 1 }
+                host.input.focus(ring[(at + step) % ring.len()])
+                return
+            }
+            if host.input.focused == name {
+                if key == ovel.input.KEY_ENTER { return r.use_signature(mut host) }
+                let _ = r.answer(r.n.sign.name.on_key(mut host.tree, name, key, mods))
+                return
+            }
+            if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE {
+                if r.n.sign.buttons().contains(host.input.focused) { return r.signing_click(mut host, host.input.focused) }
+                if key == ovel.input.KEY_ENTER { r.use_signature(mut host) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What Tab goes through while the card is open.
+fn Reader.signing_focus(r: Reader) -> Vec<u32> {
+    let out = r.n.sign.buttons()
+    if r.signing is .Some(s) && s.way == .Type { out.push(r.n.sign.name.box_id) }
+    out
+}
+
+fn Reader.signing_click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
+    let way = if node == r.n.sign.tabs[0] { Way.Draw } else if node == r.n.sign.tabs[1] { Way.Type } else { Way.Image }
+    if node == r.n.sign.tabs[0] || node == r.n.sign.tabs[1] || node == r.n.sign.tabs[2] {
+        if std.mem.replace(mut r.signing, .None) is .Some(s) {
+            s.way = way
+            s.fault = ""
+            r.signing = .Some(s)
+        }
+        if way == .Type { host.input.focus(r.n.sign.name.box_id) }
+    } else if node == r.n.sign.cancel {
+        r.close_signing(mut host)
+    } else if node == r.n.sign.wipe {
+        if std.mem.replace(mut r.signing, .None) is .Some(s) {
+            s.strokes.clear()
+            s.picture = .None
+            s.fault = ""
+            r.signing = .Some(s)
+        }
+        r.n.sign.name.set_content(mut host.tree, "")
+    } else if node == r.n.sign.choose {
+        r.picture_for = .Some(.Signature)
+        r.wishes.push(.ChoosePicture)
+    } else if node == r.n.sign.use_it {
+        r.use_signature(mut host)
+    }
+}
+
+/// Keep what the card holds, and put it on a page next.
+fn Reader.use_signature(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let .Some(s) = r.signing else { return }
+    let made: Option<Signature> = match s.way {
+        .Draw => drawn_signature(s.strokes)
+        .Type => {
+            let name = r.n.sign.name.content().trim().clone()
+            if name.is_empty() { .None } else { .Some(.Typed(name)) }
+        }
+        .Image => if s.picture is .Some(p) { .Some(.Picture(p.clone())) } else { .None }
+    }
+    let initials = s.initials
+    let .Some(signature) = made else { return }
+    r.wishes.push(.Keep { initials, bytes: signature.encode() })
+    if initials { r.initials = .Some(signature) } else { r.signature = .Some(signature) }
+    r.close_signing(mut host)
+    r.placing = .Some(if initials { .Initials } else { .Signature })
+}

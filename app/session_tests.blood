@@ -23,12 +23,14 @@ fn widths(bytes: [u8]) -> Vec<f64> {
 }
 
 fn Session.does(mut s: Session, change: Change) -> bool {
-    try {
-        let _ = s.apply(change)?
-        true
-    } catch {
-        octavo.Unreadable { .. } => false
-        octavo.EditError { .. } => false
+    provide { octavo.SystemFonts.None } {
+        try {
+            let _ = s.apply(change)?
+            true
+        } catch {
+            octavo.Unreadable { .. } => false
+            octavo.EditError { .. } => false
+        }
     }
 }
 
@@ -65,8 +67,8 @@ test "saving writes what shows, and over nothing without a question" {
         assert c.sizes.len() == 2 && c.dirty && c.can_undo && c.stamp == 1
         // The file stays as it was until it is saved.
         assert std.sys.Fs.read("a.pdf")? == three_widths()
-        assert w.take(.Save { path: "a.pdf", fresh: true }) is .Some(.NotSaved(_))
-        assert w.take(.Save { path: "b.pdf", fresh: true }) is .Some(.Saved(_))
+        assert w.take(.Save { path: "a.pdf", fresh: true, flatten: false }) is .Some(.NotSaved(_))
+        assert w.take(.Save { path: "b.pdf", fresh: true, flatten: false }) is .Some(.Saved(_))
         assert widths(std.sys.Fs.read("b.pdf")?) == [200.0, 300.0]
         let Option.Some(.Changed(undone)) = w.take(.Undo) else { assert false; return }
         assert undone.dirty && undone.sizes.len() == 3 && undone.can_redo

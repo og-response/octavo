@@ -8,7 +8,7 @@ fn Reader.changes(mut r: Reader) -> Vec<Change> {
 
 fn after_change(pages: u64) -> Changed {
     let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
-    Changed { sizes, stamp: 1, can_undo: true, can_redo: false, dirty: true, show: .None }
+    Changed { sizes, stamp: 1, can_undo: true, can_redo: false, dirty: true, show: .None, items: [], chosen: 0, fields: [] }
 }
 
 fn saves(wishes: [Wish]) -> u64 {
@@ -44,7 +44,7 @@ test "Ctrl+S saves only what is unsaved, and the mark goes with it" {
     assert std.text.from_utf8_lossy(h.tree.text(r.n.title)).eq("• bread.pdf")
     r.wishes.clear()
     r.press_key(mut h, 's', ovel.input.MOD_CTRL)
-    assert r.wishes == [.Save { path: "C:\\books\\bread.pdf", fresh: false }]
+    assert r.wishes == [.Save { path: "C:\\books\\bread.pdf", fresh: false, flatten: false }]
     r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
     assert !r.dirty && h.tree.text(r.n.title).eq(b"bread.pdf")
 }

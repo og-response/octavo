@@ -203,7 +203,7 @@ test "a new file closes the search and gives the keys back" {
     r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
     r.on_event(mut h, .Text("bread"))
     r.on_event(mut h, .File("milk.pdf"))
-    r.hear(mut h, .Opened { path: "milk.pdf", title: .None, sizes: [octavo.PageSize { width: 300.0, height: 4000.0 }] })
+    r.hear(mut h, .Opened { path: "milk.pdf", title: .None, sizes: [octavo.PageSize { width: 300.0, height: 4000.0 }], fields: [] })
     assert !r.find.open && !h.tree.shown(r.n.query.box_id) && h.input.focused == NONE
     r.press_key(mut h, ovel.input.KEY_END, 0)
     assert r.y > 0.0

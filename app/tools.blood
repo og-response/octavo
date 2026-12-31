@@ -39,6 +39,12 @@ enum Deed {
     Shift(bool)
     Save
     SaveAs
+    Put(Put)
+    NewSignature(bool)
+    Forget
+    Flatten
+    Grow(bool)
+    Erase
 }
 
 /// A row as it is now.
@@ -79,6 +85,13 @@ enum Sign {
     Up
     Down
     Save
+    Words
+    Tick
+    CrossMark
+    Round
+    Rule
+    Calendar
+    Signing
 }
 
 fn sign_lines(s: Sign) -> str {
@@ -102,6 +115,13 @@ fn sign_lines(s: Sign) -> str {
         .Up => "M12 20V5M6 11l6-6 6 6"
         .Down => "M12 4v15M6 13l6 6 6-6"
         .Save => "M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6"
+        .Words => "M5 6V4h14v2M12 4v16M9 20h6"
+        .Tick => "M4 13l5 5L20 6"
+        .CrossMark => "M6 6l12 12M18 6L6 18"
+        .Round => "M12 8a4 4 0 1 0 .100 0zM12 10.500a1.500 1.500 0 1 0 .100 0z"
+        .Rule => "M4 18L20 6"
+        .Calendar => "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5"
+        .Signing => "M3 17c3-1 5-9 8-9s-1 9 2 9 3-4 5-4 2 2 3 2M3 21h18"
     }
 }
 
@@ -207,7 +227,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             entry(.Show(.Edit), .Edit, "Edit PDF"),
         ]
         .Export => export_rows(r.busy())
-        .Fill => []
+        .Fill => r.fill_rows()
         .Edit => r.edit_rows()
     }
 }
@@ -306,8 +326,14 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Blank => r.insert_blank()
         .Extract => r.extract_pages()
         .Shift(down) => r.shift_page(down)
-        .Save => r.save()
+        .Save => r.save(mut host)
         .SaveAs => r.save_as()
+        .Put(p) => r.choose_put(mut host, p)
+        .NewSignature(initials) => r.open_signing(mut host, initials)
+        .Forget => r.forget_signatures()
+        .Flatten => r.flatten = !r.flatten
+        .Grow(larger) => r.grow(larger)
+        .Erase => r.erase()
     }
 }
 

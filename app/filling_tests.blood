@@ -1,0 +1,155 @@
+namespace octavo_app
+
+fn tick_item(page: u64, x: f64) -> Item {
+    Item { id: 0, page, art: .Mark(.Check), x0: x, y0: 10.0, x1: x + 14.0, y1: 24.0 }
+}
+
+test "an item is placed, moved, taken away, and all of it is undone" {
+    let s = Session.new(three_widths())
+    assert s.does(.Place { item: tick_item(0, 5.0), asset: .None })
+    assert s.items().len() == 1 && s.is_dirty() && s.bytes() == three_widths()
+    let id = s.items()[0].id
+    let moved = s.items()[0].clone()
+    moved.x0 = 40.0
+    moved.x1 = 54.0
+    assert s.does(.Update(moved)) && s.items()[0].x0 == 40.0
+    assert s.does(.Erase(id)) && s.items().is_empty()
+    assert s.undo() && s.items()[0].x0 == 40.0
+    assert s.undo() && s.undo() && s.items().is_empty() && !s.is_dirty()
+}
+
+test "items stay with their page, and become part of one that turns" {
+    let s = Session.new(three_widths())
+    assert s.does(.Place { item: tick_item(1, 5.0), asset: .None })
+    assert s.does(.Move { from: 1, to: 0 }) && s.items()[0].page == 0
+    assert s.does(.InsertBlank(0)) && s.items()[0].page == 1
+    assert s.does(.Delete([0])) && s.items()[0].page == 0
+    assert s.does(.Rotate { pages: [0], degrees: 90 }) && s.items().is_empty()
+    assert s.undo() && s.items().len() == 1
+}
+
+test "what is placed is shown and saved, but the file waits for the save" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", three_widths())?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        let item = tick_item(2, 5.0)
+        let Option.Some(.Changed(c)) = w.take(.Change(.Place { item, asset: .None })) else { assert false; return }
+        assert c.items.len() == 1 && c.chosen == c.items[0].id && c.dirty && c.show == .None
+        assert std.sys.Fs.read("a.pdf")? == three_widths()
+        assert w.take(.Save { path: "a.pdf", fresh: false, flatten: false }) is .Some(.Saved(_))
+        assert std.sys.Fs.read("a.pdf")?.len() > three_widths().len()
+        assert w.take(.Save { path: "b.pdf", fresh: true, flatten: true }) is .Some(.Saved(_))
+        assert widths(std.sys.Fs.read("b.pdf")?) == [100.0, 200.0, 300.0]
+    }
+}
+
+test "a signature is kept and read again, and forgotten" {
+    let drawn = drawn_signature([[Dab { x: 10.0, y: 10.0 }, Dab { x: 110.0, y: 60.0 }]])
+    let .Some(signature) = drawn else { assert false; return }
+    let .Drawn { aspect, .. } = signature else { assert false; return }
+    assert aspect == 0.5
+    assert decode_signature(signature.encode()) == .Some(signature.clone())
+    assert decode_signature(Signature.Typed("Ada L.").encode()) == .Some(.Typed("Ada L."))
+    assert decode_signature(b"drawn\nx\n") == .None && decode_signature(b"nonsense") == .None
+    provide { std.sys.MemFs } {
+        assert keep_signature("d/Octavo", false, signature.encode())
+        assert kept_signature("d/Octavo", false) == .Some(signature.clone())
+        assert kept_signature("d/Octavo", true) == .None
+        assert keep_signature("d/Octavo", false, [])
+        assert kept_signature("d/Octavo", false) == .None
+    }
+}
+
+fn Reader.filling(mut r: Reader, mut h: ovel.host.HeadlessHost) {
+    r.show_tool(mut h, .Some(.Fill))
+    r.settle(mut h)
+    r.wishes.clear()
+}
+
+fn Reader.click_page(mut r: Reader, mut h: ovel.host.HeadlessHost, x: f64, y: f64) {
+    let (px, py) = r.on_window(h, 0, x, y)
+    r.on_event(mut h, .PointerDown { x: px, y: py, button: .Left, mods: 0, time: 0 })
+    r.on_event(mut h, .PointerUp { x: px, y: py, button: .Left, mods: 0 })
+}
+
+test "a chosen mark goes where the page is clicked" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.filling(mut h)
+    assert r.pick_row(mut h, "Check mark")
+    assert r.placing == .Some(.Check)
+    r.click_page(mut h, 100.0, 80.0)
+    let changes = r.changes()
+    assert changes.len() == 1
+    let .Place { item, .. } = changes[0] else { assert false; return }
+    assert item.page == 0 && item.art == .Mark(.Check) && (item.x0 - 93.0).abs() < 1.5 && (item.y0 - 73.0).abs() < 1.5
+    // The tool stays for the next one, and Escape puts it down.
+    assert r.placing == .Some(.Check)
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.placing == .None
+}
+
+test "text is typed on the page and put there with Enter" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.filling(mut h)
+    assert r.pick_row(mut h, "Add text")
+    r.click_page(mut h, 60.0, 50.0)
+    assert r.writing is .Some(_) && h.input.focused == r.n.writer.box_id
+    r.on_event(mut h, .Text("Ada"))
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.writing is .None
+    let changes = r.changes()
+    let .Place { item, .. } = changes[0] else { assert false; return }
+    assert item.art is .Text { .. }
+}
+
+test "a picked item is dragged, nudged and taken away with Del" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.filling(mut h)
+    let item = tick_item(0, 100.0)
+    item.id = 7
+    item.y0 = 100.0
+    item.y1 = 114.0
+    r.items = [item]
+    let (ax, ay) = r.on_window(h, 0, 107.0, 107.0)
+    let (bx, by) = r.on_window(h, 0, 137.0, 147.0)
+    r.on_event(mut h, .PointerDown { x: ax, y: ay, button: .Left, mods: 0, time: 0 })
+    assert r.picked == 7 && h.tree.shown(r.n.frame[0])
+    r.on_event(mut h, .PointerMove { x: bx, y: by })
+    r.on_event(mut h, .PointerUp { x: bx, y: by, button: .Left, mods: 0 })
+    let changes = r.changes()
+    let .Update(to) = changes[0] else { assert false; return }
+    assert (to.x0 - 130.0).abs() < 1.5 && (to.y0 - 140.0).abs() < 1.5
+    r.changing = false
+    r.press_key(mut h, ovel.input.KEY_RIGHT, 0)
+    let nudged = r.changes()
+    let .Update(right) = nudged[0] else { assert false; return }
+    assert right.x0 == 101.0
+    r.changing = false
+    r.press_key(mut h, ovel.input.KEY_DELETE, 0)
+    assert r.changes() == [.Erase(7)]
+}
+
+test "a signature that is not there yet is made first, then placed" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.filling(mut h)
+    assert r.pick_row(mut h, "Signature")
+    assert r.signing is .Some(_) && h.tree.shown(r.n.sign.back)
+    let (x, y) = (h.tree.x[r.n.sign.pad.to_u64()], h.tree.y[r.n.sign.pad.to_u64()])
+    r.on_event(mut h, .PointerDown { x: x + 10.0, y: y + 10.0, button: .Left, mods: 0, time: 0 })
+    r.on_event(mut h, .PointerMove { x: x + 90.0, y: y + 40.0 })
+    r.on_event(mut h, .PointerUp { x: x + 90.0, y: y + 40.0, button: .Left, mods: 0 })
+    r.wishes.clear()
+    r.click_on(mut h, r.n.sign.use_it)
+    assert r.signing is .None && r.placing == .Some(.Signature)
+    assert r.wishes.len() > 0 && r.wishes[0] is .Keep { initials: false, .. }
+    r.wishes.clear()
+    r.click_page(mut h, 150.0, 200.0)
+    let changes = r.changes()
+    let .Place { item, asset } = changes[0] else { assert false; return }
+    assert item.art == .Ink(0) && asset is .Some(.Strokes(_)) && r.placing == .None
+}

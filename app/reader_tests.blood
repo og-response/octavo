@@ -12,7 +12,7 @@ fn reading(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("C:\\books\\bread.pdf"))
     let sizes: Vec<octavo.PageSize> = [octavo.PageSize { width: 300.0, height: 600.0 } for _ in 0..pages]
-    r.hear(mut h, .Opened { path: "", title: .None, sizes })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes, fields: [] })
     r
 }
 
@@ -81,7 +81,7 @@ test "a file that opens slowly says that it opens" {
     assert r.tick(mut h, 0.1) && !h.tree.shown(r.n.why)
     let _ = r.tick(mut h, SLOW_S)
     assert h.tree.shown(r.n.why) && h.tree.text(r.n.why).eq("Opening…") && !r.tick(mut h, 0.1)
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: 9.0, height: 9.0 }] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: 9.0, height: 9.0 }], fields: [] })
     assert !h.tree.shown(r.n.why)
 }
 
@@ -262,7 +262,7 @@ fn window_of(width: u32, height: u32) -> ovel.host.HeadlessHost {
 fn zoomed(mut h: ovel.host.HeadlessHost, pages: u64, size: octavo.PageSize, zoom: f64) -> Reader {
     let r = Reader.new(mut h, true)
     r.on_event(mut h, .File("bread.pdf"))
-    r.hear(mut h, .Opened { path: "", title: .None, sizes: [size for _ in 0..pages] })
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [size for _ in 0..pages], fields: [] })
     r.fit = .Free
     r.zoom_to(h, zoom, 0.0, 0.0)
     r.settle(mut h)
@@ -278,7 +278,7 @@ test "of two files that are opened at once the last one counts" {
     r.on_event(mut h, .File("a.pdf"))
     r.on_event(mut h, .File("b.pdf"))
     r.wishes.clear()
-    r.hear(mut h, .Opened { path: "a.pdf", title: .Some("Book A"), sizes: [A4, A4] })
+    r.hear(mut h, .Opened { path: "a.pdf", title: .Some("Book A"), sizes: [A4, A4], fields: [] })
     // Nothing of it is asked for: the worker is at the other file by then.
     assert !r.has_pages() && r.wishes.is_empty()
     r.hear(mut h, .Failed { path: "b.pdf", reason: "It is not a PDF" })

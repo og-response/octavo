@@ -32,8 +32,13 @@ enum Wish {
     Change(Change)
     Undo
     Redo
-    Save { path: str, fresh: bool }
+    Save { path: str, fresh: bool, flatten: bool }
     Extract { path: str, pages: Vec<u64>, fresh: bool }
+    /// Ask the user for a picture, which comes back as a `File` event.
+    ChoosePicture
+    ReadPicture(str)
+    /// Keep a signature for the next run; no bytes forget it.
+    Keep { initials: bool, bytes: Vec<u8> }
     /// Close the window: nothing would be lost.
     Quit
     /// Show a folder in the file manager.
@@ -140,6 +145,23 @@ struct Reader {
     /// The press only marked, so its click goes nowhere.
     marking: bool
     tinted: Vec<u32>
+    /// What presses on the pages put there.
+    placing: Option<Put>
+    /// What is on the pages, and the one that is picked, 0 for none.
+    items: Vec<Item>
+    picked: u64
+    hold: Option<Hold>
+    writing: Option<Writing>
+    signing: Option<Signing>
+    signature: Option<Signature>
+    initials: Option<Signature>
+    picture_for: Option<PictureFor>
+    /// The picture that the next press puts down.
+    picture: Option<Vec<u8>>
+    fields: Vec<octavo.Field>
+    /// Saving fixes what was put on the pages, and the form, into them.
+    flatten: bool
+    today: str
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -194,6 +216,19 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         page_drag: .None
         marking: false
         tinted: []
+        placing: .None
+        items: []
+        picked: 0
+        hold: .None
+        writing: .None
+        signing: .None
+        signature: .None
+        initials: .None
+        picture_for: .None
+        picture: .None
+        fields: []
+        flatten: false
+        today: ""
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -268,6 +303,15 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.after = .None
     r.marks.clear()
     r.page_drag = .None
+    r.placing = .None
+    r.items.clear()
+    r.picked = 0
+    r.hold = .None
+    r.writing = .None
+    r.signing = .None
+    r.picture_for = .None
+    r.picture = .None
+    r.fields.clear()
     r.state = .Opening
     r.opening = 0.0
     r.waits += 1
@@ -321,7 +365,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
     // Before the last file is open, all that comes is from the ones that were left.
     if r.waits > 0 { return }
     match told {
-        .Opened { sizes, title, .. } => {
+        .Opened { sizes, title, fields, .. } => {
+            r.fields = fields.clone()
             r.sheets = Sheets.new(move sizes)
             r.state = .Pages
             r.fit = .Auto
@@ -356,6 +401,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.say(.Bad, reason, .None)
         }
         .Saved(path) => r.hear_saved(mut host, path)
+        .Picture(result) => r.hear_picture(mut host, result)
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

@@ -28,7 +28,7 @@ fn Reader.save_path(mut r: Reader, path: str) {
         .SaveAs => {
             let (target, added) = with_ending(path, "pdf")
             r.saving = true
-            r.wishes.push(.Save { path: target, fresh: added })
+            r.wishes.push(.Save { path: target, fresh: added, flatten: r.flatten })
         }
         .Extract(pages) => {
             let (target, added) = with_ending(path, "pdf")

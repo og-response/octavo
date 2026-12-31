@@ -15,9 +15,12 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
     let one = if many { "${pages.len()} pages" } else { "page" }
     let page = if pages.is_empty() { 0 } else { pages[0] }
     let count = r.sheets.sizes.len()
-    let rows = [
+    let rows: Vec<Entry> = [
         keyed(.Undo, .Undo, "Undo", "Ctrl+Z", r.can_undo),
         keyed(.Redo, .Redo, "Redo", "Ctrl+Y", r.can_redo),
+        gap(),
+        putting(r, .Text, .Words, "Add text"),
+        putting(r, .Image, .Picture, "Add image"),
         gap(),
         keyed(.Turn(false), .TurnLeft, "Rotate left", "", true),
         keyed(.Turn(true), .TurnRight, "Rotate right", "", true),
@@ -30,6 +33,7 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
         keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
         keyed(.SaveAs, .Save, "Save as…", "", true),
     ]
+    r.item_rows(mut rows)
     if r.changing { for i in 0..rows.len() { rows[i].enabled = false } }
     rows
 }
@@ -86,10 +90,11 @@ fn Reader.redo(mut r: Reader) {
     r.wishes.push(.Redo)
 }
 
-fn Reader.save(mut r: Reader) {
+fn Reader.save(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.end_writing(mut host, true)
     if !r.has_pages() || r.saving || !(r.dirty || r.changing) { return }
     r.saving = true
-    r.wishes.push(.Save { path: r.path.clone(), fresh: false })
+    r.wishes.push(.Save { path: r.path.clone(), fresh: false, flatten: r.flatten })
 }
 
 fn Reader.save_as(mut r: Reader) {
@@ -98,7 +103,7 @@ fn Reader.save_as(mut r: Reader) {
 }
 
 /// Changes that are not in the file, or may become some.
-fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing }
+fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing || r.writing is .Some(_) }
 
 /// The window is asked to close.
 fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
@@ -120,6 +125,8 @@ fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
 }
 
 fn Reader.confirm_first(mut r: Reader, mut host: ovel.host.HeadlessHost, after: After) {
+    r.end_writing(mut host, true)
+    r.close_signing(mut host)
     r.confirm = .Some(after.clone())
     r.n.menu.close(mut host.tree)
     r.n.tip.hide(mut host.tree)
@@ -142,7 +149,7 @@ fn Reader.answer_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost, which:
     if which == 1 { return r.go_after(mut host, after) }
     if which == 0 {
         r.after = .Some(after)
-        r.save()
+        r.save(mut host)
     }
 }
 
@@ -156,12 +163,18 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     let page = r.at
     let under = r.y - r.sheets.top(std.num.min(page, r.sheets.sizes.len() - 1))
     let zoom = r.sheets.zoom
+    r.items = c.items.clone()
+    r.fields = c.fields.clone()
+    if c.chosen != 0 { r.picked = c.chosen }
     let Changed { sizes, show, .. } = move c
+    let same_pages = show is .None && sizes == r.sheets.sizes
     r.sheets = Sheets.new(move sizes)
     r.sheets.zoom = zoom
     let last = r.sheets.sizes.len() - 1
     r.at = std.num.min(page, last)
     r.marks.clear()
+    r.hold = .None
+    r.writing = .None
     r.texts.clear()
     r.reading.clear()
     r.asked.clear()
@@ -169,7 +182,7 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.selection = .None
     r.grasp = .None
     if r.find.open { r.close_find(mut host) }
-    r.drop_outline(mut host)
+    if !same_pages { r.drop_outline(mut host) }
     r.side_ready = false
     r.refit(host)
     r.scroll_to(host, r.x, r.sheets.top(r.at) + under)

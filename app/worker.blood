@@ -31,12 +31,13 @@ enum Ask {
     Change(Change)
     Undo
     Redo
-    Save { path: str, fresh: bool }
+    Save { path: str, fresh: bool, flatten: bool }
     Extract { path: str, pages: Vec<u64>, fresh: bool }
+    Picture(str)
 }
 
 enum Told {
-    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize> }
+    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize>, fields: Vec<octavo.Field> }
     Failed { path: str, reason: str }
     Drawn { want: Want, picture: octavo.Bitmap }
     Thumb { want: Want, picture: octavo.Bitmap }
@@ -53,6 +54,7 @@ enum Told {
     Refused(str)
     Saved(str)
     NotSaved(str)
+    Picture(Result<Vec<u8>, str>)
 }
 
 struct Worker {
@@ -98,7 +100,7 @@ fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), p
 
 fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, source: [], session: .None, stamp: 0 } }
 
-fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
+fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     match ask {
         .Open(path) => {
             w.list.clear()
@@ -144,9 +146,17 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             .None
         }
         .Change(change) => .Some(w.change(change))
+        .Picture(path) => {
+            let read: Result<Vec<u8>, str> = try {
+                .Ok(std.sys.Fs.read(path)?)
+            } catch {
+                std.sys.IoError { kind, .. } => .Err("The picture can't be read: $kind")
+            }
+            .Some(.Picture(read))
+        }
         .Undo => w.step(true)
         .Redo => w.step(false)
-        .Save { path, fresh } => .Some(w.save(path, fresh))
+        .Save { path, fresh, flatten } => .Some(w.save(path, SaveHow { fresh, flatten }))
         .Extract { path, pages, fresh } => .Some(w.extract(path, pages, fresh))
         .Copy(all) => {
             w.copying = .Some(Copying { all, page: all.from.page, text: "" })
@@ -163,9 +173,13 @@ fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
         for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
         if sizes.is_empty() { fail octavo.Unreadable { reason: "It has no pages" } }
         let title = document.title()
+        // A file that can't be changed is still read; its form is then not filled.
+        let fields: Vec<octavo.Field> = fields_of(bytes.clone()) catch {
+            octavo.Unreadable { .. } => []
+        }
         w.document = .Some(document)
         w.source = bytes
-        .Opened { path: path.clone(), title, sizes }
+        .Opened { path: path.clone(), title, sizes, fields }
     } catch {
         std.sys.IoError { kind, .. } => {
             let reason = match kind {

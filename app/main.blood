@@ -1,7 +1,7 @@
 /// `octavo_app [FILE]` opens a window that shows a PDF.
 namespace octavo_app
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(ui) = ui_font() else {
         std.sys.Stdio.eprintln("octavo: this computer has none of the fonts that Octavo writes with")
         return 1
@@ -17,14 +17,28 @@ fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
     ovel.font.Font.from_ttf(move bytes, FONT_PX)
 }
 
+/// The date of this day, or "" when the system does not tell the time.
+fn today() -> str needs { std.sys.Clock } {
+    try {
+        std.time.format_date(std.time.local(std.sys.Clock.wall())?.date)
+    } catch {
+        std.sys.IoError { .. } => "today"
+    }
+}
+
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
-fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
     let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return }
     window.set_min_size(480, 420)
     window.host.tree.set_zoom(ZOOM)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
     let reader = Reader.new(mut window.host, window.dark)
+    reader.today = today()
+    if data_folder() is .Some(folder) {
+        reader.signature = kept_signature(folder, false)
+        reader.initials = kept_signature(folder, true)
+    }
     if path is .Some(p) { reader.open(mut window.host, p) }
     let asks = std.sync.Channel.unbounded<Ask>()
     defer asks.release()
@@ -40,7 +54,7 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { ovel_window.Native } {
+fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { ovel_window.Native, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
         for wish in std.mem.take(mut reader.wishes) {
@@ -50,9 +64,15 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Change(c) => { let _ = asks.send(.Change(c.clone())) }
                 .Undo => { let _ = asks.send(.Undo) }
                 .Redo => { let _ = asks.send(.Redo) }
-                .Save { path, fresh } => { let _ = asks.send(.Save { path: path.clone(), fresh }) }
+                .Save { path, fresh, flatten } => { let _ = asks.send(.Save { path: path.clone(), fresh, flatten }) }
                 .Extract { path, pages, fresh } => { let _ = asks.send(.Extract { path: path.clone(), pages: pages.clone(), fresh }) }
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
+                .ChoosePicture => { let _ = window.ask_file("Choose a picture", ["png", "jpg", "jpeg"]) }
+                .ReadPicture(path) => { let _ = asks.send(.Picture(path.clone())) }
+                .Keep { initials, bytes } => {
+                    let kept = if data_folder() is .Some(folder) { keep_signature(folder, initials, bytes) } else { false }
+                    if !kept && !bytes.is_empty() { reader.say(.Bad, "It could not be kept for the next time.", .None) }
+                }
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
                 .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
                 .Read(pages) => { let _ = asks.send(.Read(pages.clone())) }

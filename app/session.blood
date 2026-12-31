@@ -11,6 +11,13 @@ enum Change {
     /// An empty page like the one before the place `at`, standing there.
     InsertBlank(u64)
     Move { from: u64, to: u64 }
+    /// Put a new item on a page, with the drawing or picture that it needs.
+    Place { item: Item, asset: Option<Asset> }
+    Update(Item)
+    Erase(u64)
+    /// Give the field a value: a text, the value of a choice or of a radio
+    /// button, or "on" and "" for a check box.
+    Fill { name: str, value: str }
 }
 
 /// The bytes of a version: the first `keep` of the one before, then `tail`.
@@ -20,9 +27,9 @@ struct Version {
 }
 
 /// What can be gone back to.
-@derive(Copy)
 struct Step {
     version: u64
+    items: Vec<Item>
     id: u64
 }
 
@@ -33,13 +40,15 @@ struct Session {
     /// The step that the file has.
     saved: u64
     next: u64
+    /// Drawings and pictures of items.
+    assets: Vec<Asset>
 }
 
 /// Steps that can be undone.
 const MAX_STEPS: u64 = 200
 
 fn Session.new(move data: Vec<u8>) -> Session {
-    Session { versions: [Version { keep: 0, tail: data }], steps: [Step { version: 0, id: 0 }], at: 0, saved: 0, next: 1 }
+    Session { versions: [Version { keep: 0, tail: data }], steps: [Step { version: 0, items: [], id: 0 }], at: 0, saved: 0, next: 1, assets: [] }
 }
 
 /// The bytes of the version that shows.
@@ -72,36 +81,139 @@ fn Session.redo(mut s: Session) -> bool {
     true
 }
 
-/// Make `data` the next version, as one step. What was undone goes.
-fn Session.push(mut s: Session, move data: Vec<u8>) {
-    let before = s.bytes()
-    let keep = if data.view_of().starts_with(before) { before.len() } else { 0 }
-    let version = s.steps[s.at].version + 1
+fn Session.items(s: Session) -> Vec<Item> {
+    [i.clone() for i in s.steps[s.at].items]
+}
+
+/// Add a step with `items`, and with `data` as a new version when there is
+/// one. What was undone goes.
+fn Session.push(mut s: Session, move data: Option<Vec<u8>>, move items: Vec<Item>) {
+    let version = s.steps[s.at].version
+    if data is .Some(bytes) {
+        let before = s.bytes()
+        let keep = if bytes.view_of().starts_with(before) { before.len() } else { 0 }
+        version += 1
+        s.versions.truncate(version)
+        s.versions.push(Version { keep, tail: bytes[keep..bytes.len()].to_vec() })
+    }
     s.steps.truncate(s.at + 1)
-    s.versions.truncate(version)
-    s.versions.push(Version { keep, tail: data[keep..data.len()].to_vec() })
-    s.steps.push(Step { version, id: s.next })
+    s.steps.push(Step { version, items, id: s.next })
     s.next += 1
     s.at = s.steps.len() - 1
     // Very old steps are forgotten; their versions stay, as later ones build on them.
     if s.steps.len() > MAX_STEPS {
         let kept: Vec<Step> = []
-        for i in 1..s.steps.len() { kept.push(s.steps[i]) }
+        for i in 1..s.steps.len() {
+            kept.push(Step { version: s.steps[i].version, items: [k.clone() for k in s.steps[i].items], id: s.steps[i].id })
+        }
         s.steps = kept
         s.at -= 1
     }
 }
 
-/// Make `change`. Gives the page that it is about, to show it.
-fn Session.apply(mut s: Session, change: Change) -> u64 fails { octavo.Unreadable, octavo.EditError } {
+/// The document with the items on it, and the items with their boxes as wide
+/// as they are drawn.
+fn Session.display(s: Session) -> (Vec<u8>, Vec<Item>) needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError } {
+    let items = s.items()
+    if items.is_empty() { return (s.bytes(), items) }
     let e = octavo.Editor.open(s.bytes())?
-    let show = change_document(mut e, change)?
-    let out = e.save()?
-    s.push(move out)
-    show
+    let drawn: Vec<Item> = []
+    for k in 0..items.len() {
+        let item = items[k].clone()
+        measure(mut e, mut item)?
+        draw_item(mut e, item, s.assets)?
+        drawn.push(item)
+    }
+    (e.save()?, drawn)
 }
 
-fn change_document(mut e: octavo.Editor, change: Change) -> u64 fails { octavo.EditError } {
+/// Make `change`. Gives the page that it is about, to show it, and the item
+/// that it put down.
+fn Session.apply(mut s: Session, change: Change) -> (u64, u64) needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError } {
+    let items = s.items()
+    match change {
+        .Place { item, asset } => {
+            let item = item.clone()
+            item.id = s.next
+            if asset is .Some(a) {
+                s.assets.push(a.clone())
+                item.art = .Ink(s.assets.len() - 1)
+            }
+            let (page, id) = (item.page, item.id)
+            items.push(item)
+            s.try_items(move items)?
+            (page, id)
+        }
+        .Update(changed) => {
+            let found = false
+            for k in 0..items.len() {
+                if items[k].id != changed.id { continue }
+                items[k] = changed.clone()
+                found = true
+            }
+            if found { s.try_items(move items)? }
+            (changed.page, changed.id)
+        }
+        .Erase(id) => {
+            let page: u64 = 0
+            for i in items { if i.id == id { page = i.page } }
+            s.push(.None, [i.clone() for i in items if i.id != id])
+            (page, 0)
+        }
+        _ => {
+            let e = octavo.Editor.open(s.bytes())?
+            // What is on a page that turns becomes a part of it first.
+            if change is .Rotate { pages, .. } {
+                for i in items { if pages.contains(i.page) { draw_item(mut e, i, s.assets)? } }
+                items = [i.clone() for i in items if !pages.contains(i.page)]
+            }
+            let show = change_document(mut e, change)?
+            let kept = moved_items(move items, change)
+            let out = e.save()?
+            s.push(.Some(out), move kept)
+            (show, 0)
+        }
+    }
+}
+
+/// Take `items` as the next step, once they can be drawn.
+fn Session.try_items(mut s: Session, move items: Vec<Item>) needs { octavo.SystemFonts } fails { octavo.Unreadable, octavo.EditError } {
+    let e = octavo.Editor.open(s.bytes())?
+    for i in items { draw_item(mut e, i, s.assets)? }
+    s.push(.None, move items)
+}
+
+/// The items on their pages after a change of the pages.
+fn moved_items(move items: Vec<Item>, change: Change) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for item in items {
+        let i = item.clone()
+        match change {
+            .Delete(pages) => {
+                if pages.contains(i.page) { continue }
+                let before: u64 = 0
+                for p in pages { if p < i.page { before += 1 } }
+                i.page -= before
+            }
+            .InsertBlank(at) => { if i.page >= at { i.page += 1 } }
+            .Move { from, to } => {
+                let page = i.page
+                if page == from {
+                    i.page = to
+                } else {
+                    if page > from { page -= 1 }
+                    if page >= to { page += 1 }
+                    i.page = page
+                }
+            }
+            _ => {}
+        }
+        out.push(i)
+    }
+    out
+}
+
+fn change_document(mut e: octavo.Editor, change: Change) -> u64 needs { octavo.SystemFonts } fails { octavo.EditError } {
     match change {
         .Rotate { pages, degrees } => {
             for page in pages { e.rotate(page, degrees)? }
@@ -125,5 +237,28 @@ fn change_document(mut e: octavo.Editor, change: Change) -> u64 fails { octavo.E
             e.move_page(from, to)?
             to
         }
+        .Fill { name, value } => fill_field(mut e, name, value)?
+        .Place { .. } | .Update(_) | .Erase(_) => 0
     }
+}
+
+/// Write `value` into the field, and give the page of its first box.
+fn fill_field(mut e: octavo.Editor, name: str, value: str) -> u64 needs { octavo.SystemFonts } fails { octavo.EditError } {
+    let kind = octavo.FieldKind.Unknown
+    let page: u64 = 0
+    for f in move e.fields() {
+        if f.name != name { continue }
+        kind = f.kind
+        if !f.widgets.is_empty() { page = f.widgets[0].page }
+    }
+    match kind {
+        .Checkbox => e.set_checked(name, !value.is_empty())?
+        .Radio => e.set_radio(name, value)?
+        .Combo | .List => {
+            let values: Vec<str> = if value.is_empty() { [] } else { [value.clone()] }
+            e.set_choice(name, values)?
+        }
+        .Text | .Button | .Signature | .Unknown => e.set_text(name, value)?
+    }
+    page
 }
