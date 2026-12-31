@@ -56,7 +56,8 @@ pub fn Function.load_all(mut file: File, id: pdf.ObjId) -> Vec<Function> {
     }
     for i in 0..std.num.min(file.array_len(id), MAX_OUTPUTS) {
         let .Some(item) = file.item(id, i) else { continue }
-        if Function.load(mut file, item) is .Some(f) { out.push(f) }
+        let .Some(f) = Function.load(mut file, item) else { break }
+        out.push(f)
     }
     out
 }
@@ -93,13 +94,25 @@ fn load_function(mut file: File, id: pdf.ObjId, depth: u64, mut left: u64) -> Op
             .Parts { functions, bounds, encode }
         }
         4 => {
-            let .Some(text) = file.stream(id) else { return .None }
+            let .Some(text) = function_stream(mut file, id, mut left) else { return .None }
             let .Some(steps) = parse_program(text) else { return .None }
             .Program(steps)
         }
         _ => return .None
     }
     .Some(Function { kind, domain, range })
+}
+
+/// Unpacking costs as much again for every use of a stream, so each one is paid.
+fn function_stream(mut file: File, id: pdf.ObjId, mut left: u64) -> Option<Vec<u8>> {
+    if file.unpacked > MAX_UNPACKED { return .None }
+    let .Some(data) = file.stream(id) else { return .None }
+    if data.len() > left {
+        left = 0
+        return .None
+    }
+    left -= data.len()
+    .Some(data)
 }
 
 fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64], mut left: u64) -> Option<SampleTable> {
@@ -129,7 +142,7 @@ fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64], mut left
     decode.truncate(outputs * 2)
     let bits = whole(file.get_number(id, "BitsPerSample") ?? 8.0)
     if bits < 1 || bits > 32 { return .None }
-    let .Some(data) = file.stream(id) else { return .None }
+    let .Some(data) = function_stream(mut file, id, mut left) else { return .None }
     let top = ((1u64 << bits) - 1).to_f64()
     let samples = Vec.with_capacity<f32>(count)
     for i in 0..count { samples.push((bits_at(data, i * bits, bits).to_f64() / top).to_f32()) }

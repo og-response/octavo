@@ -120,6 +120,17 @@ test "the data of a picture in the content may look like its end" {
     assert text.at(6, 9) == RED && text.at(0, 8) == 0x0000_00FF && text.count(WHITE) == 200 - 8 - 1
 }
 
+test "a mask that claims a huge size is paid for, and ends the pictures of the page" {
+    let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8"
+    let picture = hex_picture(1, 1, "$gray /SMask 6 0 R", "00")
+    let mask = stream_of("/Subtype /Image /Width 16384 /Height 8192 $gray", "")
+    let dot = hex_picture(1, 1, "/ColorSpace /DeviceRGB /BitsPerComponent 8", "0000FF")
+    // Large on the page, so that the mask is read large too.
+    let large = "q 100000 0 0 100000 0 0 cm /P Do Q ".repeat(4)
+    let b = drawn("/Resources << /XObject << /P 5 0 R /D 7 0 R >> >>", "$large q 4 0 0 2 0 0 cm /D Do Q", [picture, mask, dot])?
+    assert b.count(BLUE) == 0
+}
+
 test "a page that would mix colors for ever stops, and keeps the color it had" {
     let program = "{ ${"1 add 1 sub ".repeat(2000)} }"
     let f = stream_of("/FunctionType 4 /Domain [0 1] /Range [0 1]", program)
