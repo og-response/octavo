@@ -58,7 +58,10 @@ fn load_space(mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, depth
             1 => .Some(.Gray)
             3 => .Some(.Rgb)
             4 => .Some(.Cmyk)
-            _ => .None
+            _ => {
+                let .Some(other) = file.get(second, "Alternate") else { return .None }
+                load_space(mut file, other, resources, depth + 1)
+            }
         }
     }
     if known.eq("Lab") {
@@ -131,6 +134,14 @@ pub fn ColorSpace.first(c: ColorSpace) -> u32 {
         _ => {}
     }
     c.pixel(v[..c.components()])
+}
+
+/// About how many steps it takes to mix a color.
+pub fn ColorSpace.cost(c: ColorSpace) -> u64 {
+    let .Inks { base, mix, .. } = c else { return 1 }
+    let steps = base.view().cost()
+    for f in mix { steps += f.cost() }
+    steps
 }
 
 fn nth(v: [f64], i: u64) -> f64 { if i < v.len() { v[i] } else { 0.0 } }

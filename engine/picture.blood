@@ -14,6 +14,10 @@ struct PictureHead {
     decode: Vec<f64>
 }
 
+/// Steps that the mixed colors of one page may take, some seconds in all.
+/// What comes after them has the color before it.
+const MAX_COLOR_STEPS: u64 = 500_000_000
+
 const MAX_PICTURE_SIDE: u64 = 1_000_000
 const MAX_PICTURE_PIXELS: u64 = 1_073_741_824
 
@@ -49,29 +53,46 @@ fn File.is_true(mut f: File, dict: pdf.ObjId, key: [u8]) -> bool {
     f.value(id) is .Bool(true)
 }
 
+/// The mask may be finer than the picture, as the letters of a scan on their color are.
+fn PictureHead.traits(h: PictureHead, mask: (u64, u64)) -> PictureTraits {
+    PictureTraits { width: std.num.max(h.width, mask.0), height: std.num.max(h.height, mask.1), smooth: h.smooth, stencil: h.stencil }
+}
+
 /// The components are red, green and blue as they are.
 fn PictureHead.is_plain_rgb(h: PictureHead) -> bool {
     h.space is .Rgb && h.decode[0] == 0.0 && h.decode[1] == 1.0 && h.decode[2] == 0.0 && h.decode[3] == 1.0 && h.decode[4] == 0.0 && h.decode[5] == 1.0
 }
 
+/// The size of the mask of a picture, 0 without one.
+fn mask_size(mut file: File, id: pdf.ObjId) -> (u64, u64) {
+    for key in ["SMask", "Mask"] {
+        let .Some(m) = file.get(id, key) else { continue }
+        if file.value(m) is .Stream { .. } { return (whole(file.get_number(m, "Width") ?? 0.0), whole(file.get_number(m, "Height") ?? 0.0)) }
+    }
+    (0, 0)
+}
+
 /// Read a picture for a place of `width` by `height` pixels. It never comes
 /// larger than it is. A stencil comes as black that is as opaque as it covers.
-fn load_picture(mut file: File, id: pdf.ObjId, head: PictureHead, width: u64, height: u64) -> Option<Pixmap> {
+fn load_picture(mut file: File, id: pdf.ObjId, head: PictureHead, width: u64, height: u64, mut steps: u64) -> Option<Pixmap> {
     let key: Vec<f64> = []
     let mask: Option<pdf.ObjId> = .None
     if !head.stencil {
         mask = file.get(id, "SMask")
+        if mask is .Some(m) && file.value(m) is .Null { mask = .None }
         if mask is .None { mask = file.get(id, "Mask") }
         if mask is .Some(m) && file.value(m) is .Array { .. } {
             key = file.number_list(id, "Mask")
             mask = .None
         }
     }
-    let .Some(picture) = load_pixels(mut file, id, head, key, width, height) else { return .None }
+    let .Some(picture) = load_pixels(mut file, id, head, key, width, height, mut steps) else { return .None }
     if mask is .Some(m) && file.value(m) is .Stream { .. } {
         if read_head(mut file, m, .None) is .Some(mask_head) {
             // A mask has no mask of its own.
-            if mask_head.space.components() == 1 && load_pixels(mut file, m, mask_head, [], width, height) is .Some(cover) {
+            if mask_head.space.components() == 1 && load_pixels(mut file, m, mask_head, [], width, height, mut steps) is .Some(cover) {
+                let matte = file.number_list(m, "Matte")
+                if matte.len() == head.space.components() { picture = picture.without_matte(cover, head.space.pixel(matte)) }
                 return .Some(picture.cut(cover, mask_head.stencil))
             }
         }
@@ -80,13 +101,13 @@ fn load_picture(mut file: File, id: pdf.ObjId, head: PictureHead, width: u64, he
 }
 
 /// The same without its mask. The colors of `key` are clear.
-fn load_pixels(mut file: File, id: pdf.ObjId, head: PictureHead, key: [f64], width: u64, height: u64) -> Option<Pixmap> {
+fn load_pixels(mut file: File, id: pdf.ObjId, head: PictureHead, key: [f64], width: u64, height: u64, mut steps: u64) -> Option<Pixmap> {
     let w = std.num.max(std.num.min(width, head.width), 1)
     let h = std.num.max(std.num.min(height, head.height), 1)
     let .Some(data) = file.decode(id) else { return .None }
     match data.coding {
-        .Plain => .Some(read_samples(head, data.bytes, key, w, h))
-        .Jpeg => read_jpeg(head, data.bytes, w, h)
+        .Plain => .Some(read_samples(head, data.bytes, key, w, h, mut steps))
+        .Jpeg => read_jpeg(head, data.bytes, key, w, h, mut steps)
         _ => .None
     }
 }
@@ -107,6 +128,24 @@ fn Pixmap.cut(move p: Pixmap, move mask: Pixmap, stencil: bool) -> Pixmap {
     picture
 }
 
+/// The picture before its colors were mixed with `matte` by its mask.
+fn Pixmap.without_matte(move p: Pixmap, mask: Pixmap, matte: u32) -> Pixmap {
+    if p.width != mask.width || p.height != mask.height { return p }
+    for i in 0..std.num.min(p.pixels.len(), mask.pixels.len()) {
+        let a = (mask.pixels[i] >> 24).to_i32()
+        if a == 0 || a == 255 { continue }
+        let c = p.pixels[i]
+        let out: u32 = 0xFF
+        for shift in [8u32, 16, 24] {
+            let m = (matte >> shift & 0xFF).to_i32()
+            let v = m + ((c >> shift & 0xFF).to_i32() - m) * 255 / a
+            out |= std.num.max(std.num.min(v, 255), 0).to_u32() << shift
+        }
+        p.pixels[i] = out
+    }
+    p
+}
+
 /// The pixel of each value of a component, for pictures that have only one.
 fn PictureHead.table(h: PictureHead, bits: u64, key: [f64]) -> Vec<u32> {
     let top = (1u64 << std.num.min(bits, 8)) - 1
@@ -125,7 +164,7 @@ fn PictureHead.table(h: PictureHead, bits: u64, key: [f64]) -> Vec<u32> {
     table
 }
 
-fn read_samples(h: PictureHead, data: [u8], key: [f64], width: u64, height: u64) -> Pixmap {
+fn read_samples(h: PictureHead, data: [u8], key: [f64], width: u64, height: u64, mut steps: u64) -> Pixmap {
     let n = h.space.components()
     let stride = (h.width * n * h.bits + 7) / 8
     // A last row that breaks off is dropped, as the ones after it.
@@ -133,7 +172,7 @@ fn read_samples(h: PictureHead, data: [u8], key: [f64], width: u64, height: u64)
     let single = n == 1 && h.bits == 1
     if single || h.bits >= 8 && n <= 4 && key.is_empty() && !(h.space is .Indexed { .. }) {
         // The mean of the components, then their color: that has fewer to mix.
-        let s = Shrinker.new(h.width, h.height, width, height, n)
+        let s = Shrinker.new(h.width, h.height, width, height, n, rows)
         let size = h.width * n
         let line: Vec<u8> = Vec.filled(if h.bits == 8 { 0 } else { (size + 7) & ~7u64 }, 0)
         for y in 0..rows {
@@ -146,16 +185,16 @@ fn read_samples(h: PictureHead, data: [u8], key: [f64], width: u64, height: u64)
             s.add_row(line.view_of()[..size])
         }
         let picture = s.finish(!h.stencil && key.is_empty())
-        h.color_all(n, h.bits, key, mut picture.pixels)
+        h.color_all(n, h.bits, key, mut picture.pixels, mut steps)
         return picture
     }
-    let s = Shrinker.new(h.width, h.height, width, height, 4)
+    let s = Shrinker.new(h.width, h.height, width, height, 4, rows)
     let line: Vec<u8> = Vec.filled(h.width * 4, 0)
     let table: Vec<u32> = if n == 1 { h.table(h.bits, key) } else { [] }
     let mixer = Mixer.new()
     for y in 0..rows {
         let row = data[(y * stride)..((y + 1) * stride)]
-        if n == 1 { table_row(row, h.bits, h.bits / 8, table, mut line) } else { mixer.row(h, row, n, key, mut line) }
+        if n == 1 { table_row(row, h.bits, h.bits / 8, table, mut line) } else { mixer.row(h, row, n, key, mut line, mut steps) }
         s.add_row(line)
     }
     s.finish(key.is_empty())
@@ -187,7 +226,7 @@ fn table_row(row: [u8], bits: u64, step: u64, table: [u32], mut line: [u8]) {
 }
 
 /// Turn raw components into pixels.
-fn PictureHead.color_all(h: PictureHead, n: u64, bits: u64, key: [f64], mut pixels: [u32]) {
+fn PictureHead.color_all(h: PictureHead, n: u64, bits: u64, key: [f64], mut pixels: [u32], mut steps: u64) {
     if h.is_plain_rgb() { return }
     if n == 1 {
         let table = h.table(bits, key)
@@ -199,11 +238,13 @@ fn PictureHead.color_all(h: PictureHead, n: u64, bits: u64, key: [f64], mut pixe
     let v = [0.0f64; 4]
     let keys: Vec<u32> = Vec.filled(1024, 0)
     let known: Vec<u32> = Vec.filled(1024, 0)
+    let cost = h.space.cost()
     for i in 0..pixels.len() {
         let raw = pixels[i]
         let slot = slot_of(raw.to_u64())
         // No pixel is 0, so an empty slot is known by it.
-        if keys[slot] != raw || known[slot] == 0 {
+        if (keys[slot] != raw || known[slot] == 0) && steps <= MAX_COLOR_STEPS {
+            steps += cost
             for k in 0..n {
                 let part = (raw >> (24 - 8 * k).to_u32() & 0xFF).to_f64() / 255.0
                 v[k] = h.decode[k * 2] + (h.decode[k * 2 + 1] - h.decode[k * 2]) * part
@@ -235,7 +276,8 @@ struct Mixer {
 
 fn Mixer.new() -> Mixer { Mixer { raw: Vec.filled(MAX_OUTPUTS, -1.0), values: Vec.filled(MAX_OUTPUTS, 0.0), last: 0 } }
 
-fn Mixer.row(mut m: Mixer, h: PictureHead, row: [u8], n: u64, key: [f64], mut line: [u8]) {
+fn Mixer.row(mut m: Mixer, h: PictureHead, row: [u8], n: u64, key: [f64], mut line: [u8], mut steps: u64) {
+    let cost = h.space.cost()
     let top = ((1u64 << std.num.min(h.bits, 8)) - 1).to_f64()
     for x in 0..line.len() / 4 {
         let same = true
@@ -247,7 +289,8 @@ fn Mixer.row(mut m: Mixer, h: PictureHead, row: [u8], n: u64, key: [f64], mut li
                 same = false
             }
         }
-        if !same {
+        if !same && steps <= MAX_COLOR_STEPS {
+            steps += cost
             let hidden = key.len() >= n * 2
             for k in 0..n {
                 m.values[k] = h.decode[k * 2] + (h.decode[k * 2 + 1] - h.decode[k * 2]) * m.raw[k] / top
@@ -259,32 +302,62 @@ fn Mixer.row(mut m: Mixer, h: PictureHead, row: [u8], n: u64, key: [f64], mut li
     }
 }
 
+/// The data from the start of its JPEG on, with the end mark that some files lack.
+fn whole_jpeg(data: [u8]) -> Vec<u8> {
+    let skip: u64 = 0
+    while skip + 1 < data.len() && !(data[skip] == 0xFF && data[skip + 1] == 0xD8) { skip += 1 }
+    let out = Vec.with_capacity<u8>(data.len() - skip + 2)
+    out.push_bytes(data[skip..])
+    out.push_bytes(b"\xFF\xD9")
+    out
+}
+
 /// Read a JPEG, whose decoder can leave out what a small picture does not show.
-fn read_jpeg(h: PictureHead, data: [u8], width: u64, height: u64) -> Option<Pixmap> {
+fn read_jpeg(h: PictureHead, data: [u8], key: [f64], width: u64, height: u64, mut steps: u64) -> Option<Pixmap> {
     let caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
-    let .Some(probe) = image.probe(data, caps) else { return .None }
+    let complete = data.starts_with(b"\xFF\xD8") && data.ends_with(b"\xFF\xD9")
+    let mended: Vec<u8> = if complete { [] } else { whole_jpeg(data) }
+    let file: [u8] = if complete { data } else { mended }
+    let .Some(probe) = image.probe(file, caps) else { return .None }
     // Four inks come as a color that was mixed for inks stored upside down.
     if probe.channels == 4 && !(h.decode.len() == 8 && h.decode[0] > h.decode[1]) { return .None }
     let scale: u32 = 8
     while scale > 1 && probe.w.to_u64() * (scale / 2).to_u64() >= width * 8 && probe.h.to_u64() * (scale / 2).to_u64() >= height * 8 { scale /= 2 }
     let bytes: Vec<u8> = []
-    let .Ok((w, tall)) = (try image.decode_jpeg_into(data, caps, image.JpegOptions { scale }, mut bytes)) else { return .None }
+    let .Ok((w, tall)) = (try image.decode_jpeg_into(file, caps, image.JpegOptions { scale }, mut bytes)) else { return .None }
     let from_width = w.to_u64()
-    let s = Shrinker.new(from_width, tall.to_u64(), std.num.min(width, from_width), std.num.min(height, tall.to_u64()), 4)
     let n = h.space.components()
-    let numbers = n == 1 && h.space is .Indexed { .. }
-    let line: Vec<u8> = Vec.filled(if numbers { from_width * 4 } else { 0 }, 0)
-    let table: Vec<u32> = if numbers { h.table(8, []) } else { [] }
+    let fits = n == probe.channels.to_u64()
+    // What a color key hides must be known before pixels are mixed.
+    let keyed = key.len() >= n * 2 && (n == 1 || fits && h.is_plain_rgb())
+    if keyed && n == 3 { hide_colors(key, mut bytes) }
+    let s = Shrinker.new(from_width, tall.to_u64(), std.num.min(width, from_width), std.num.min(height, tall.to_u64()), 4, tall.to_u64())
+    let by_table = n == 1 && (keyed || h.space is .Indexed { .. })
+    let line: Vec<u8> = Vec.filled(if by_table { from_width * 4 } else { 0 }, 0)
+    let table: Vec<u32> = if by_table { h.table(8, key) } else { [] }
     for y in 0..tall.to_u64() {
         let row = bytes.view_of()[(y * from_width * 4)..((y + 1) * from_width * 4)]
-        if numbers {
+        if by_table {
             table_row(row, 8, 4, table, mut line)
             s.add_row(line)
         } else {
             s.add_row(row)
         }
     }
-    let picture = s.finish(true)
-    if n == probe.channels.to_u64() && n < 4 && !numbers { h.color_all(n, 8, [], mut picture.pixels) }
+    let picture = s.finish(!keyed)
+    if fits && n < 4 && !by_table { h.color_all(n, 8, [], mut picture.pixels, mut steps) }
     .Some(picture)
+}
+
+/// Clear the pixels of four bytes whose first three are inside `key`.
+fn hide_colors(key: [f64], mut pixels: [u8]) {
+    for i in 0..pixels.len() / 4 {
+        let at = i * 4
+        let hidden = true
+        for k in 0..3u64 {
+            let v = pixels[at + k].to_f64()
+            if v < key[k * 2] || v > key[k * 2 + 1] { hidden = false }
+        }
+        if hidden { std.bytes.store_u32_be_slice(mut pixels, at, 0) }
+    }
 }

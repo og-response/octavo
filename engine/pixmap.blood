@@ -40,7 +40,8 @@ struct Span {
     right: f32
 }
 
-fn Shrinker.new(from_width: u64, from_height: u64, width: u64, height: u64, channels: u64) -> Shrinker {
+/// `rows` is how many of the old rows will come.
+fn Shrinker.new(from_width: u64, from_height: u64, width: u64, height: u64, channels: u64, rows: u64) -> Shrinker {
     let same = from_width == width && from_height == height
     let spans: Vec<Span> = []
     for x in 0..if same { 0 } else { width } {
@@ -66,7 +67,7 @@ fn Shrinker.new(from_width: u64, from_height: u64, width: u64, height: u64, chan
         made: 0
         sums: Vec.filled(if same { 0 } else { from_width * channels + 1 }, 0.0)
         spans
-        out: Vec.with_capacity(width * height)
+        out: Vec.with_capacity(width * (rows * height / from_height))
     }
 }
 
@@ -137,7 +138,7 @@ fn Shrinker.finish_colors(mut s: Shrinker, scale: f32) {
             at += n
         }
         sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(s.sums, last), std.simd.f32x4.splat(span.right), sum)
-        let v = std.simd.f32x4.to_array(std.simd.f32x4.fma(sum, std.simd.f32x4.splat(scale), std.simd.f32x4.splat(0.5)))
+        let v = std.simd.f32x4.to_array(std.simd.f32x4.min(std.simd.f32x4.fma(sum, std.simd.f32x4.splat(scale), std.simd.f32x4.splat(0.5)), std.simd.f32x4.splat(255.0)))
         s.out.push(v[0].to_u32() << 24 | v[1].to_u32() << 16 | v[2].to_u32() << 8 | v[3].to_u32() & 0xFF | hidden)
     }
 }
@@ -156,7 +157,7 @@ fn Shrinker.finish_levels(mut s: Shrinker, scale: f32) {
                 sum += s.sums[at]
                 at += n
             }
-            raw |= (sum * scale + 0.5).to_u32() << (24 - 8 * k).to_u32()
+            raw |= (sum * scale + 0.5).min(255.0).to_u32() << (24 - 8 * k).to_u32()
         }
         s.out.push(raw)
     }
