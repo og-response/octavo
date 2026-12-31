@@ -33,11 +33,26 @@ blood build octavo_cli.main -o octavo.exe
 
 The rail at the right edge has the page number, the arrows, the zoom and the fit. Its two buttons at the top open a panel beside the pages: the outline of the document, with branches that fold and the page of each entry, or small pictures of the pages, with the current one marked. A click on either goes there.
 
+The command line also changes PDFs. The new file follows the bytes of the old one, so that signatures over them hold; `compact` writes a new one of only what is used.
+
+```powershell
+.\octavo.exe rotate in.pdf out.pdf 1 90
+.\octavo.exe delete in.pdf out.pdf 2,4-5
+.\octavo.exe extract in.pdf part.pdf 3-1
+.\octavo.exe add-text in.pdf out.pdf 1 72 72 12 "Approved"
+.\octavo.exe add-image in.pdf signed.pdf 1 300 700 120 signature.png
+.\octavo.exe fields form.pdf
+.\octavo.exe fill form.pdf filled.pdf name=Ada agree=yes
+.\octavo.exe flatten filled.pdf flat.pdf
+```
+
+`octavo.exe` alone lists all commands. Places are in points from the top left corner of the page as it shows.
+
 ## The parts
 
 | Folder | What it is |
 | --- | --- |
-| `engine/` | The `octavo` library: reads a PDF and draws its pages. It gets bytes and gives pixels, and touches no files, clock or window. |
+| `engine/` | The `octavo` library: reads a PDF, draws its pages, and changes it. It gets bytes and gives pixels, and touches no files, clock or window. |
 | `fonts/` | Finds the fonts of the computer, for PDFs that leave theirs out. |
 | `app/` | The window. One thread answers the user, a second one draws the pages. |
 | `cli/` | The `octavo` program for the command line. |
@@ -60,7 +75,9 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## Not yet
 
-- Nothing can be edited.
+- The window cannot edit yet.
+- A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.
+- New text of letters that the standard fonts lack needs a TrueType font of the computer; it is not shaped, so scripts that join or run right to left come out wrong.
 - Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
 - Scans packed as JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.

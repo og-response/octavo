@@ -1,10 +1,24 @@
-/// `octavo info FILE` tells what a PDF holds, `octavo text` what it says, and `octavo render` draws a page.
+/// `octavo info FILE` tells what a PDF holds, `octavo text` what it says, `octavo render` draws a page, and the other commands change a PDF.
 namespace octavo_cli
 
 const USAGE: str = """
     usage: octavo info FILE
            octavo text FILE [PAGE]
            octavo render FILE PAGE OUT.png [PIXELS_PER_POINT]
+           octavo fields FILE
+           octavo rotate IN OUT PAGE DEGREES
+           octavo delete IN OUT PAGES
+           octavo reorder IN OUT PAGES
+           octavo insert IN OUT AT [WIDTH HEIGHT]
+           octavo extract IN OUT PAGES
+           octavo compact IN OUT
+           octavo add-text IN OUT PAGE X Y SIZE TEXT
+           octavo add-line IN OUT PAGE X0 Y0 X1 Y1 [WIDTH]
+           octavo add-mark IN OUT PAGE check|cross|dot X Y SIZE
+           octavo add-image IN OUT PAGE X Y WIDTH IMAGE
+           octavo fill IN OUT NAME=VALUE...
+           octavo flatten IN OUT
+    PAGES are such as 1,4-6. X and Y are points from the top left corner.
     """
 
 @derive(Copy)
@@ -18,7 +32,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "info" if args.len() == 2 => info(args[1])?
             "text" if args.len() == 2 || args.len() == 3 => provide { octavo_fonts.Installed } { text(args)? }
             "render" if args.len() == 4 || args.len() == 5 => provide { octavo_fonts.Installed } { render(args)? }
-            _ => fail Usage {}
+            "fields" if args.len() == 2 => fields(args[1])?
+            _ => provide { octavo_fonts.Installed } { edit(args)? }
         }
         0
     } catch {
@@ -28,6 +43,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         std.sys.IoError { path, kind } => {
             std.sys.Stdio.eprintln("octavo: $path: $kind")
+            1
+        }
+        octavo.EditError { reason } => {
+            std.sys.Stdio.eprintln("octavo: $reason")
             1
         }
         octavo.Unreadable { reason } => {
