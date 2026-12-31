@@ -110,3 +110,25 @@ test "a rectangle is known as one, whichever way it was drawn" {
     assert shape([at(1.4, 6.5), at(1.4, 2.0), at(4.5, 2.0), at(4.5, 6.5)]).as_rect() == want
     assert shape([at(1.0, 2.0), at(5.0, 2.5), at(5.0, 7.0), at(1.0, 7.0)]).as_rect() == .None
 }
+
+test "a nearly level edge covers the same where the clip cuts it" {
+    // From 1/4 of a row at the left to 3/4 at the right, over 80 cells.
+    let whole = Path.new()
+    whole.move_to(at(-40.0, 10.25))
+    whole.line_to(at(40.0, 10.75))
+    whole.line_to(at(40.0, 20.0))
+    whole.line_to(at(-40.0, 20.0))
+    whole.close()
+    for clip in [Box { x0: -40, y0: 0, x1: 40, y1: 30 }, Box { x0: -10, y0: 0, x1: 10, y1: 30 }] {
+        let m = Mask.new(clip)
+        let r = Raster.new()
+        r.begin(clip)
+        r.add_path(whole)
+        r.sweep(.NonZero, mut m)
+        for x in -10..10i32 {
+            let want = (11.0 - (10.25 + (x.to_f32() + 40.5) / 160.0)) * 255.0
+            let got = m.cover[m.row(10) + (x - clip.x0).to_u64()].to_f32()
+            assert (got - want).abs() <= 1.0
+        }
+    }
+}

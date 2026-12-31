@@ -140,9 +140,24 @@ fn Raster.cover_row(mut r: Raster, top: f32) {
         let e = r.edges[id.to_u64()]
         let y0 = e.y0.max(top)
         let y1 = e.y1.min(top + 1.0)
-        let xa = (e.x + (y0 - e.y0) * e.slope).max(0.0).min(width)
-        let xb = (e.x + (y1 - e.y0) * e.slope).max(0.0).min(width)
-        cover_line(mut r.cells, mut r.touched, xa.min(xb), xa.max(xb), (y1 - y0) * e.winding)
+        let xa = e.x + (y0 - e.y0) * e.slope
+        let xb = e.x + (y1 - e.y0) * e.slope
+        let x0 = xa.min(xb)
+        let x1 = xa.max(xb)
+        let dy = (y1 - y0) * e.winding
+        if x0 >= 0.0 && x1 <= width {
+            cover_line(mut r.cells, mut r.touched, x0, x1, dy)
+        } else if x1 <= 0.0 {
+            cover_line(mut r.cells, mut r.touched, 0.0, 0.0, dy)
+        } else if x0 < width {
+            // What lies left of the clip covers its rows from the first cell
+            // on, and what lies right of it covers nothing that shows.
+            let from = x0.max(0.0)
+            let to = x1.min(width)
+            let per_cell = dy / (x1 - x0)
+            if x0 < 0.0 { cover_line(mut r.cells, mut r.touched, 0.0, 0.0, -x0 * per_cell) }
+            cover_line(mut r.cells, mut r.touched, from, to, (to - from) * per_cell)
+        }
         if e.y1 > top + 1.0 {
             r.active[kept] = id
             kept += 1
