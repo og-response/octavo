@@ -15,6 +15,10 @@ enum Wish {
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
     Title(str)
+    /// Give the title bar the theme that the user chose.
+    OwnTheme { dark: bool }
+    /// Let it follow the system again.
+    SystemTheme
 }
 
 enum State {

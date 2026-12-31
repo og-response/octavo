@@ -37,7 +37,7 @@ blood build octavo_cli.main -o octavo.exe
 | `cli/` | The `octavo` program for the command line. |
 | `bench/` | Measures how long files take to open and draw, and the memory for it. |
 | `ovel/` | [Ovel](https://github.com/og-response/Ovel) as a Git submodule. |
-| `tools/` | Python scripts that write the glyph names and the fonts of the tests. |
+| `tools/` | Python scripts that write the glyph names, the fonts of the tests and the icon. |
 
 ## Build
 
