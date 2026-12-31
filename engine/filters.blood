@@ -68,7 +68,7 @@ pub fn File.decode(mut f: File, id: pdf.ObjId) -> Option<Decoded> {
     let filters: Vec<Filter> = []
     let predictors: Vec<Predictor> = []
     let params: Option<pdf.ObjId> = .None
-    if f.get(id, "Filter") is .Some(list) {
+    if f.get(id, "Filter") is .Some(list) && !(f.value(list) is .Null) {
         let parms = f.get(id, "DecodeParms")
         let many = f.value(list) is .Array { .. }
         for i in 0..(if many { std.num.min(f.array_len(list), MAX_FILTERS) } else { 1 }) {
@@ -84,6 +84,7 @@ pub fn File.decode(mut f: File, id: pdf.ObjId) -> Option<Decoded> {
     }
     let raw = f.bytes(pdf.ByteSpan { src: data_src, start: data_start, len: data_len })
     let (bytes, coding) = undo_filters(raw, filters, predictors)
+    f.unpacked += bytes.len()
     .Some(Decoded { bytes, coding, params })
 }
 
@@ -215,7 +216,7 @@ fn undo_ascii85(input: [u8], mut out: Vec<u8>) {
     let word: u64 = 0
     let count: u64 = 0
     for b in input {
-        if b == '~' { break }
+        if b == '~' || out.len() >= pdf.MAX_STREAM_DECODE { break }
         if b == 'z' && count == 0 {
             for _ in 0..4 { out.push(0) }
             continue
@@ -307,6 +308,7 @@ fn paeth(left: i32, up: i32, corner: i32) -> i32 {
 /// Each sample is the difference to the one of the pixel before it.
 @overflow(wrap)
 fn undo_tiff(p: Predictor, row: u64, pixel: u64, mut data: Vec<u8>) {
+    let before: Vec<u32> = Vec.filled(p.colors, 0)
     let at: u64 = 0
     while at < data.len() {
         let end = std.num.min(at + row, data.len())
@@ -321,17 +323,32 @@ fn undo_tiff(p: Predictor, row: u64, pixel: u64, mut data: Vec<u8>) {
                 i += 2
             }
         } else {
-            undo_tiff_bits(p, mut data, at, end)
+            if p.bits * p.colors == 1 { undo_tiff_line(mut data, at, end) } else { undo_tiff_bits(p, mut before, mut data, at, end) }
         }
         at = end
     }
 }
 
+/// The same for one bit a pixel: each one turns all bits after it.
+@overflow(wrap)
+fn undo_tiff_line(mut data: Vec<u8>, at: u64, end: u64) {
+    let turned: u8 = 0
+    for i in at..end {
+        let b = data[i]
+        b ^= b >> 1
+        b ^= b >> 2
+        b ^= b >> 4
+        b ^= turned
+        turned = 0 - (b & 1)
+        data[i] = b
+    }
+}
+
 /// The same for samples that are smaller than a byte.
 @overflow(wrap)
-fn undo_tiff_bits(p: Predictor, mut data: Vec<u8>, at: u64, end: u64) {
+fn undo_tiff_bits(p: Predictor, mut before: Vec<u32>, mut data: Vec<u8>, at: u64, end: u64) {
     let mask = (1u32 << p.bits.to_u32()) - 1
-    let before: Vec<u32> = Vec.filled(p.colors, 0)
+    std.slice.fill(mut before, 0)
     for i in 0..(end - at) * 8 / p.bits {
         let byte = at + i * p.bits / 8
         let shift = (8 - p.bits - i * p.bits % 8).to_u32()

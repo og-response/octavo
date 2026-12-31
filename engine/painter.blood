@@ -62,6 +62,8 @@ pub struct Painter {
     priv font_files: FontFiles
     /// Steps that the glyphs of this page took.
     priv glyph_steps: u64
+    /// Steps that its mixed colors took.
+    priv color_steps: u64
     priv glyphs: Glyphs
     /// The spaces of the device, and then the ones that the file defines.
     priv spaces: Vec<ColorSpace>
@@ -110,6 +112,7 @@ pub fn Painter.new() -> Painter {
         font_ids: []
         font_files: FontFiles.new()
         glyph_steps: 0
+        color_steps: 0
         glyphs: Glyphs.new()
         spaces: [.Gray, .Rgb, .Cmyk, .Pattern(.None)]
         space_ids: []
@@ -127,6 +130,7 @@ pub fn Painter.start(mut p: Painter, width: u32, height: u32, ctm: Matrix) {
     p.path.clear()
     p.text_clip.clear()
     p.clip_rule = .None
+    p.color_steps = 0
     p.forms = 0
     p.content_bytes = 0
     p.glyph_steps = 0
@@ -303,7 +307,7 @@ fn Painter.set_stroke(mut p: Painter, space: u64) {
 }
 
 /// The color that the operands stand for, `.None` when they are not numbers.
-fn Painter.color(p: Painter, space: u64) -> Option<u32> {
+fn Painter.color(mut p: Painter, space: u64) -> Option<u32> {
     let v = [0.0f64; 32]
     let n = std.num.min(p.operands.len(), v.len())
     if n == 0 { return .None }
@@ -311,6 +315,8 @@ fn Painter.color(p: Painter, space: u64) -> Option<u32> {
         let .Number(x) = p.operands[i] else { return .None }
         v[i] = x
     }
+    if p.color_steps > MAX_COLOR_STEPS { return .None }
+    p.color_steps += p.spaces[space].cost()
     .Some(p.spaces[space].pixel(v[..n]))
 }
 
