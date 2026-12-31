@@ -11,7 +11,10 @@ const SLOW_S: f32 = 0.3
 fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_bar(mut host)
     r.place_message(mut host)
-    if r.has_pages() { r.place_pages(mut host) }
+    if r.has_pages() {
+        r.at = r.page(host)
+        r.place_pages(mut host)
+    }
     r.place_thumb(mut host)
     let focused = host.input.focused
     r.n.field.show_focus(mut host.tree, focused)
@@ -103,6 +106,9 @@ fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = view_size(host)
     let pages = r.sheets.sizes.len()
     let first = r.sheets.page_at(r.y)
+    let (_, most) = r.most(host)
+    // Far zoomed out more pages show than there are slots, and then the end has the last ones.
+    if r.y >= most { first = std.num.max(first, pages - std.num.min(pages, SLOTS - 2)) }
     let last = first
     while last + 1 < pages && last - first < SLOTS - 3 && r.sheets.top(last + 1) < r.y + h { last += 1 }
     // One more on each side waits with its picture.
@@ -117,7 +123,7 @@ fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if to > last { r.place_page(mut host, to, w, h, mut wants) }
     if from < first { r.place_page(mut host, from, w, h, mut wants) }
     if wants != r.asked {
-        r.wishes.push(.Draw(wants.clone()))
+        r.wishes.push(.Draw { list: wants.clone(), taken: r.taken })
         r.asked = wants
     }
 }
