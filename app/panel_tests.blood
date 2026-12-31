@@ -362,3 +362,30 @@ test "after the undo of the picked item the arrows scroll again" {
     r.press_key(mut h, ovel.input.KEY_DOWN, 0)
     assert r.y > was && r.picked == 0
 }
+
+/// The answer to `by`, which leaves `pages` pages.
+fn Reader.hear_done(mut r: Reader, mut h: ovel.host.HeadlessHost, by: Change, pages: u64) {
+    r.changing = true
+    r.flying = .Some(by.clone())
+    let sizes: Vec<octavo.PageSize> = [r.sheets.sizes[0] for _ in 0..pages]
+    r.hear(mut h, .Changed(Changed { sizes, stamp: r.stamp + 1, can_undo: true, can_redo: false, dirty: true, show: .None, items: [], chosen: 0, fields: [] }))
+}
+
+test "a small page that is dragged stays the same page while another one is deleted" {
+    let h = small_window()
+    let r = beside(mut h, 9)
+    r.page_drag = .Some(PageDrag { from: 3, before: .Some(1) })
+    r.hear_done(mut h, .Delete([0]), 8)
+    r.wishes.clear()
+    r.drop_thumb()
+    assert r.wishes == [.Change(.Move { from: 2, to: 1 })]
+    // One that is deleted itself is not dragged on.
+    r.changing = false
+    r.page_drag = .Some(PageDrag { from: 3, before: .Some(1) })
+    r.hear_done(mut h, .Delete([3]), 7)
+    assert r.page_drag is .None
+    // After an undo nobody knows where it went.
+    r.page_drag = .Some(PageDrag { from: 3, before: .Some(1) })
+    r.hear_undone(mut h, [])
+    assert r.page_drag is .None
+}

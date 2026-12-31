@@ -237,6 +237,17 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
         r.marks.clear()
         r.hold = .None
     }
+    // A small page that is being dragged is the same page at its new place; the
+    // drag ends when that page is gone, or nobody knows where it is.
+    if r.page_drag is .Some(d) && (!same_pages || by is .None) {
+        let now: Option<u64> = if by is .Some(change) { page_after(d.from, change) } else { .None }
+        r.page_drag = if now is .Some(from) && from <= last {
+            let before: Option<u64> = if d.before is .Some(at) { .Some(std.num.min(at, last + 1)) } else { .None }
+            .Some(PageDrag { from, before })
+        } else {
+            .None
+        }
+    }
     r.texts.clear()
     r.reading.clear()
     r.asked.clear()
