@@ -1,0 +1,42 @@
+/// What DOCX and PPTX share: the parts that name each other.
+namespace octavo_export
+
+const XML_HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+const RELS_NS: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+const OFFICE_RELS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// A relationship of a part to the part at `target`, of a kind that Office knows.
+fn relation(mut out: std.bytes.Bytes, id: u64, kind: str, target: str) {
+    out.push_str("<Relationship Id=\"rId$id\" Type=\"$OFFICE_RELS/$kind\" Target=\"$target\"/>")
+}
+
+/// A part of relationships around the ones in `list`.
+fn add_relations(mut zip: Zip, file: std.sys.AtomicFile, name: str, list: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(XML_HEAD)
+    out.push_str("<Relationships xmlns=\"$RELS_NS\">")
+    out.push_bytes(list.view_of())
+    out.push_str("</Relationships>")
+    zip.add(file, name, out.view_of())?
+}
+
+/// The list of the kinds of the parts, which each package needs. `parts` are
+/// `(name, kind)`.
+fn add_content_types(mut zip: Zip, file: std.sys.AtomicFile, parts: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(XML_HEAD)
+    out.push_str("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    out.push_str("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    out.push_str("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    out.push_str("<Default Extension=\"png\" ContentType=\"image/png\"/>")
+    for (name, kind) in parts { out.push_str("<Override PartName=\"/$name\" ContentType=\"application/vnd.openxmlformats-officedocument.$kind+xml\"/>") }
+    out.push_str("</Types>")
+    zip.add(file, "[Content_Types].xml", out.view_of())?
+}
+
+/// The relationship of the package to its main part.
+fn add_root_relations(mut zip: Zip, file: std.sys.AtomicFile, main: str) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let list = std.bytes.Bytes.new()
+    relation(mut list, 1, "officeDocument", main)
+    add_relations(mut zip, file, "_rels/.rels", list)?
+}

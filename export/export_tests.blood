@@ -1,0 +1,187 @@
+namespace octavo_export
+
+/// A document of two pages: a heading, two columns, a picture and, on the
+/// second page, one line.
+fn sample() -> octavo.Document fails { octavo.Unreadable } {
+    let left = ""
+    for i in 0..4 {
+        left.push("BT /R 11 Tf 40 ${200 - i * 14} Td (left line $i of the text) Tj ET\n")
+        left.push("BT /R 11 Tf 240 ${200 - i * 14} Td (right line $i of the text) Tj ET\n")
+    }
+    let one = "BT /B 22 Tf 40 260 Td (Title <&>) Tj ET\n${left}q 100 0 0 50 40 60 cm /P Do Q"
+    let two = "BT /R 11 Tf 40 200 Td (a {brace} \\\\ and caf\\351) Tj ET"
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 400 300] /Resources << /Font << /R 7 0 R /B 8 0 R >> /XObject << /P 9 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        "<< /Length ${one.len()} >>\nstream\n$one\nendstream",
+        "<< /Length ${two.len()} >>\nstream\n$two\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 13 >>\nstream\nFF00000000FF>\nendstream",
+    ]
+    octavo.Document.open(pdf_of(bodies))?
+}
+
+fn pdf_of(bodies: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.7\n")
+    let offsets: Vec<u64> = []
+    for i in 0..bodies.len() {
+        offsets.push(out.len())
+        out.push_str("${i + 1} 0 obj\n${bodies[i]}\nendobj\n")
+    }
+    let xref = out.len()
+    let size = bodies.len() + 1
+    out.push_str("xref\n0 $size\n0000000000 65535 f \n")
+    for at in offsets {
+        let digits = "$at"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    out.into_vec()
+}
+
+/// What an export of the sample writes.
+fn exported(format: Format, name: str, options: Options) -> Vec<u8> needs { std.sys.Fs } fails { octavo.Unreadable, std.sys.IoError, Failed } {
+    let d = sample()?
+    provide { octavo.SystemFonts.None } { let _ = export(mut d, format, name, options)? }
+    std.sys.Fs.read(name)?
+}
+
+fn number(data: [u8], at: u64, bytes: u64) -> u64 {
+    let v = 0u64
+    for i in 0..bytes { v |= data[at + i].to_u64() << (i * 8) }
+    v
+}
+
+/// The entries of a ZIP file by the list at its end, each checked against its
+/// header, size and CRC.
+fn unzip(data: [u8]) -> Map<str, str> fails { std.compress.deflate.Error } {
+    let end = data.len() - 22
+    assert number(data, end, 4) == 0x0605_4B50
+    let at = number(data, end + 16, 4)
+    let out: Map<str, str> = Map.new()
+    let crc = Crc.new()
+    for _ in 0..number(data, end + 10, 2) {
+        assert number(data, at, 4) == 0x0201_4B50
+        let method = number(data, at + 10, 2)
+        let (sum, packed, size) = (number(data, at + 16, 4), number(data, at + 20, 4), number(data, at + 24, 4))
+        let long = number(data, at + 28, 2)
+        let local = number(data, at + 42, 4)
+        let name = std.text.from_utf8_lossy(data[at + 46..at + 46 + long])
+        assert number(data, local, 4) == 0x0403_4B50 && number(data, local + 14, 4) == sum
+        let start = local + 30 + long
+        let body = data[start..start + packed]
+        let plain = if method == 8 { std.compress.deflate.inflate_raw(body, size)? } else { body.to_vec() }
+        assert plain.len() == size && crc.of(plain).to_u64() == sum
+        out.insert(name, std.text.from_utf8_lossy(plain))
+        at += 46 + long
+    }
+    out
+}
+
+fn part(zip: Map<str, str>, name: str) -> str { zip.lookup(name) ?? "" }
+
+test "the format follows the ending of the name" {
+    assert Format.from_path("a.b/c.DocX") == .Some(.Docx)
+    assert Format.from_path("page.htm") == .Some(.Html)
+    assert Format.from_path("a.png/b") == .None
+}
+
+test "text reads column by column, with a form feed between pages" {
+    provide { std.sys.MemFs } {
+        let text = std.text.from_utf8_lossy(exported(.Text, "o.txt", .{})?)
+        assert text == "Title <&>\n\nleft line 0 of the text left line 1 of the text left line 2 of the text left line 3 of the text\n\nright line 0 of the text right line 1 of the text right line 2 of the text right line 3 of the text\n\n\x0Ca {brace} \\ and café\n\n"
+    }
+}
+
+test "HTML and RTF keep headings, pictures and special signs" {
+    provide { std.sys.MemFs } {
+        let html = std.text.from_utf8_lossy(exported(.Html, "o.html", .{})?)
+        assert html.contains("<h1 dir=\"auto\">Title &lt;&amp;&gt;</h1>")
+        assert html.contains("src=\"data:image/png;base64,iVBORw0KGgo")
+        let rtf = std.text.from_utf8_lossy(exported(.Rtf, "o.rtf", .{})?)
+        assert rtf.starts_with("{\\rtf1") && rtf.ends_with("}\n")
+        assert rtf.contains("\\s1\\outlinelevel0") && rtf.contains("\\pngblip")
+        assert rtf.contains("a \\{brace\\} \\\\ and caf\\u233?")
+    }
+}
+
+test "DOCX holds its parts, a heading and the picture" {
+    provide { std.sys.MemFs } {
+        let zip = unzip(exported(.Docx, "o.docx", .{})?)?
+        assert part(zip, "[Content_Types].xml").contains("/word/document.xml")
+        assert part(zip, "_rels/.rels").contains("word/document.xml")
+        let body = part(zip, "word/document.xml")
+        assert body.contains("<w:pStyle w:val=\"Heading1\"/>") && body.contains("Title &lt;&amp;&gt;")
+        assert body.contains("<w:pageBreakBefore/>") && body.contains("r:embed=\"rId2\"")
+        assert part(zip, "word/_rels/document.xml.rels").contains("media/image1.png")
+        assert zip.lookup("word/media/image1.png") is .Some(_)
+        assert zip.lookup("word/styles.xml") is .Some(_)
+    }
+}
+
+test "PPTX has a slide for each page asked for, with boxes at their places" {
+    provide { std.sys.MemFs } {
+        let zip = unzip(exported(.Pptx, "o.pptx", .{})?)?
+        assert part(zip, "ppt/presentation.xml").contains("<p:sldSz cx=\"5080000\" cy=\"3810000\"/>")
+        let slide = part(zip, "ppt/slides/slide1.xml")
+        // The column on the right begins 240 points from the left.
+        assert slide.contains("<a:off x=\"3048000\"")
+        assert slide.contains("<p:pic>")
+        assert zip.lookup("ppt/slides/slide2.xml") is .Some(_)
+        assert zip.lookup("ppt/theme/theme1.xml") is .Some(_)
+        let one = unzip(exported(.Pptx, "p.pptx", .{ from: 1 })?)?
+        assert part(one, "ppt/slides/slide1.xml").contains("brace")
+        assert one.lookup("ppt/slides/slide2.xml") is .None
+    }
+}
+
+test "PNG files are numbered and have the size of the page at the resolution" {
+    provide { std.sys.MemFs } {
+        let d = sample()?
+        provide { octavo.SystemFonts.None } {
+            let written = export(mut d, .Png, "o.png", .{ dpi: 144.0 })?
+            assert written.files.len() == 2 && written.files[0] == "o-1.png" && written.files[1] == "o-2.png"
+        }
+        let data = std.sys.Fs.read("o-1.png")?
+        assert data[..4].eq([0x89u8, 'P', 'N', 'G'])
+        let (width, height) = (data[18].to_u64() * 256 + data[19].to_u64(), data[22].to_u64() * 256 + data[23].to_u64())
+        assert width == 800 && height == 600
+    }
+}
+
+test "the rows of a PNG come back from their filters" {
+    let b = octavo.Bitmap { width: 2, height: 2, pixels: [0x0102_03FF, 0x0405_06FF, 0x0102_03FF, 0x0405_06FF] }
+    let rows = filtered(b)
+    // Filter 1, to the left; then filter 2, above, which leaves only zeros.
+    assert rows.view_of().eq([1u8, 1, 2, 3, 3, 3, 3, 2, 0, 0, 0, 0, 0, 0])
+}
+
+test "nothing is written for pages that are not there" {
+    provide { std.sys.MemFs } {
+        let refused = false
+        let _ = exported(.Docx, "o.docx", .{ from: 2 }) catch {
+            Failed { .. } => {
+                refused = true
+                Vec.new<u8>()
+            }
+            _ => ?
+        }
+        assert refused
+        assert !std.sys.Fs.exists("o.docx")?
+    }
+}
+
+test "lines are joined into words and paragraphs" {
+    let cases: [(str, str, str); 4] = [("hyphen-", "ated", "hyphenated"), ("one", "two", "one two"), ("Jean-", "Paul", "Jean- Paul"), ("日本", "語", "日本語")]
+    for (before, after, both) in cases {
+        let text = before.clone()
+        join_words(mut text, after)
+        text.push(after)
+        assert text == both
+    }
+}

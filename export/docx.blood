@@ -1,0 +1,99 @@
+/// Word documents: paragraphs, headings and pictures in the order of reading.
+namespace octavo_export
+
+const WORD_NS: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\""
+/// Bytes of the text of a document, which is packed as one.
+const MAX_BODY_BYTES: u64 = 134_217_728
+/// Points. The widest and tallest page that Word takes.
+const MAX_WORD_SIDE: f64 = 1584.0
+const WORD_MARGIN: f64 = 36.0
+
+fn write_docx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let zip = Zip.new()
+    let size = doc.page_size(pages.next)
+    let width = size.width.max(144.0).min(MAX_WORD_SIDE)
+    let height = size.height.max(144.0).min(MAX_WORD_SIDE)
+    let (text_width, text_height) = (width - WORD_MARGIN * 2.0, height - WORD_MARGIN * 2.0)
+    let body = std.bytes.Bytes.new()
+    body.push_str(XML_HEAD)
+    body.push_str("<w:document $WORD_NS><w:body>")
+    let links = std.bytes.Bytes.new()
+    relation(mut links, 1, "styles", "styles.xml")
+    let pictures = 0u64
+    let first = true
+    while pages.take(mut doc)? is .Some(page) {
+        // Each page of the PDF begins a page.
+        let fresh = !first
+        first = false
+        if page.blocks.is_empty() && fresh { body.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>") }
+        for i in 0..page.blocks.len() {
+            let b = page.blocks[i]
+            body.push_str("<w:p><w:pPr>")
+            if b.heading > 0 { body.push_str("<w:pStyle w:val=\"Heading${b.heading}\"/>") }
+            if i == 0 && fresh { body.push_str("<w:pageBreakBefore/>") }
+            body.push_str("</w:pPr>")
+            if b.picture is .Some(n) {
+                let picture = page.pictures[n]
+                pictures += 1
+                let name = "media/image$pictures.png"
+                zip.add(file, "word/$name", png(picture.bitmap, picture.bitmap.width.to_f64() / picture.area.width() * 72.0).view_of())?
+                relation(mut links, pictures + 1, "image", name)
+                let shrink = (text_width / picture.area.width()).min(text_height / picture.area.height()).min(1.0)
+                push_word_picture(mut body, pictures, units(picture.area.width() * shrink, 12700.0), units(picture.area.height() * shrink, 12700.0))
+            } else {
+                for s in paragraph_of(b) { push_word_run(mut body, s, b.heading > 0) }
+            }
+            body.push_str("</w:p>")
+            if body.len() > MAX_BODY_BYTES { fail Failed { reason: "the text is too long for one document, export fewer pages" } }
+        }
+    }
+    let margin = units(WORD_MARGIN, 20.0)
+    body.push_str("<w:sectPr><w:pgSz w:w=\"${units(width, 20.0)}\" w:h=\"${units(height, 20.0)}\"")
+    if width > height { body.push_str(" w:orient=\"landscape\"") }
+    body.push_str("/><w:pgMar w:top=\"$margin\" w:right=\"$margin\" w:bottom=\"$margin\" w:left=\"$margin\" w:header=\"0\" w:footer=\"0\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>")
+    zip.add(file, "word/document.xml", body.view_of())?
+    zip.add(file, "word/styles.xml", word_styles(pages.body).view_of())?
+    add_relations(mut zip, file, "word/_rels/document.xml.rels", links)?
+    add_root_relations(mut zip, file, "word/document.xml")?
+    add_content_types(mut zip, file, [("word/document.xml", "wordprocessingml.document.main"), ("word/styles.xml", "wordprocessingml.styles")])?
+    zip.finish(file)?
+    pages.left_out
+}
+
+fn push_word_run(mut out: std.bytes.Bytes, s: Span, heading: bool) {
+    let font = font_name(s.style.family)
+    out.push_str("<w:r><w:rPr><w:rFonts w:ascii=\"$font\" w:hAnsi=\"$font\" w:cs=\"$font\"/>")
+    if s.style.bold && !heading { out.push_str("<w:b/>") }
+    if s.style.italic { out.push_str("<w:i/>") }
+    if ink(s.style.color) is .Some(c) { out.push_str("<w:color w:val=\"${hex_color(c)}\"/>") }
+    out.push_str("<w:sz w:val=\"${units(text_size(s.style.size), 2.0)}\"/></w:rPr>")
+    let parts = s.text.split("\t")
+    for i in 0..parts.len() {
+        if i > 0 { out.push_str("<w:tab/>") }
+        out.push_str("<w:t xml:space=\"preserve\">")
+        push_escaped(mut out, parts[i])
+        out.push_str("</w:t>")
+    }
+    out.push_str("</w:r>")
+}
+
+fn push_word_picture(mut out: std.bytes.Bytes, n: u64, width: i64, height: i64) {
+    out.push_str("<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"$width\" cy=\"$height\"/><wp:docPr id=\"$n\" name=\"Picture $n\"/>")
+    out.push_str("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"$n\" name=\"image$n.png\"/><pic:cNvPicPr/></pic:nvPicPr>")
+    out.push_str("<pic:blipFill><a:blip r:embed=\"rId${n + 1}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+    out.push_str("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$width\" cy=\"$height\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>")
+}
+
+fn word_styles(body: f64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(XML_HEAD)
+    out.push_str("<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"${units(text_size(body), 2.0)}\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:pPrDefault></w:docDefaults>")
+    out.push_str("<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>")
+    let headings: [(u32, f64); 3] = [(1, 1.8), (2, 1.5), (3, 1.2)]
+    for (level, ratio) in headings {
+        out.push_str("<w:style w:type=\"paragraph\" w:styleId=\"Heading$level\"><w:name w:val=\"heading $level\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/>")
+        out.push_str("<w:pPr><w:keepNext/><w:outlineLvl w:val=\"${level - 1}\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"${units(text_size(body * ratio), 2.0)}\"/></w:rPr></w:style>")
+    }
+    out.push_str("</w:styles>")
+    out
+}

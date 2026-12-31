@@ -1,0 +1,10 @@
+/// Writes the pages of a PDF in other formats: PNG, plain text, HTML, RTF,
+/// DOCX and PPTX.
+Package {
+    name: "octavo_export"
+    version: "0.1.0"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "octavo" }
+    ]
+}

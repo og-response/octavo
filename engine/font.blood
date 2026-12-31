@@ -14,6 +14,8 @@ pub struct Font {
     priv symbolic: bool
     /// The face of the computer that stands in for a missing font.
     priv stand_in: Option<Face>
+    /// What the font looks like, by its name and flags.
+    pub face: Face
     /// The glyph of each one-byte code, `UNASKED` until the first use.
     priv glyphs: Vec<u32>
     /// Two bytes for each CID, empty when the glyph has the CID's number.
@@ -57,6 +59,7 @@ fn Font.empty() -> Font {
         differences: []
         symbolic: false
         stand_in: .None
+        face: Face { family: .Sans, bold: false, italic: false }
         glyphs: Vec.filled(256, UNASKED)
         cid_glyphs: []
         widths: []
@@ -106,8 +109,20 @@ pub fn Font.missing(mut files: FontFiles) -> Font needs { SystemFonts } {
 /// The outlines from the PDF, or from the computer when it has none.
 fn Font.load_outlines(mut f: Font, mut files: FontFiles, mut file: File, dict: pdf.ObjId, descriptor: Option<pdf.ObjId>) needs { SystemFonts } {
     let flags: u64 = 0
+    let weight: f64 = 0.0
+    let slant: f64 = 0.0
     if descriptor is .Some(d) {
         flags = whole(file.get_number(d, "Flags") ?? 0.0)
+        weight = file.get_number(d, "FontWeight") ?? 0.0
+        slant = file.get_number(d, "ItalicAngle") ?? 0.0
+    }
+    let name = ""
+    if file.get(dict, "BaseFont") is .Some(n) {
+        if file.value(n) is .Name(s) { name = std.text.from_utf8_lossy(file.bytes(s)) }
+    }
+    let face = face_of(name, flags)
+    f.face = Face { family: face.family, bold: face.bold || weight >= 600.0, italic: face.italic || slant != 0.0 }
+    if descriptor is .Some(d) {
         for key in ["FontFile2", "FontFile3", "FontFile"] {
             let .Some(id) = file.get(d, key) else { continue }
             f.file = files.embedded(mut file, id)
@@ -117,11 +132,7 @@ fn Font.load_outlines(mut f: Font, mut files: FontFiles, mut file: File, dict: p
             }
         }
     }
-    let name = ""
-    if file.get(dict, "BaseFont") is .Some(n) {
-        if file.value(n) is .Name(s) { name = std.text.from_utf8_lossy(file.bytes(s)) }
-    }
-    f.use_stand_in(mut files, face_of(name, flags))
+    f.use_stand_in(mut files, face)
 }
 
 fn Font.use_stand_in(mut f: Font, mut files: FontFiles, face: Face) needs { SystemFonts } {
