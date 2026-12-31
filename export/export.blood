@@ -27,7 +27,6 @@ pub fn Format.from_path(path: str) -> Option<Format> {
     }
 }
 
-@derive(Copy)
 pub struct Options {
     /// The first page, counted from 0.
     pub from: u64 = 0
@@ -35,6 +34,8 @@ pub struct Options {
     pub to: u64 = std.u64.MAX
     /// Dots to the inch of the pictures of `Format.Png`.
     pub dpi: f64 = 150.0
+    /// The file that the document was read from, which is never written over.
+    pub source: str = ""
 }
 
 /// Why nothing, or not all of it, was written.
@@ -65,14 +66,16 @@ const MIN_DPI: f64 = 4.0
 const MAX_DPI: f64 = 2400.0
 
 /// Write pages of `doc` to `path`. Several pages as PNG get their number
-/// before the ending: `page.png` gives `page-1.png`, `page-2.png` and so on.
+/// before the ending: `page.png` gives `page-1.png`, `page-2.png` and so on,
+/// and none of these may be there already.
 pub fn export(mut doc: octavo.Document, format: Format, path: str, options: Options) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let to = std.num.min(options.to, doc.page_count())
     let from = options.from
     if from >= to { fail Failed { reason: "the document has no such pages: it has ${doc.page_count()}" } }
     let most = if format == .Pptx { MAX_SLIDES } else { MAX_PAGES }
     if to - from > most { fail Failed { reason: "${to - from} pages are too many at once, the most is $most" } }
-    if format == .Png { return export_pictures(mut doc, path, from, to, options.dpi)? }
+    if format == .Png { return export_pictures(mut doc, path, from, to, options)? }
+    keep_source(path, options.source)?
     let file = std.sys.AtomicFile.create(path, 0o644)?
     // Only a whole file takes the place of `path`.
     let pages = Pages.new(mut doc, from, to)
@@ -98,26 +101,44 @@ fn write_as(file: std.sys.AtomicFile, format: Format, mut doc: octavo.Document, 
     }
 }
 
-fn export_pictures(mut doc: octavo.Document, path: str, from: u64, to: u64, dpi: f64) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+/// Refuse to write over `source`, by whatever name `path` reaches it.
+fn keep_source(path: str, source: str) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    if source.is_empty() || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists(source)? { return }
+    let from = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(source))?.file_id()
+    let into = std.sys.Fs.stat(path)?.file_id()
+    let same = match (from, into) {
+        (.Some(a), .Some(b)) => a == b
+        _ => path == source
+    }
+    if same { fail Failed { reason: "$path is the document itself, choose another name" } }
+}
+
+fn export_pictures(mut doc: octavo.Document, path: str, from: u64, to: u64, options: Options) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let dpi = options.dpi
     if !(dpi >= MIN_DPI && dpi <= MAX_DPI) { fail Failed { reason: "the resolution goes from $MIN_DPI to $MAX_DPI dots to the inch" } }
     let (stem, ending) = split_ending(path)
     let digits = "$to".len()
     let files: Vec<str> = []
     for i in from..to {
-        let name = if to - from == 1 {
-            path.clone()
-        } else {
-            let number = "${i + 1}"
-            let zeros = ""
-            for _ in number.len()..digits { zeros.push("0") }
-            "$stem-$zeros$number$ending"
+        if to - from == 1 {
+            keep_source(path, options.source)?
+            files.push(path.clone())
+            break
         }
+        let number = "${i + 1}"
+        let zeros = ""
+        for _ in number.len()..digits { zeros.push("0") }
+        let name = "$stem-$zeros$number$ending"
+        // Asked for by another name, so nothing of them is written over.
+        if std.sys.Fs.exists(name)? { fail Failed { reason: "$name is there already, choose another name" } }
+        files.push(name)
+    }
+    for i in from..to {
         let size = doc.page_size(i)
         let bitmap = doc.render(i, dpi / 72.0)
         // Large pages come out coarser than asked for, and the file says so.
         let bytes = png(bitmap, bitmap.width.to_f64() / size.width * 72.0)
-        std.sys.Fs.write_atomic(name, bytes)?
-        files.push(name)
+        std.sys.Fs.write_atomic(files[i - from], bytes)?
     }
     Written { files, pages: to - from, pictures_left_out: false }
 }

@@ -63,10 +63,14 @@ fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
 
 const EMPTY_GROUP: str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
 
+/// A file may set letters of any size, and PowerPoint refuses a slide with a
+/// place or a side past its own limit.
 fn push_transform(mut out: std.bytes.Bytes, x: f64, y: f64, width: f64, height: f64, angle: u32) {
+    let (left, top) = (x.max(-MAX_SLIDE).min(MAX_SLIDE), y.max(-MAX_SLIDE).min(MAX_SLIDE))
+    let (wide, tall) = (width.max(1.0).min(MAX_SLIDE), height.max(1.0).min(MAX_SLIDE))
     out.push_str("<a:xfrm")
     if angle != 0 { out.push_str(" rot=\"${angle * 60000}\"") }
-    out.push_str("><a:off x=\"${x.round().to_i64()}\" y=\"${y.round().to_i64()}\"/><a:ext cx=\"${width.max(1.0).round().to_i64()}\" cy=\"${height.max(1.0).round().to_i64()}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>")
+    out.push_str("><a:off x=\"${left.round().to_i64()}\" y=\"${top.round().to_i64()}\"/><a:ext cx=\"${wide.round().to_i64()}\" cy=\"${tall.round().to_i64()}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>")
 }
 
 fn push_slide_picture(mut out: std.bytes.Bytes, id: u64, link: u64, area: octavo.Rect, fit: Fit) {
