@@ -7,9 +7,20 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         return 1
     }
     let path = std.sys.Env.arg(0)
+    let path: Option<str> = if path is .Some(p) { .Some(full_path(p)) } else { .None }
     provide { ovel_window.Native, ovel_window.Waker, octavo_fonts.Installed, std.tasks.Tasks = std.tasks.PoolTasks } { run(move ui, path) }
     std.sys.Stdio.eprintln("octavo: the system gave no window")
     1
+}
+
+/// The whole path of a file named from the current folder, as the dialogs of
+/// the system name it. A path that reaches nothing stays as it is.
+fn full_path(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone()
+    }
 }
 
 fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {

@@ -41,3 +41,47 @@ test "the keys of the grid pick, delete and leave it" {
     r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
     assert !r.organizing && !h.tree.shown(r.n.org.back)
 }
+
+test "a menu over the grid can be clicked" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.wishes.clear()
+    assert r.dark
+    let word = r.n.tops[2].word.to_u64()
+    let (x, from) = (h.tree.x[word] + 20.0, h.tree.y[word] + h.tree.h[word])
+    // Down the rows of View until the one that turns the light theme on.
+    let y = from
+    while r.dark && y < from + 300.0 {
+        r.open_menu(mut h, 2)
+        r.settle(mut h)
+        r.on_event(mut h, .PointerMove { x, y })
+        r.press_at(mut h, x, y)
+        r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+        r.close_menus(mut h)
+        y += 4.0
+    }
+    assert !r.dark
+}
+
+test "in the grid the page deeds are for the picked pages only" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.org_pick(4, 0)
+    r.wishes.clear()
+    r.insert_blank()
+    assert moves(r.wishes) == [.InsertBlank(5)]
+    r.changing = false
+    r.org_pick(4, ovel.input.MOD_CTRL)
+    assert r.marks.is_empty() && r.targets().is_empty()
+    assert !r.deed_can(.Remove) && !r.deed_can(.Blank) && !r.deed_can(.Extract) && !r.can(.DeletePages)
+    r.wishes.clear()
+    r.press_key(mut h, ovel.input.KEY_DELETE, 0)
+    r.delete_pages()
+    r.insert_blank()
+    r.rotate_pages(true)
+    assert moves(r.wishes).is_empty()
+}

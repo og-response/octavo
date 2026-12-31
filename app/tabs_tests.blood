@@ -105,3 +105,50 @@ test "the menus work with the keys, and Exit asks about changes first" {
     assert !quits(s.key('q', ovel.input.MOD_CTRL))
     assert s.t.list[0].reader.confirm == .Some(.Quit)
 }
+
+test "other spellings of one path reach the tab that has the file" {
+    let s = shell()
+    s.opened("C:\\docs\\a.pdf", 3)
+    s.opened("C:/docs/old/.././a.pdf", 3)
+    assert s.t.list.len() == 1
+    s.opened("C:\\docs\\b.pdf", 3)
+    assert s.t.holding("C:\\docs\\.\\a.pdf", s.t.list[1].id) == .Some(0)
+    assert s.t.holding("C:\\docs\\x\\..\\c.pdf", 0) == .None
+}
+
+test "a path of the command line is made whole" {
+    provide { std.sys.Host } {
+        assert std.path.is_abs_in(std.path.host_flavor(), full_path("."))
+        assert full_path("no such file.pdf").ends_with("no such file.pdf")
+    }
+}
+
+test "forgetting signatures forgets both at once" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let kept: Signature = .Typed("A. B.")
+    s.t.signature = .Some(kept.clone())
+    s.t.initials = .Some(kept.clone())
+    s.t.furnish()
+    s.t.list[0].reader.forget_signatures()
+    let _ = s.t.take(mut s.screen)
+    assert s.t.signature is .None && s.t.initials is .None
+    assert s.t.list[0].reader.signature is .None && s.t.list[0].reader.initials is .None
+}
+
+test "the window still closes when another tab is picked while one is written" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let a = s.t.list[0].id
+    s.opened("b.pdf", 3)
+    s.changed(a, 2)
+    s.t.on_event(mut s.screen, .CloseRequest)
+    let _ = s.t.take(mut s.screen)
+    s.t.list[s.t.at].reader.answer_confirm(mut s.screen, 0)
+    let _ = s.t.take(mut s.screen)
+    s.t.select(mut s.screen, 1)
+    let _ = s.t.take(mut s.screen)
+    assert s.t.closing
+    s.t.hear(mut s.screen, a, .Saved("a.pdf"))
+    assert quits(s.t.take(mut s.screen))
+}

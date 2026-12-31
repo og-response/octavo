@@ -18,6 +18,8 @@ struct Tabs {
     next: u64
     /// The window is to close once no tab has anything to lose.
     closing: bool
+    /// The tab that the closing window waits for.
+    waiting: u64
     /// The tab that the open dialog of the system is for.
     asked_save: u64
     asked_picture: u64
@@ -38,7 +40,7 @@ struct Sent {
 fn Tabs.new(mut screen: ovel.host.HeadlessHost, dark: bool, move face: Vec<u8>) -> Tabs {
     let reader = Reader.new(mut screen, dark)
     let spare = spare_host()
-    Tabs { list: [Tab { id: 1, reader, host: spare, title: "Octavo" }], at: 0, next: 2, closing: false, asked_save: 1, asked_picture: 1, dark, today: "", signature: .None, initials: .None, face }
+    Tabs { list: [Tab { id: 1, reader, host: spare, title: "Octavo" }], at: 0, next: 2, closing: false, waiting: 1, asked_save: 1, asked_picture: 1, dark, today: "", signature: .None, initials: .None, face }
 }
 
 fn spare_host() -> ovel.host.HeadlessHost {
@@ -61,7 +63,13 @@ fn Tabs.index_of(t: Tabs, id: u64) -> Option<u64> {
 
 /// Paths that reach one file, as far as their letters tell.
 fn same_name(a: str, b: str) -> bool {
-    std.text.lower(a.replace("\\", "/")).eq(std.text.lower(b.replace("\\", "/")))
+    plain_name(a).eq(plain_name(b))
+}
+
+/// A path with one kind of slash and one case, and without `.` and `..`.
+fn plain_name(path: str) -> str {
+    if path.is_empty() { return "" }
+    std.text.lower(std.path.normalize(path.replace("\\", "/")))
 }
 
 /// The tab other than `but` that has the file at `path`.
@@ -211,6 +219,7 @@ fn Tabs.close_next(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
         t.select(mut screen, i)
     }
     let now = t.at
+    t.waiting = t.list[now].id
     t.list[now].reader.ask_close(mut screen)
     t.list[now].reader.settle(mut screen)
 }
@@ -247,8 +256,8 @@ fn Tabs.take(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Vec<Sent> {
         for s in found { t.route(mut screen, s.tab, s.wish.clone(), mut out) }
     }
     // A question that was called off keeps the window open.
-    let at = t.at
-    if t.closing && t.list[at].reader.confirm is .None && t.list[at].reader.after != .Some(.Quit) { t.closing = false }
+    // Another tab may show meanwhile: it is the one that was asked that counts.
+    if t.closing && t.index_of(t.waiting) is .Some(k) && t.list[k].reader.confirm is .None && t.list[k].reader.after != .Some(.Quit) { t.closing = false }
     out
 }
 
@@ -294,7 +303,10 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             out.push(Sent { tab: id, wish: .ChoosePicture })
         }
         .Keep { initials, bytes } => {
-            if initials { t.initials = t.list[i].reader.initials.clone() } else { t.signature = t.list[i].reader.signature.clone() }
+            // Forgetting asks for both, one after the other, so both are taken
+            // before the tabs are given them again.
+            t.signature = t.list[i].reader.signature.clone()
+            t.initials = t.list[i].reader.initials.clone()
             t.furnish()
             out.push(Sent { tab: id, wish: .Keep { initials, bytes: bytes.clone() } })
         }

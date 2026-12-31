@@ -216,11 +216,12 @@ fn Reader.can(r: Reader, act: Act) -> bool {
         .Redo => pages && (r.can_redo || r.changing)
         .Save => pages && r.unsaved()
         .SaveAs => pages && !r.saving
-        .Extract | .Export(_) => pages && !r.exporting
+        .Extract => pages && !r.exporting && !r.targets().is_empty()
+        .Export(_) => pages && !r.exporting
         .Copy => r.selection is .Some(_)
         .EraseItem => r.picked_item() is .Some(_)
-        .RotateLeft | .RotateRight => pages && !r.changing
-        .DeletePages => pages && !r.changing && r.targets().len() < r.sheets.sizes.len()
+        .RotateLeft | .RotateRight => pages && !r.changing && !r.targets().is_empty()
+        .DeletePages => pages && !r.changing && !r.targets().is_empty() && r.targets().len() < r.sheets.sizes.len()
         _ => pages
     }
 }

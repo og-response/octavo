@@ -42,10 +42,10 @@ fn keyed(deed: Deed, sign: Sign, label: str, tail: str, enabled: bool) -> Entry 
 }
 
 /// The pages that the page deeds are for: the marked ones, or the one that
-/// one reads.
+/// one reads. The grid shows what is picked, so there it is the marks only.
 fn Reader.targets(r: Reader) -> Vec<u64> {
     if !r.marks.is_empty() { return [p for p in r.marks] }
-    if r.has_pages() { [r.at] } else { [] }
+    if r.has_pages() && !r.organizing { [r.at] } else { [] }
 }
 
 /// Ask the worker for a change.
@@ -55,16 +55,29 @@ fn Reader.change(mut r: Reader, move change: Change) {
     r.ask_worker(.Change(change))
 }
 
-fn Reader.rotate_pages(mut r: Reader, right: bool) { r.change(.Rotate { pages: r.targets(), degrees: if right { 90 } else { -90 } }) }
+fn Reader.rotate_pages(mut r: Reader, right: bool) {
+    let pages = r.targets()
+    if !pages.is_empty() { r.change(.Rotate { pages, degrees: if right { 90 } else { -90 } }) }
+}
 
-fn Reader.delete_pages(mut r: Reader) { r.change(.Delete(r.targets())) }
+fn Reader.delete_pages(mut r: Reader) {
+    let pages = r.targets()
+    if !pages.is_empty() { r.change(.Delete(pages)) }
+}
 
-fn Reader.insert_blank(mut r: Reader) { r.change(.InsertBlank(r.at + 1)) }
+/// A blank page after the one that one reads, or after the last picked one of
+/// the grid.
+fn Reader.insert_blank(mut r: Reader) {
+    let pages = r.targets()
+    if !r.organizing { return r.change(.InsertBlank(r.at + 1)) }
+    if !pages.is_empty() { r.change(.InsertBlank(pages[pages.len() - 1] + 1)) }
+}
 
 /// Move the page one reads, or the marked one, one place up or down.
 fn Reader.shift_page(mut r: Reader, down: bool) {
     let pages = r.targets()
-    let page = if pages.is_empty() { 0 } else { pages[0] }
+    if pages.is_empty() { return }
+    let page = pages[0]
     if down && page + 1 < r.sheets.sizes.len() { r.change(.Move { from: page, to: page + 1 }) }
     if !down && page > 0 { r.change(.Move { from: page, to: page - 1 }) }
 }
@@ -72,6 +85,7 @@ fn Reader.shift_page(mut r: Reader, down: bool) {
 fn Reader.extract_pages(mut r: Reader) {
     if !r.has_pages() || r.exporting { return }
     let pages = r.targets()
+    if pages.is_empty() { return }
     let what = if pages.len() == 1 { "page-${pages[0] + 1}" } else { "pages" }
     r.ask_save(.Extract(pages), "Extract pages", "${stem_of(r.name)}-$what.pdf", "pdf")
 }

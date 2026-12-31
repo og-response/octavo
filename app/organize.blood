@@ -313,6 +313,8 @@ fn Reader.org_pick(mut r: Reader, page: u64, mods: u8) {
 
 /// What the grid does with an event. False when it is for the rest of the window.
 fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) -> bool {
+    // An open menu lies over the grid and has the pointer and the keys.
+    if r.open_menu_at() is .Some(_) || r.n.menu.is_open() { return false }
     match e {
         .PointerMove { x, y } => {
             if r.org_drag is .None && y < BAR { return false }
@@ -331,7 +333,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .PointerDown { x, y, button, mods, time } => {
-            if y < BAR || r.open_menu_at() is .Some(_) { return false }
+            if y < BAR { return false }
             let hit = host.input.pointer_down(host.tree, x, y, button, mods, time)
             if button is .Left && r.org_page(host, x, y) is .Some(page) {
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_SHIFT)) != 0 {
