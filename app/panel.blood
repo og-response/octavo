@@ -140,7 +140,9 @@ fn Reader.fill_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     while r.n.grid.next_event() is .Some(e) {
         if e is .Enter { item, image, label } {
             let size = r.sheets.sizes[item]
-            r.n.grid.set_shape(mut host.tree, item, size.width.to_f32(), size.height.to_f32())
+            // A side may be too small for the grid's numbers, so it gets the shape alone.
+            let shape = (size.width / size.height).max(0.001).min(1000.0).to_f32()
+            r.n.grid.set_shape(mut host.tree, item, shape, 1.0)
             host.tree.set_text(label, "${item + 1}")
             for t in r.thumbs { if t.page == item { host.tree.set_image(image, t.image) } }
         }

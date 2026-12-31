@@ -8,6 +8,9 @@ pub struct File {
     pub doc: pdf.Doc
     /// How many bytes its streams gave since the page began.
     pub unpacked: u64
+    /// Numbers of objects that could not be read. Reading one costs time and
+    /// room each time, and many places may name the same.
+    priv broken: Set<u32>
 }
 
 /// Left, bottom, right and top, in that order whatever the file says.
@@ -29,15 +32,18 @@ pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
 
 pub fn File.open(move data: Vec<u8>) -> File fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
-    File { data, doc, unpacked: 0 }
+    File { data, doc, unpacked: 0, broken: Set.new<u32>() }
 }
 
 pub fn File.value(f: File, id: pdf.ObjId) -> pdf.Obj { pdf.arena_get(f.doc.arena, id) }
 
 /// The object that `id` stands for, itself unless it is a reference.
 pub fn File.resolve(mut f: File, id: pdf.ObjId) -> Option<pdf.ObjId> {
-    if !(f.value(id) is .Ref { .. }) { return .Some(id) }
-    (try pdf.resolve_obj(f.data, mut f.doc, id)).ok()
+    let .Ref { num, .. } = f.value(id) else { return .Some(id) }
+    if f.broken.contains(num) { return .None }
+    let found = (try pdf.resolve_obj(f.data, mut f.doc, id)).ok()
+    if found is .None { let _ = f.broken.insert(num) }
+    found
 }
 
 /// The value of `key` in a dictionary or in the dictionary of a stream.

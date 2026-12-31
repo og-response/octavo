@@ -43,10 +43,11 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.open.move_to(mut host.tree, open_x, y)
     let right = w - EDGE - BUTTON
     r.n.light.move_to(mut host.tree, right, y)
-    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.count, r.n.zooms, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node] { host.tree.set_visible(id, on) }
+    for id in [r.n.back.node, r.n.forward.node, r.n.field.box_id, r.n.zooms, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node] { host.tree.set_visible(id, on) }
     let title_x = open_x + BUTTON + 3.0
     let name = if r.state is .Empty { "Octavo" } else { r.name.clone() }
     if !on {
+        host.tree.set_visible(r.n.count, false)
         let _ = write_note(mut host.tree, r.n.title, name, title_x, line_y, right - title_x - 4.0)
         return
     }
@@ -68,12 +69,16 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let count_w = ovel.widgets.text_width(host.tree, count)
     let field = r.n.field.box_id.to_u64()
     let (field_w, field_h) = (host.tree.w[field], host.tree.h[field])
-    let pages_w = 2.0 * BUTTON + field_w + count_w + 6.0
+    // A narrow window leaves "of N" out, so that no control lies on another.
+    let with_count = 2.0 * BUTTON + field_w + count_w + 6.0
+    let counted = zoom_x - with_count - 6.0 >= open_x + BUTTON + 4.0
+    let pages_w = if counted { with_count } else { 2.0 * BUTTON + field_w + 4.0 }
+    host.tree.set_visible(r.n.count, counted)
     let x = ((w - pages_w) / 2.0).min(zoom_x - pages_w - 6.0)
     r.n.back.move_to(mut host.tree, x, y)
     move_field(r.n.field, mut host.tree, x + BUTTON + 2.0, (BAR - field_h) / 2.0)
     let _ = write_note(mut host.tree, r.n.count, count, x + BUTTON + field_w + 4.0, line_y, count_w + 1.0)
-    r.n.forward.move_to(mut host.tree, x + BUTTON + field_w + count_w + 6.0, y)
+    r.n.forward.move_to(mut host.tree, x + pages_w - BUTTON, y)
     r.n.back.set_enabled(mut host.tree, theme, page > 0)
     r.n.forward.set_enabled(mut host.tree, theme, page + 1 < pages)
     let digits = "${page + 1}"

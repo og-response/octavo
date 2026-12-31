@@ -91,6 +91,17 @@ test "very deep and very long outlines are cut" {
     assert e.outline().len() == MAX_ENTRIES
 }
 
+test "an object that cannot be read is tried once, however many entries name it" {
+    // A list that never closes: each try would fill the arena with its items.
+    let bodies: Vec<str> = ["<< /First 7 0 R >>", "[ ${"1 ".repeat(100_000)}"]
+    for i in 0..100u64 { bodies.push("<< /Title 6 0 R /Dest 6 0 R /Next ${8 + i} 0 R >>") }
+    let d = book("/Outlines 5 0 R", bodies)?
+    let out = d.outline()
+    // The last one leads on to the information of the file, which is a dictionary too.
+    assert out.len() == 101 && out[99] == entry("", 0, .None, 0.0) && out[100].title.eq("info")
+    assert pdf.arena_mark(d.file.doc.arena).objs < 200_000
+}
+
 test "a title longer than any line is cut" {
     let d = book("/Outlines 5 0 R", [
         "<< /First 6 0 R >>",

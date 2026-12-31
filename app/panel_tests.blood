@@ -26,6 +26,52 @@ fn Reader.thumb_pages(r: Reader) -> Vec<u64> {
     pages
 }
 
+/// No two of the nodes that show lie on one another, and all are in the window.
+fn apart(h: ovel.host.HeadlessHost, nodes: [u32]) -> bool {
+    let (w, _) = h.size()
+    for a in nodes {
+        if !h.tree.shown(a) { continue }
+        let i = a.to_u64()
+        if h.tree.x[i] < 0.0 || h.tree.x[i] + h.tree.w[i] > w { return false }
+        for b in nodes {
+            if a == b || !h.tree.shown(b) { continue }
+            let k = b.to_u64()
+            if h.tree.x[i] < h.tree.x[k] + h.tree.w[k] && h.tree.x[k] < h.tree.x[i] + h.tree.w[i] && h.tree.y[i] < h.tree.y[k] + h.tree.h[k] && h.tree.y[k] < h.tree.y[i] + h.tree.h[i] { return false }
+        }
+    }
+    true
+}
+
+test "at the smallest window nothing of the bar or the search lies on another" {
+    let h = window_of(480, 320)
+    let r = beside(mut h, 3000)
+    let n = r.n
+    let bar: [u32; 12] = [n.side.node, n.open.node, n.title, n.back.node, n.field.box_id, n.count, n.forward.node, n.smaller.node, n.zoom, n.larger.node, n.search.node, n.light.node]
+    assert apart(h, bar) && h.tree.shown(n.back.node)
+    r.press_key(mut h, 'f', ovel.input.MOD_CTRL)
+    r.on_event(mut h, .Text("bread"))
+    let search: [u32; 5] = [r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node]
+    assert apart(h, search)
+    let card = r.n.panel.to_u64()
+    assert h.tree.x[card] >= SIDE && h.tree.x[card] + h.tree.w[card] <= 240.0
+    for id in search {
+        let i = id.to_u64()
+        assert h.tree.x[i] >= h.tree.x[card] && h.tree.x[i] + h.tree.w[i] <= h.tree.x[card] + h.tree.w[card]
+        assert h.tree.y[i] + h.tree.h[i] <= h.tree.y[card] + h.tree.h[card]
+    }
+}
+
+test "a page with a side next to nothing has its small picture" {
+    let h = small_window()
+    let r = Reader.new(mut h, true)
+    r.on_event(mut h, .File("thin.pdf"))
+    let tiny = 1.0e-51
+    r.hear(mut h, .Opened { path: "", title: .None, sizes: [octavo.PageSize { width: tiny, height: 100.0 }, octavo.PageSize { width: 100.0, height: tiny }] })
+    r.press_key(mut h, KEY_F4, 0)
+    r.serve_thumbs(mut h)
+    assert r.thumb_pages() == [0, 1]
+}
+
 test "F4 and the button open the panel, which takes its width from the pages" {
     let h = small_window()
     let r = reading(mut h, 9)
