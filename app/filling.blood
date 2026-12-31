@@ -242,19 +242,37 @@ fn Reader.drag_hold(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32)
     let .Some(h) = r.hold else { return }
     // Always on the page where it began.
     let moved = h
-    let px = host.tree.zoom.to_f64()
-    let (left, top) = r.corner(host, h.page)
-    let scale = r.sheets.scale() * px
-    moved.x1 = ((x - r.view_start(host)).to_f64() * px - left) / scale
-    moved.y1 = ((y - BAR).to_f64() * px - top) / scale
+    let (across, down) = r.point_of(host, h.page, x, y)
     let size = r.sheets.sizes[h.page]
-    moved.x1 = moved.x1.max(0.0).min(size.width)
-    moved.y1 = moved.y1.max(0.0).min(size.height)
+    moved.x1 = across.max(0.0).min(size.width)
+    moved.y1 = down.max(0.0).min(size.height)
+    // A handle may stand off the page, and the press on it beside its corner:
+    // the corner stays on the page, and goes as far as the pointer goes.
+    if h.grip != 0 {
+        for i in r.items {
+            if i.id != h.moving { continue }
+            let places = handle_places(i)
+            let k = h.grip.to_u64() - 1
+            if k >= places.len() { continue }
+            let (cx, cy) = places[k]
+            moved.x1 = h.x0 + ((cx + (across - h.x0)).max(cx.min(0.0)).min(cx.max(size.width)) - cx)
+            moved.y1 = h.y0 + ((cy + (down - h.y0)).max(cy.min(0.0)).min(cy.max(size.height)) - cy)
+        }
+    }
     r.hold = .Some(moved)
     if h.moving == 0 && r.placing == .Some(.Draw) && r.pen.len() > 0 && r.pen.len() < MOST_DABS {
         let last = r.pen[r.pen.len() - 1]
         if (last.x - moved.x1).abs() + (last.y - moved.y1).abs() >= 0.8 { r.pen.push(Dab { x: moved.x1, y: moved.y1 }) }
     }
+}
+
+/// A point of the window in points from the corner of page `page`, also when
+/// it is off that page.
+fn Reader.point_of(r: Reader, host: ovel.host.HeadlessHost, page: u64, x: f32, y: f32) -> (f64, f64) {
+    let px = host.tree.zoom.to_f64()
+    let (left, top) = r.corner(host, page)
+    let scale = r.sheets.scale() * px
+    (((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
 }
 
 /// The button came up: put down, or move.

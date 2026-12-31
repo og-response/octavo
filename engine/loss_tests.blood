@@ -319,3 +319,31 @@ test "an entry that leads to the start of the file is a free number" {
     let e = Editor.open(file)?
     let _ = e.save_compact()?
 }
+
+test "flattening keeps attached files, listed and pinned to a page" {
+    provide { SystemFonts.None } {
+        let picture = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\nstream\n0 0 20 20 re f\nendstream"
+        let file = pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(listed.txt) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            "<< /Type /Filespec /F (listed.txt) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 12 >>\nstream\nLISTED-BYTES\nendstream",
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [10 70 30 90] /FS 7 0 R /AP << /N 9 0 R >> >>",
+            "<< /Type /Filespec /F (pinned.txt) /EF << /F 8 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 12 >>\nstream\nPINNED-BYTES\nendstream",
+            picture,
+        ])
+        for every in [true, false] {
+            let e = Editor.open(file.clone())?
+            if every { e.flatten()? } else { e.flatten_page(0)? }
+            // A compact file has only what something still leads to.
+            let again = Editor.open(e.save()?)?
+            let small = again.save_compact()?
+            assert holds(small, "/EmbeddedFiles") && holds(small, "LISTED-BYTES")
+            assert holds(small, "/FileAttachment") && holds(small, "PINNED-BYTES")
+            // The mark still shows where the file is pinned.
+            assert inked(small, 10)? > 20
+        }
+    }
+}

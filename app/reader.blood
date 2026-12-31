@@ -136,6 +136,8 @@ struct Reader {
     side_ready: bool
     /// The page that the grid followed to.
     side_page: u64
+    /// The page for which the outline last set its mark.
+    toc_page: u64
     thumbs: Vec<Thumb>
     /// The small pictures the worker is at.
     thumbs_asked: Vec<Want>
@@ -300,6 +302,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         tab: PAGES_TAB
         side_ready: false
         side_page: NO_PAGE
+        toc_page: NO_PAGE
         thumbs: []
         thumbs_asked: []
         outline: .None
@@ -570,7 +573,11 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Thumb { want, picture } => {
             if r.organizing { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
         }
-        .Outline(entries) => r.show_outline(mut host, move entries)
+        // The same entries again leave the folds and the place in them.
+        .Outline(entries) => { if r.outline != .Some(entries.clone()) {
+            r.toc_page = NO_PAGE
+            r.show_outline(mut host, move entries)
+        } }
         .Read { page, text } => {
             r.reading = [p for p in r.reading if p != page]
             if r.words(page) is .None { r.texts.push(PageWords { page, text }) }
