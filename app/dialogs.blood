@@ -40,6 +40,8 @@ struct DialogNodes {
     labels: Vec<u32>
     fields: Vec<ovel.controls.TextInput>
     /// Header or footer.
+    /// What "Header" and "Footer" stand in.
+    track: u32
     top: u32
     bottom: u32
     says: u32
@@ -60,16 +62,18 @@ fn dialog_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> DialogNodes 
         labels.push(note(mut t, theme.text_muted))
         fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 16.0))
     }
+    let track = plate(mut t, theme.bg, 5.0)
+    t.set_edge(track, theme.border)
     let top = plain_button(mut t, theme, "Header", 44.0)
     let bottom = plain_button(mut t, theme, "Footer", 44.0)
     let says = note(mut t, theme.text_muted)
     let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 42.0, 17.0).node_id
     t.set_fg(apply, theme.accent_ink())
     let cancel = plain_button(mut t, theme, "Cancel", 44.0)
-    for id in [dim, edge, back, head, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
+    for id in [dim, edge, back, head, track, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
     for id in labels { t.set_visible(id, false) }
     for f in fields { for id in f.box_id..=f.caret { t.set_visible(id, false) } }
-    DialogNodes { dim, edge, back, head, labels, fields, top, bottom, says, apply, cancel }
+    DialogNodes { dim, edge, back, head, labels, fields, track, top, bottom, says, apply, cancel }
 }
 
 fn DialogNodes.buttons(n: DialogNodes) -> Vec<u32> { [n.top, n.bottom, n.apply, n.cancel] }
@@ -138,6 +142,7 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.dialog is .Some(_)
     for id in [r.n.dialog.dim, r.n.dialog.edge, r.n.dialog.back, r.n.dialog.head, r.n.dialog.says, r.n.dialog.apply, r.n.dialog.cancel] { host.tree.set_visible(id, on) }
     let running = r.dialog is .Some(.Running { .. })
+    host.tree.set_visible(r.n.dialog.track, running)
     host.tree.set_visible(r.n.dialog.top, running)
     host.tree.set_visible(r.n.dialog.bottom, running)
     let count = r.dialog_count()
@@ -160,12 +165,13 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let _ = write_note(mut host.tree, r.n.dialog.head, words.head, x + 8.0, y + 6.0, wide - 16.0)
     let at = y + 10.0 + line
     if d is .Running { footer } {
-        let left = x + 8.0
+        let _ = host.tree.set_rect(r.n.dialog.track, x + 8.0, at, 98.0, 17.0)
+        let left = x + 9.0
         for (id, lit) in [(r.n.dialog.top, !footer), (r.n.dialog.bottom, footer)] {
-            host.tree.move_to(id, left, at)
-            host.tree.set_bg(id, if lit { theme.accent } else { theme.surface_alt })
-            host.tree.set_fg(id, if lit { theme.accent_ink() } else { theme.text })
-            left += host.tree.w[id.to_u64()] + 3.0
+            let _ = host.tree.set_rect(id, left, at + 1.0, 48.0, 15.0)
+            host.tree.set_bg(id, if lit { theme.surface_alt } else { 0 })
+            host.tree.set_fg(id, if lit { theme.text } else { theme.text_muted })
+            left += 48.0
         }
         at += chips
     }
