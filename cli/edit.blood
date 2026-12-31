@@ -117,7 +117,7 @@ fn fill(mut e: octavo.Editor, pair: str) needs { octavo.SystemFonts } fails { oc
     let name = pair[0..at].clone()
     let value = pair[(at + 1)..pair.len()].clone()
     let kind = octavo.FieldKind.Unknown
-    // What a check box holds when it is on, which means on too.
+    // What the boxes of a check box hold when they are on.
     let held: Vec<str> = []
     for f in move e.fields() {
         if f.name == name {
@@ -128,16 +128,17 @@ fn fill(mut e: octavo.Editor, pair: str) needs { octavo.SystemFonts } fails { oc
     }
     match kind {
         .Checkbox => {
-            let word = value.lower()
-            let on = match word.clone() {
-                "off" | "no" | "false" | "0" | "" => false
-                "on" | "yes" | "true" | "1" => true
-                _ => {
-                    if !held.contains(value) { fail Usage {} }
-                    true
+            // The box's own names come first: one of them may be `No`.
+            if !value.is_empty() && held.contains(value) {
+                e.set_radio(name, value)?
+            } else {
+                let on = match value.lower() {
+                    "off" | "no" | "false" | "0" | "" => false
+                    "on" | "yes" | "true" | "1" => true
+                    _ => fail Usage {}
                 }
+                e.set_checked(name, on)?
             }
-            e.set_checked(name, on)?
         }
         .Radio => e.set_radio(name, value)?
         .Combo | .List => e.set_choice(name, [value])?

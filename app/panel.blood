@@ -100,6 +100,7 @@ fn Reader.stop_thumbs(mut r: Reader) {
 fn Reader.drop_outline(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.outline = .None
     r.outline_asked = false
+    r.toc_page = NO_PAGE
     r.n.toc.set_items(mut host.tree, [], [], [])
 }
 
@@ -141,6 +142,7 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.wishes.push(.Outline)
     }
     r.n.toc.set_rect(mut host.tree, x + 1.0, BELOW, wide - 1.0, tall)
+    r.follow_outline(mut host)
     if !note.is_empty() {
         let width = write_note(mut host.tree, r.n.toc_note, note, 0.0, 0.0, wide - 12.0)
         host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, BELOW + 12.0)
@@ -345,6 +347,39 @@ fn Reader.show_outline(mut r: Reader, mut host: ovel.host.HeadlessHost, move ent
     r.outline = .Some(entries)
 }
 
+/// Mark the entry that one is at, and keep it in view, when another page is
+/// read. An entry that was picked keeps the mark while its page shows.
+fn Reader.follow_outline(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.toc_page == r.at { return }
+    let .Some(entries) = r.outline else { return }
+    r.toc_page = r.at
+    let picked = r.n.toc.selected
+    if picked < entries.len() && entries[picked].page == .Some(r.at) { return }
+    let entry = entry_at(entries, r.at)
+    r.n.toc.selected = entry
+    if entry < entries.len() {
+        let shown = entry
+        while r.n.toc.place_of(shown) is .None { shown = r.n.toc.parent_of(shown) }
+        if r.n.toc.place_of(shown) is .Some(p) { r.n.toc.reveal(mut host.tree, p) }
+    }
+    r.n.toc.paint(mut host.tree)
+}
+
+/// The first entry that begins on `page`, or else the last one of the nearest
+/// page before it; `NO_ENTRY` when all of them come later.
+priv fn entry_at(entries: [octavo.OutlineEntry], page: u64) -> u64 {
+    let (best, on) = (NO_ENTRY, 0u64)
+    for i in 0..entries.len() {
+        let .Some(p) = entries[i].page else { continue }
+        if p == page { return i }
+        if p < page && (best == NO_ENTRY || p >= on) {
+            best = i
+            on = p
+        }
+    }
+    best
+}
+
 /// Go where entry `i` of the outline points.
 fn Reader.go_to_entry(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     let .Some(entries) = r.outline else { return }
@@ -352,6 +387,8 @@ fn Reader.go_to_entry(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     let .Some(page) = entries[i].page else { return }
     if page >= r.sheets.sizes.len() { return }
     r.scroll_to(host, r.x, r.sheets.top(page) + entries[i].down * r.sheets.scale() - GAP)
+    // The page where this ends does not take the mark from the entry.
+    r.toc_page = r.page(host)
 }
 
 /// Go to the page that was picked in the grid. Its mark stays on it, also

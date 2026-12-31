@@ -518,8 +518,8 @@ fn Editor.set_checked_now(mut e: Editor, name: str, on: bool) needs { SystemFont
     e.settle_form(name)?
 }
 
-/// Choose a button of the radio group `name`, by what it holds. An empty
-/// value chooses none.
+/// Choose a button of the radio group or check box `name`, by what it holds.
+/// An empty value chooses none.
 pub fn Editor.set_radio(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
     e.begin_change()
     let done = try e.set_radio_now(name, value)
@@ -527,7 +527,7 @@ pub fn Editor.set_radio(mut e: Editor, name: str, value: str) needs { SystemFont
 }
 
 fn Editor.set_radio_now(mut e: Editor, name: str, value: str) needs { SystemFonts } fails { EditError } {
-    let kinds = [FieldKind.Radio]
+    let kinds = [FieldKind.Radio, .Checkbox]
     let nodes = e.named_fields(name, kinds, "radio group")?
     for n in nodes {
         let state: Vec<u8> = []

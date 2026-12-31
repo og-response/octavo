@@ -153,3 +153,32 @@ test "a signature that is not there yet is made first, then placed" {
     let .Place { item, asset } = changes[0] else { assert false; return }
     assert item.art == .Ink(0) && asset is .Some(.Strokes(_)) && r.placing == .None
 }
+
+test "a handle in the gap between two pages changes the size by what it is dragged" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.filling(mut h)
+    // One item ends where its page ends, the other one begins where its page does.
+    for (page, top, corner) in [(0u64, 560.0f64, 3u64), (1u64, 0.0f64, 1u64)] {
+        let item = tick_item(page, 100.0)
+        item.id = 7
+        item.y0 = top
+        item.y1 = top + 40.0
+        r.items = [item]
+        r.picked = 7
+        r.scroll_to(h, 0.0, r.sheets.top(1) - 100.0)
+        r.settle(mut h)
+        let handle = r.n.style.handles[corner].to_u64()
+        let (x, y) = (h.tree.x[handle] + h.tree.w[handle] / 2.0, h.tree.y[handle] + h.tree.h[handle] / 2.0)
+        let (_, down) = r.point_of(h, page, x, y)
+        assert down < 0.0 || down > 600.0
+        r.press_at(mut h, x, y)
+        r.on_event(mut h, .PointerMove { x: x + 10.0, y })
+        r.on_event(mut h, .PointerUp { x: x + 10.0, y, button: .Left, mods: 0 })
+        let changes = r.changes()
+        assert changes.len() == 1
+        let .Update(to) = changes[0] else { assert false; return }
+        assert (to.y0 - top).abs() < 0.5 && (to.y1 - top - 40.0).abs() < 0.5 && to.x1 - to.x0 > 20.0
+        r.changing = false
+    }
+}

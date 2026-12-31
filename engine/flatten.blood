@@ -72,7 +72,9 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
     for k in 0..list.len() {
         let annot = entries_of(e.resolve(list[k].clone()))
         let kind = e.lookup(annot, "Subtype")
-        if is_name_value(kind, "Link") {
+        // A pinned file is reached only through its annotation, so drawing its
+        // mark into the page would lose it.
+        if is_name_value(kind, "Link") || is_name_value(kind, "FileAttachment") {
             kept.push(list[k].clone())
             continue
         }
@@ -137,7 +139,7 @@ fn Editor.redraw(mut e: Editor) -> Redraw {
 }
 
 /// Draw what forms and annotations show into page `i`: it then looks the same
-/// and nothing of it can be changed. Links stay.
+/// and nothing of it can be changed. Links and attached files stay.
 pub fn Editor.flatten_page(mut e: Editor, i: u64) needs { SystemFonts } fails { EditError } {
     e.begin_change()
     let done = try e.flatten_page_now(i)

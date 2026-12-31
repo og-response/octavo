@@ -216,6 +216,8 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     // What was picked meanwhile stays picked.
     // A drawing is not picked: the next stroke is to start anywhere.
     if c.chosen != 0 && r.picked == 0 && r.placing != .Some(.Draw) { r.picked = c.chosen }
+    // An item that is gone, as after an undo, would still have the arrows.
+    if r.picked_item() is .None { r.picked = 0 }
     let Changed { sizes, show, .. } = move c
     // In the grid the pages that were picked stay picked, where they are now.
     let picked: Vec<u64> = if !r.organizing { [] } else if by is .Some(.Rotate { pages, .. }) { [p for p in pages] } else if by is .Some(.Move { to, .. }) { [to] } else { [] }
@@ -235,6 +237,17 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
         r.marks.clear()
         r.hold = .None
     }
+    // A small page that is being dragged is the same page at its new place; the
+    // drag ends when that page is gone, or nobody knows where it is.
+    if r.page_drag is .Some(d) && (!same_pages || by is .None) {
+        let now: Option<u64> = if by is .Some(change) { page_after(d.from, change) } else { .None }
+        r.page_drag = if now is .Some(from) && from <= last {
+            let before: Option<u64> = if d.before is .Some(at) { .Some(std.num.min(at, last + 1)) } else { .None }
+            .Some(PageDrag { from, before })
+        } else {
+            .None
+        }
+    }
     r.texts.clear()
     r.reading.clear()
     r.asked.clear()
@@ -242,7 +255,13 @@ fn Reader.hear_changed(mut r: Reader, mut host: ovel.host.HeadlessHost, move c: 
     r.selection = .None
     r.grasp = .None
     if r.find.open { r.close_find(mut host) }
-    if !same_pages { r.drop_outline(mut host) }
+    if !same_pages {
+        r.drop_outline(mut host)
+    } else if by is .None && r.outline is .Some(_) {
+        // Pages of one size may have changed places: the outline is read again,
+        // and the one that shows stays when it is the same.
+        r.wishes.push(.Outline)
+    }
     if r.organizing {
         // The numbers of the pages may mean other pages now.
         for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
