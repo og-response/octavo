@@ -6,6 +6,8 @@ namespace octavo
 pub struct File {
     pub data: Vec<u8>
     pub doc: pdf.Doc
+    /// How many bytes its streams gave since the page began.
+    pub unpacked: u64
 }
 
 /// Left, bottom, right and top, in that order whatever the file says.
@@ -27,7 +29,7 @@ pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
 
 pub fn File.open(move data: Vec<u8>) -> File fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
-    File { data, doc }
+    File { data, doc, unpacked: 0 }
 }
 
 pub fn File.value(f: File, id: pdf.ObjId) -> pdf.Obj { pdf.arena_get(f.doc.arena, id) }
