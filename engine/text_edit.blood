@@ -609,7 +609,7 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
             added = e.moved_text(w, taken, dx, dy, rect)?
         }
         .Replace(text) => {
-            let (made, new_font) = e.new_text(mut d, mut w, data, blocks[block], text, size)?
+            let (made, new_font) = e.new_text(i, mut d, mut w, data, blocks[block], text, size)?
             added.push(made)
             font = new_font
         }
@@ -638,7 +638,7 @@ fn Editor.change_block_now(mut e: Editor, mut d: Document, i: u64, block: u64, c
     for s in spelled.items_view() { edits.push((w.spellings[s].from, w.spellings[s].to, w.spellings[s].without.clone())) }
     edits.sort_by(|a, b| a.0.cmp(b.0))
     e.write_parts(i, data, parts, edits)?
-    if font is .Some(f) { e.add_resource(i, e.font_resource(f))? }
+    if font is .Some(f) { e.add_resource(i, e.page_font(i, f))? }
 }
 
 fn within_box(r: Rect, page: Rect) -> bool {
@@ -740,7 +740,7 @@ const SPACE_ROOM: f64 = 0.28
 
 /// The new text of a block, written at the operator where its first line
 /// starts, and the new font that it needs, when the old ones lack letters.
-fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: Block, text: str, page: PageSize) -> (Added, Option<u64>) needs { SystemFonts } fails { EditError } {
+fn Editor.new_text(mut e: Editor, i: u64, mut d: Document, mut w: Walk, data: [u8], b: Block, text: str, page: PageSize) -> (Added, Option<u64>) needs { SystemFonts } fails { EditError } {
     let lines = lines_of(text)
     if lines.len() > MAX_LINES { fail refused("the text has too many lines") }
     // The character that starts the first line.
@@ -808,7 +808,7 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
     let scale = size_text * stretch
     let body = std.bytes.Bytes.new()
     if new_font is .Some(f) {
-        body.push_str("/${e.font_resource(f).name} ")
+        body.push_str("/${e.page_font(i, f).name} ")
         push_fine(mut body, size_text)
         body.push_str(" Tf\n")
     } else if chosen is .Some(found) && w.ops[found.2].font != w.ops[op_at].font {

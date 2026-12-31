@@ -117,6 +117,12 @@ fn Editor.font_resource(e: Editor, font: u64) -> Named {
     Named { kind: "Font", name: "OcF$num", value: ref_value(num) }
 }
 
+/// The same under a name that page `i` does not have for another font.
+fn Editor.page_font(mut e: Editor, i: u64, font: u64) -> Named {
+    let num = e.fonts[font].num
+    Named { kind: "Font", name: e.free_name(i, "Font", "OcF", num), value: ref_value(num) }
+}
+
 /// The width of `line` for a size of 1.
 fn Editor.width_of(e: Editor, font: u64, line: str) -> f64 { e.fonts[font].width(line) }
 

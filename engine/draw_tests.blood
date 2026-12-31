@@ -127,3 +127,115 @@ test "letters that the standard fonts lack take a font into the file" {
     let from = std.bytes.find(out, 0, out.len(), "/FontFile2")
     assert from < out.len() && std.bytes.find(out, from + 1, out.len(), "/FontFile2") == out.len()
 }
+
+/// A page whose resources already have the names `prefix1` to `prefix40` of
+/// the kind `kind` for object 4, which `content` draws.
+fn named_page(kind: str, prefix: str, object: str, content: str, more: str) -> Vec<u8> {
+    let names = ""
+    for k in 1..41u64 { names.push("/$prefix$k 4 0 R ") }
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 60] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /$kind << $names>> >> $more >>",
+        object.clone(),
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+    ])
+}
+
+/// Draws each name of `named_page` in a square of its own along the lower edge.
+fn drawn_names(prefix: str) -> str {
+    let content = ""
+    for k in 1..41u64 { content.push("q 2 0 0 2 ${(k - 1) * 2} 0 cm /$prefix$k Do Q ") }
+    content
+}
+
+fn all_red(b: Bitmap) -> bool {
+    for k in 0..40u64 { if pixel(b, k * 2 + 1, 59) != 0xFF00_00FF { return false } }
+    true
+}
+
+const RED_DOT: str = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 7 >>\nstream\nFF0000>\nendstream"
+
+test "a new picture takes a name that the page does not have" {
+    provide { SystemFonts.None } {
+        let file = named_page("XObject", "OcI", RED_DOT, drawn_names("OcI"), "")
+        let green: Vec<u8> = [0, 255, 0, 255]
+        let area = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }
+        let e = Editor.open(file.clone())?
+        e.add_pixels(0, area, 1, 1, green)?
+        let b = pixels_of(e.save()?)?
+        assert all_red(b) && pixel(b, 5, 5) == 0x00FF_00FF
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: green.clone() })?
+        let marked = Editor.open(file)?
+        marked.add_picture_watermark([0], png, 10.0, 1.0, 0.0)?
+        assert all_red(pixels_of(marked.save()?)?)
+    }
+}
+
+test "a picture stays when a new file gives its number to a later one" {
+    provide { SystemFonts.None } {
+        let red: Vec<u8> = [255, 0, 0, 255]
+        let green: Vec<u8> = [0, 255, 0, 255]
+        // Objects that nothing uses push the number of the first picture up.
+        // A new file leaves them out, so later pictures reach it again.
+        for unused in [20u64, 21] {
+            let bodies: Vec<str> = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] >>",
+            ]
+            for _ in 0..unused { bodies.push("<< >>") }
+            let e = Editor.open(pdf_of(bodies))?
+            e.add_pixels(0, Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }, 1, 1, red)?
+            let again = Editor.open(e.save_compact()?)?
+            for k in 0..24u64 {
+                let x = (k % 8).to_f64() * 11.0
+                let y = 20.0 + (k / 8).to_f64() * 11.0
+                again.add_pixels(0, Rect { x0: x, y0: y, x1: x + 10.0, y1: y + 10.0 }, 1, 1, green)?
+            }
+            assert pixel(pixels_of(again.save()?)?, 5, 5) == 0xFF00_00FF
+        }
+    }
+}
+
+test "a new font takes a name that the page does not have" {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+    let content = "BT "
+    for k in 1..41u64 { content.push("/OcF$k 2 Tf (x) Tj ") }
+    content.push("ET")
+    let e = Editor.open(named_page("Font", "OcF", font, content, ""))?
+    let style = TextStyle { face: Face { family: .Symbol, bold: false, italic: false }, size: 20.0, color: black() }
+    provide { SampleFont } { e.add_text(0, 10.0, 10.0, "AB", style)? }
+    let out = e.save()?
+    provide { SystemFonts.None } {
+        let d = Document.open(out)?
+        let t = d.read_text(0)
+        let want = ""
+        for _ in 0..40u64 { want.push("x") }
+        let got = t.string(0, t.letters.len()).replace("\n", "").replace(" ", "")
+        want.push("AB")
+        assert got == want
+    }
+}
+
+test "a flattened box takes a name that the page does not have" {
+    provide { SystemFonts.None } {
+        let red = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 21 >>\nstream\n1 0 0 rg 0 0 1 1 re f\nendstream"
+        let names = ""
+        for k in 1..41u64 { names.push("/OcX$k 4 0 R ") }
+        let content = drawn_names("OcX")
+        let green = "0 1 0 rg 0 0 10 10 re f"
+        let e = Editor.open(pdf_of([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 60] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << $names>> >> /Annots [6 0 R] >>",
+            red,
+            "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+            "<< /Type /Annot /Subtype /Square /Rect [0 50 10 60] /AP << /N 7 0 R >> >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length ${green.len()} >>\nstream\n$green\nendstream",
+        ]))?
+        e.flatten()?
+        let b = pixels_of(e.save()?)?
+        assert all_red(b) && pixel(b, 5, 5) == 0x00FF_00FF
+    }
+}

@@ -114,6 +114,22 @@ fn open_states(data: [u8]) -> (u64, u64, bool) {
     (lead, trail, in_text)
 }
 
+/// A name for object `num` among the resources of `kind` of page `i`. A new
+/// file numbers its objects anew, so the page may have the name made of the
+/// number for another object.
+fn Editor.free_name(mut e: Editor, i: u64, kind: str, prefix: str, num: u32) -> str {
+    let dict = e.page_dict(i)
+    let all = entries_of(e.lookup(dict, "Resources"))
+    let part = entries_of(e.lookup(all, kind))
+    let name = "$prefix$num"
+    let more: u64 = 1
+    while has_key(part, name) && !(value_in(part, name) is .Ref { num: held, .. } && held == num) {
+        more += 1
+        name = "$prefix${num}_$more"
+    }
+    name
+}
+
 /// The streams of the content of a page.
 fn Editor.content_of(mut e: Editor, dict: [Entry]) -> Vec<Value> {
     let contents = value_in(dict, "Contents")
@@ -374,7 +390,7 @@ fn Editor.add_text_now(mut e: Editor, i: u64, x: f64, y: f64, text: str, style: 
     let lines = lines_of(text)
     let font = e.font_for(lines, style.face)?
     let out = std.bytes.Bytes.new()
-    let resources: Vec<Named> = [e.font_resource(font)]
+    let resources: Vec<Named> = [e.page_font(i, font)]
     e.push_alpha(mut out, style.color.a, 255, mut resources)
     out.push_str("BT\n")
     out.push_str("/${resources[0].name} ")
@@ -508,7 +524,7 @@ fn Editor.place_picture(mut e: Editor, i: u64, rect: Rect, num: u32, turn: Matri
     let out = std.bytes.Bytes.new()
     push_op(mut out, [rect.width(), 0.0, 0.0, -rect.height(), rect.x0, rect.y1], "cm")
     if turn != IDENTITY { push_op(mut out, [turn.a, turn.b, turn.c, turn.d, turn.e, turn.f], "cm") }
-    let name = "OcI$num"
+    let name = e.free_name(i, "XObject", "OcI", num)
     out.push_str("/$name Do\n")
     e.append_content(i, out.view_of(), [Named { kind: "XObject", name, value: ref_value(num) }], false)?
 }
