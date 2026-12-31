@@ -37,6 +37,17 @@ pub struct Editor {
     /// Objects that the file has and that cannot be read. A change may leave
     /// them where they are; a new file may not lose them.
     priv unreadable: Set<u32>
+    /// Where the header of the file stands. An object said to be there, or at
+    /// the start, is none: some writers mark a free number so.
+    priv header: u64
+    /// Set when the change that goes on met something that cannot be read.
+    priv stumbled: bool
+    /// Changes that are going on, one inside another.
+    priv depth: u64
+    /// What to put back when the change is refused.
+    priv before: Vec<(u32, Option<Changed>)>
+    priv closed_before: Vec<u32>
+    priv fonts_before: u64
     /// Pages whose first content is closed, so that more can follow it.
     priv closed: Set<u32>
     priv fonts: Vec<NewFont>
@@ -68,7 +79,14 @@ fn read_editor(move data: Vec<u8>) -> Editor fails { Unreadable } {
             pages.push(PageRef { num: info.obj_num, gen: info.gen, inherited })
         }
         let size = std.num.min(file.doc.declared_size, pdf.MAX_XREF_SIZE).to_u32()
+        let header = std.bytes.find(file.data, 0, std.num.min(file.data.len(), 1024), "%PDF-")
         Editor {
+            header
+            stumbled: false
+            depth: 0
+            before: []
+            closed_before: []
+            fonts_before: 0
             file
             pages
             objects: Map.new<u32, Changed>()
@@ -96,11 +114,64 @@ fn Editor.check_page(e: Editor, i: u64) fails { EditError } {
 /// The object `num` as it is now.
 fn Editor.load(mut e: Editor, num: u32) -> Value {
     if e.objects.get_view(num) is .Some(c) { return c.value.clone() }
-    if e.unreadable.contains(num) { return .Null }
-    let found = try pdf.get_obj(e.file.data, mut e.file.doc, num)
-    if found is .Ok(id) { return e.file.value_of(id) }
-    e.unreadable.insert(num)
-    .Null
+    match e.find(num) {
+        .Some(id) => e.file.value_of(id)
+        .None => .Null
+    }
+}
+
+/// Where the file has object `num`. `.None` when it cannot be read, which is
+/// remembered: it is not the same as an object that is not there.
+fn Editor.find(mut e: Editor, num: u32) -> Option<pdf.ObjId> {
+    if !e.unreadable.contains(num) {
+        match try pdf.get_obj(e.file.data, mut e.file.doc, num) {
+            .Ok(id) => return .Some(id)
+            .Err(.InvalidObject { at, .. }) if at == 0 || at == e.header => return .None
+            .Err(_) => { e.unreadable.insert(num) }
+        }
+    }
+    e.stumbled = true
+    .None
+}
+
+/// Start a change that takes back all of itself when it cannot keep what was
+/// there.
+fn Editor.begin_change(mut e: Editor) {
+    if e.depth == 0 {
+        e.stumbled = false
+        e.before.clear()
+        e.closed_before.clear()
+        e.fonts_before = e.fonts.len()
+    }
+    e.depth += 1
+}
+
+fn Editor.end_change(mut e: Editor, done: Result<(), EditError>) fails { EditError } {
+    e.depth -= 1
+    if e.depth > 0 {
+        if done is .Err(why) { fail refused(why.reason) }
+        return
+    }
+    if e.stumbled {
+        e.roll_back()
+        fail refused("a part of the file cannot be read, and the change could lose it")
+    }
+    if done is .Err(why) {
+        e.roll_back()
+        fail refused(why.reason)
+    }
+}
+
+fn Editor.roll_back(mut e: Editor) {
+    while e.before.len() > 0 {
+        let (num, old) = e.before.pop() ?? (0, .None)
+        match move old {
+            .Some(c) => { e.objects.insert(num, c) }
+            .None => { let _ = e.objects.remove(num) }
+        }
+    }
+    for num in e.closed_before { let _ = e.closed.remove(num) }
+    e.fonts.truncate(e.fonts_before)
 }
 
 /// Whether `v` leads to an object that cannot be read, which looks like
@@ -126,6 +197,11 @@ fn Editor.resolve(mut e: Editor, move v: Value) -> Value {
 fn Editor.lookup(mut e: Editor, dict: [Entry], key: [u8]) -> Value { e.resolve(value_in(dict, key)) }
 
 fn Editor.put(mut e: Editor, num: u32, gen: u16, move value: Value) {
+    if e.depth > 0 {
+        let old: Option<Changed> = .None
+        if e.objects.get_view(num) is .Some(c) { old = .Some(Changed { gen: c.gen, value: c.value.clone() }) }
+        e.before.push((num, move old))
+    }
     e.objects.insert(num, Changed { gen, value })
 }
 
@@ -219,6 +295,12 @@ fn Editor.from_view(mut e: Editor, i: u64) -> Matrix {
 
 /// Turn page `i` by `degrees` clockwise, a multiple of 90.
 pub fn Editor.rotate(mut e: Editor, i: u64, degrees: i64) fails { EditError } {
+    e.begin_change()
+    let done = try e.rotate_now(i, degrees)
+    e.end_change(done)?
+}
+
+fn Editor.rotate_now(mut e: Editor, i: u64, degrees: i64) fails { EditError } {
     e.check_page(i)?
     if degrees % 90 != 0 { fail refused("a page turns by multiples of 90 degrees") }
     let (_, turn) = e.geometry(i)
@@ -266,6 +348,9 @@ pub fn Editor.move_page(mut e: Editor, from: u64, to: u64) fails { EditError } {
 pub fn Editor.delete(mut e: Editor, i: u64) fails { EditError } {
     e.check_page(i)?
     if e.pages.len() == 1 { fail refused("the only page cannot be deleted") }
+    e.begin_change()
+    e.forget_boxes(i)
+    e.end_change(.Ok(()))?
     e.removed.insert(e.pages[i].num)
     let pages: Vec<PageRef> = []
     for k in 0..e.pages.len() { if k != i { pages.push(e.copy_of_page(k)) } }
