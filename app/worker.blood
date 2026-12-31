@@ -9,6 +9,8 @@ struct Want {
     page: u64
     scale: f64
     part: octavo.Crop
+    /// The version of the document that it is drawn from.
+    stamp: u64 = 0
 }
 
 enum Ask {
@@ -26,6 +28,11 @@ enum Ask {
     Find { what: str, from: u64 }
     Copy(Stretch)
     Export(ExportJob)
+    Change(Change)
+    Undo
+    Redo
+    Save { path: str, fresh: bool }
+    Extract { path: str, pages: Vec<u64>, fresh: bool }
 }
 
 enum Told {
@@ -41,6 +48,11 @@ enum Told {
     /// Pages of an export that are written, of how many.
     Exporting { done: u64, total: u64 }
     Exported(Result<Exported, str>)
+    Changed(Changed)
+    /// A change that could not be made.
+    Refused(str)
+    Saved(str)
+    NotSaved(str)
 }
 
 struct Worker {
@@ -60,6 +72,10 @@ struct Worker {
     copying: Option<Copying>
     search: Search
     exporting: Option<Exporting>
+    /// The bytes of the file, until a change makes a session of them.
+    source: Vec<u8>
+    session: Option<Session>
+    stamp: u64
 }
 
 struct Copying {
@@ -80,7 +96,7 @@ struct Search {
 
 fn Search.none() -> Search { Search { what: "", needle: octavo.Needle.new(""), page: 0, left: 0, found: 0 } }
 
-fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None } }
+fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [], drawn: 0, unread: [], thumbs: [], outline: false, copying: .None, search: Search.none(), exporting: .None, source: [], session: .None, stamp: 0 } }
 
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs } {
     match ask {
@@ -93,6 +109,9 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             w.copying = .None
             w.search = Search.none()
             w.exporting = .None
+            w.session = .None
+            w.source.clear()
+            w.stamp = 0
             w.document = .None
             .Some(w.open(path))
         }
@@ -124,6 +143,11 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
             w.exporting = .Some(Exporting { next: job.from, job })
             .None
         }
+        .Change(change) => .Some(w.change(change))
+        .Undo => w.step(true)
+        .Redo => w.step(false)
+        .Save { path, fresh } => .Some(w.save(path, fresh))
+        .Extract { path, pages, fresh } => .Some(w.extract(path, pages, fresh))
         .Copy(all) => {
             w.copying = .Some(Copying { all, page: all.from.page, text: "" })
             .None
@@ -133,12 +157,14 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { std.sys.Fs 
 
 fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
     try {
-        let document = octavo.Document.open(std.sys.Fs.read(path)?)?
+        let bytes = std.sys.Fs.read(path)?
+        let document = octavo.Document.open(bytes.clone())?
         let sizes = Vec.with_capacity<octavo.PageSize>(document.page_count())
         for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
         if sizes.is_empty() { fail octavo.Unreadable { reason: "It has no pages" } }
         let title = document.title()
         w.document = .Some(document)
+        w.source = bytes
         .Opened { path: path.clone(), title, sizes }
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -158,7 +184,7 @@ fn Worker.draw(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     while w.done < w.list.len() {
         let want = w.list[w.done]
         w.done += 1
-        if w.sent.contains(want) { continue }
+        if w.sent.contains(want) || want.stamp != w.stamp { continue }
         let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
         let picture = document.render_part(want.page, want.scale, want.part)
         w.document = .Some(document)
@@ -219,7 +245,7 @@ fn Worker.gather(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
 /// One small picture.
 fn Worker.thumb(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts } {
     let .Ok(want) = (try w.thumbs.pop()) else { return .None }
-    if want.page >= w.pages() { return .None }
+    if want.page >= w.pages() || want.stamp != w.stamp { return .None }
     let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
     let picture = document.render_part(want.page, want.scale, want.part)
     w.document = .Some(document)

@@ -2,27 +2,38 @@
 namespace octavo_app
 
 /// What the path that the dialog brings is wanted for.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 enum Purpose {
     Export { kind: Export, page: u64 }
+    SaveAs
+    Extract(Vec<u64>)
 }
 
 /// Ask for a path to write to. `purpose` says what for, when it comes.
-fn Reader.ask_save(mut r: Reader, purpose: Purpose, title: str, name: str, kind: str) {
-    r.asking_before = r.asking
+fn Reader.ask_save(mut r: Reader, move purpose: Purpose, title: str, name: str, kind: str) {
+    r.asking_before = r.asking.clone()
     r.asking = .Some(purpose)
     r.wishes.push(.AskSave { title: title.clone(), name: name.clone(), kind: kind.clone() })
 }
 
 /// The system showed no dialog, such as while one is open already: its answer
 /// is still for what it was opened for.
-fn Reader.not_asked(mut r: Reader) { r.asking = r.asking_before }
+fn Reader.not_asked(mut r: Reader) { r.asking = r.asking_before.clone() }
 
 fn Reader.save_path(mut r: Reader, path: str) {
-    let .Some(purpose) = r.asking else { return }
-    r.asking = .None
+    let .Some(purpose) = std.mem.replace(mut r.asking, .None) else { return }
     r.asking_before = .None
     match purpose {
         .Export { kind, page } => r.export_to(path, kind, page)
+        .SaveAs => {
+            let (target, added) = with_ending(path, "pdf")
+            r.saving = true
+            r.wishes.push(.Save { path: target, fresh: added })
+        }
+        .Extract(pages) => {
+            let (target, added) = with_ending(path, "pdf")
+            r.say(.Busy, "Extracting…", .None)
+            r.wishes.push(.Extract { path: target, pages: pages.clone(), fresh: added })
+        }
     }
 }

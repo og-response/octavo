@@ -29,6 +29,13 @@ enum Wish {
     /// Ask where to save a file of this kind, with `name` filled in.
     AskSave { title: str, name: str, kind: str }
     Export(ExportJob)
+    Change(Change)
+    Undo
+    Redo
+    Save { path: str, fresh: bool }
+    Extract { path: str, pages: Vec<u64>, fresh: bool }
+    /// Close the window: nothing would be lost.
+    Quit
     /// Show a folder in the file manager.
     Reveal(str)
     /// Give the title bar the theme that the user chose.
@@ -114,6 +121,25 @@ struct Reader {
     /// the last question.
     asking: Option<Purpose>
     asking_before: Option<Purpose>
+    /// Where the document is saved.
+    path: str
+    dirty: bool
+    can_undo: bool
+    can_redo: bool
+    /// A change, or a save, is on its way.
+    changing: bool
+    saving: bool
+    /// The version that the pictures are of.
+    stamp: u64
+    /// The question before changes are lost, and what waits for its answer or for a save.
+    confirm: Option<After>
+    after: Option<After>
+    /// Pages that are marked in the panel, in order.
+    marks: Vec<u64>
+    page_drag: Option<PageDrag>
+    /// The press only marked, so its click goes nowhere.
+    marking: bool
+    tinted: Vec<u32>
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -155,6 +181,19 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         notice: .None
         asking: .None
         asking_before: .None
+        path: ""
+        dirty: false
+        can_undo: false
+        can_redo: false
+        changing: false
+        saving: false
+        stamp: 0
+        confirm: .None
+        after: .None
+        marks: []
+        page_drag: .None
+        marking: false
+        tinted: []
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -190,6 +229,7 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     n.tools.open = tool
     n.tools.scroll = tool_at
     r.n = n
+    r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
     host.draw_list.clear()
@@ -217,6 +257,17 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.name = name_of(path)
+    r.path = path.clone()
+    r.dirty = false
+    r.can_undo = false
+    r.can_redo = false
+    r.changing = false
+    r.saving = false
+    r.stamp = 0
+    r.confirm = .None
+    r.after = .None
+    r.marks.clear()
+    r.page_drag = .None
     r.state = .Opening
     r.opening = 0.0
     r.waits += 1
@@ -295,7 +346,21 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
         .Exporting { done, total } => r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
-        .Exported(result) => r.hear_export(result)
+        .Exported(result) => {
+            r.hear_export(result)
+            if std.mem.replace(mut r.after, .None) is .Some(after) { r.go_after(mut host, after) }
+        }
+        .Changed(c) => r.hear_changed(mut host, move c)
+        .Refused(reason) => {
+            r.changing = false
+            r.say(.Bad, reason, .None)
+        }
+        .Saved(path) => r.hear_saved(mut host, path)
+        .NotSaved(reason) => {
+            r.saving = false
+            r.after = .None
+            r.say(.Bad, reason, .None)
+        }
     }
     r.settle(mut host)
 }

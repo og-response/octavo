@@ -1,0 +1,79 @@
+namespace octavo_app
+
+/// Three pages of different widths, which tell them apart.
+fn three_widths() -> Vec<u8> {
+    octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 60] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 60] >>",
+    ])
+}
+
+fn widths(bytes: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    try {
+        let d = octavo.Document.open(bytes.to_vec())?
+        for i in 0..d.page_count() { out.push(d.page_size(i).width) }
+    } catch {
+        octavo.Unreadable { .. } => out.push(-1.0)
+    }
+    out
+}
+
+fn Session.does(mut s: Session, change: Change) -> bool {
+    try {
+        let _ = s.apply(change)?
+        true
+    } catch {
+        octavo.Unreadable { .. } => false
+        octavo.EditError { .. } => false
+    }
+}
+
+test "changes are undone and done again, and only changes are unsaved" {
+    let s = Session.new(three_widths())
+    assert !s.is_dirty() && !s.can_undo()
+    assert s.does(.Delete([1])) && widths(s.bytes()) == [100.0, 300.0]
+    assert s.does(.Move { from: 1, to: 0 }) && widths(s.bytes()) == [300.0, 100.0]
+    assert s.does(.Rotate { pages: [1], degrees: 90 }) && widths(s.bytes()) == [300.0, 60.0]
+    assert s.is_dirty()
+    assert s.undo() && s.undo() && widths(s.bytes()) == [100.0, 300.0]
+    assert s.redo() && widths(s.bytes()) == [300.0, 100.0]
+    assert s.undo() && s.undo() && !s.can_undo() && !s.is_dirty()
+    assert s.bytes() == three_widths()
+    // A new change drops what was undone.
+    assert s.does(.InsertBlank(1)) && !s.can_redo() && widths(s.bytes()) == [100.0, 100.0, 200.0, 300.0]
+    s.keep_saved()
+    assert !s.is_dirty()
+    assert s.undo() && s.is_dirty()
+}
+
+test "a change that can't be made leaves the document alone" {
+    let s = Session.new(three_widths())
+    assert !s.does(.Delete([0, 1, 2]))
+    assert !s.can_undo() && s.bytes() == three_widths()
+}
+
+test "saving writes what shows, and over nothing without a question" {
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("a.pdf", three_widths())?
+        assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
+        let Option.Some(.Changed(c)) = w.take(.Change(.Delete([0]))) else { assert false; return }
+        assert c.sizes.len() == 2 && c.dirty && c.can_undo && c.stamp == 1
+        // The file stays as it was until it is saved.
+        assert std.sys.Fs.read("a.pdf")? == three_widths()
+        assert w.take(.Save { path: "a.pdf", fresh: true }) is .Some(.NotSaved(_))
+        assert w.take(.Save { path: "b.pdf", fresh: true }) is .Some(.Saved(_))
+        assert widths(std.sys.Fs.read("b.pdf")?) == [200.0, 300.0]
+        let Option.Some(.Changed(undone)) = w.take(.Undo) else { assert false; return }
+        assert undone.dirty && undone.sizes.len() == 3 && undone.can_redo
+        assert w.take(.Extract { path: "c.pdf", pages: [2, 0], fresh: false }) is .Some(.Exported(.Ok(_)))
+        assert widths(std.sys.Fs.read("c.pdf")?) == [300.0, 100.0]
+        // Pictures of an older version are not drawn anymore.
+        assert w.take(.Draw { list: [Want { page: 0, scale: 1.0, part: octavo.Crop { x: 0, y: 0, width: 9, height: 9 } }], taken: 0 }) is .None
+        assert w.draw() is .None
+    }
+}

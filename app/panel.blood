@@ -199,7 +199,7 @@ fn Reader.fill_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let i = node.to_u64()
         let size = r.sheets.sizes[page]
         let scale = (host.tree.w[i].to_f64() * px / size.width).min(host.tree.h[i].to_f64() * px / size.height)
-        let want = Want { page, scale, part: size.whole(scale) }
+        let want = Want { page, scale, part: size.whole(scale), stamp: r.stamp }
         if [t.want for t in r.thumbs].contains(want) { continue }
         let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy
         let bottom = y + host.tree.h[i]

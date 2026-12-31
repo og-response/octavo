@@ -1,0 +1,129 @@
+/// The document as it is being changed. The file is never touched here: each
+/// change makes a new version of its bytes, of which only what differs from
+/// the version before is kept, and saving writes the one that shows.
+namespace octavo_app
+
+/// A change that the user makes.
+@derive(Eq, Show)
+enum Change {
+    Rotate { pages: Vec<u64>, degrees: i64 }
+    Delete(Vec<u64>)
+    /// An empty page like the one before the place `at`, standing there.
+    InsertBlank(u64)
+    Move { from: u64, to: u64 }
+}
+
+/// The bytes of a version: the first `keep` of the one before, then `tail`.
+struct Version {
+    keep: u64
+    tail: Vec<u8>
+}
+
+/// What can be gone back to.
+@derive(Copy)
+struct Step {
+    version: u64
+    id: u64
+}
+
+struct Session {
+    versions: Vec<Version>
+    steps: Vec<Step>
+    at: u64
+    /// The step that the file has.
+    saved: u64
+    next: u64
+}
+
+/// Steps that can be undone.
+const MAX_STEPS: u64 = 200
+
+fn Session.new(move data: Vec<u8>) -> Session {
+    Session { versions: [Version { keep: 0, tail: data }], steps: [Step { version: 0, id: 0 }], at: 0, saved: 0, next: 1 }
+}
+
+/// The bytes of the version that shows.
+fn Session.bytes(s: Session) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..=s.steps[s.at].version {
+        out.truncate(s.versions[i].keep)
+        out.push_bytes(s.versions[i].tail)
+    }
+    out
+}
+
+fn Session.can_undo(s: Session) -> bool { s.at > 0 }
+
+fn Session.can_redo(s: Session) -> bool { s.at + 1 < s.steps.len() }
+
+fn Session.is_dirty(s: Session) -> bool { s.steps[s.at].id != s.saved }
+
+fn Session.keep_saved(mut s: Session) { s.saved = s.steps[s.at].id }
+
+fn Session.undo(mut s: Session) -> bool {
+    if !s.can_undo() { return false }
+    s.at -= 1
+    true
+}
+
+fn Session.redo(mut s: Session) -> bool {
+    if !s.can_redo() { return false }
+    s.at += 1
+    true
+}
+
+/// Make `data` the next version, as one step. What was undone goes.
+fn Session.push(mut s: Session, move data: Vec<u8>) {
+    let before = s.bytes()
+    let keep = if data.view_of().starts_with(before) { before.len() } else { 0 }
+    let version = s.steps[s.at].version + 1
+    s.steps.truncate(s.at + 1)
+    s.versions.truncate(version)
+    s.versions.push(Version { keep, tail: data[keep..data.len()].to_vec() })
+    s.steps.push(Step { version, id: s.next })
+    s.next += 1
+    s.at = s.steps.len() - 1
+    // Very old steps are forgotten; their versions stay, as later ones build on them.
+    if s.steps.len() > MAX_STEPS {
+        let kept: Vec<Step> = []
+        for i in 1..s.steps.len() { kept.push(s.steps[i]) }
+        s.steps = kept
+        s.at -= 1
+    }
+}
+
+/// Make `change`. Gives the page that it is about, to show it.
+fn Session.apply(mut s: Session, change: Change) -> u64 fails { octavo.Unreadable, octavo.EditError } {
+    let e = octavo.Editor.open(s.bytes())?
+    let show = change_document(mut e, change)?
+    let out = e.save()?
+    s.push(move out)
+    show
+}
+
+fn change_document(mut e: octavo.Editor, change: Change) -> u64 fails { octavo.EditError } {
+    match change {
+        .Rotate { pages, degrees } => {
+            for page in pages { e.rotate(page, degrees)? }
+            if pages.is_empty() { 0 } else { pages[0] }
+        }
+        .Delete(pages) => {
+            if pages.len() >= e.page_count() { fail octavo.EditError { reason: "A document keeps at least one page" } }
+            // From the last one, so that the others keep their places.
+            let order = [p for p in pages]
+            order.sort()
+            for k in 0..order.len() { e.delete(order[order.len() - 1 - k])? }
+            std.num.min(if order.is_empty() { 0 } else { order[0] }, e.page_count() - 1)
+        }
+        .InsertBlank(at) => {
+            let like = std.num.min(if at > 0 { at - 1 } else { 0 }, e.page_count() - 1)
+            let size = e.page_size(like)?
+            e.insert_blank(at, size)?
+            at
+        }
+        .Move { from, to } => {
+            e.move_page(from, to)?
+            to
+        }
+    }
+}

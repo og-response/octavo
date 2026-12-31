@@ -12,6 +12,11 @@ const LINE: f64 = 24.0
 const KEEP: f64 = 16.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    if e is .CloseRequest { r.ask_close(mut host) }
+    if r.confirm is .Some(_) && is_input(e) {
+        r.confirm_event(mut host, e)
+        return r.settle(mut host)
+    }
     match e {
         .PointerMove { x, y } => {
             match host.input.pointer_move(host.tree, x, y) {
@@ -32,6 +37,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             let _ = host.input.pointer_lost(host.tree)
             r.n.touch.on_release()
             r.grasp = .None
+            r.page_drag = .None
         }
         .PointerDown { x, y, button, mods, time } => {
             let was = host.input.focused
@@ -45,6 +51,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             if button is .Left {
                 r.n.touch.on_release()
                 r.grasp = .None
+                r.drop_thumb()
             }
             if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left { r.click(mut host, n) }
             // The keys go on scrolling the page.
@@ -75,11 +82,20 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             r.set_dark(mut host, dark)
             r.wishes.push(.SystemTheme)
         }
-        .File(path) => r.open(mut host, path)
+        .File(path) => r.ask_open(mut host, path)
         .SavePath(path) => r.save_path(path)
         _ => {}
     }
     r.settle(mut host)
+}
+
+/// What the user does, rather than what happens to the window.
+fn is_input(e: ovel.host.Event) -> bool {
+    match e {
+        .PointerMove { .. } | .PointerDown { .. } | .PointerUp { .. } | .PointerLeave | .PointerLost | .Wheel { .. } => true
+        .KeyDown { .. } | .Text(_) | .ImeCommit(_) => true
+        _ => false
+    }
 }
 
 /// The row of the tools that `node` is in, when it answers a click.
@@ -94,7 +110,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if node == NONE { return NONE }
     let id = if t.parents[node.to_u64()] != NONE { t.parents[node.to_u64()] } else { node }
     if let_row(r, t, node) is .Some(row) { return row }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
@@ -119,6 +135,9 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.hit_after.node { n.hit_after.name.clone() }
     else if id == n.close.node { n.close.name.clone() }
     else if id == n.notice.shut.node { n.notice.shut.name.clone() }
+    else if id == n.store.node { n.store.name.clone() }
+    else if id == n.undo.node { n.undo.name.clone() }
+    else if id == n.redo.node { n.redo.name.clone() }
     else { "" }
 }
 
@@ -174,6 +193,7 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
     r.rest = 0.0
     r.n.tip.hide(mut host.tree)
     if r.is_page(host.tree, hit) { return r.grab(mut host, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) }
+    if r.press_thumb(mut host, x, y, mods) { return }
     if r.n.grid.on_thumb(hit) {
         host.input.capture(hit, 0.0)
         return
@@ -210,6 +230,8 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
         r.n.field.on_drag(mut host.tree, d.x, d.y)
     } else if d.node == r.n.query.box_id {
         r.n.query.on_drag(mut host.tree, d.x, d.y)
+    } else if r.page_drag is .Some(_) {
+        r.drag_thumb(host, d.y)
     } else if d.node == r.n.view {
         r.pull(host, d.x, d.y)
     } else if r.n.grid.on_drag(mut host.tree, d.node, d.y) {
@@ -231,6 +253,7 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
         return
     }
     let id = r.button_of(host.tree, node)
+    if std.mem.replace(mut r.marking, false) && id == NONE { return }
     if id != NONE { r.run(mut host, id) } else { let _ = r.click_side(mut host, node) }
 }
 
@@ -241,6 +264,9 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
     if id == r.n.tools.shut.node { r.show_tool(mut host, .None) }
     if id == r.n.notice.shut.node { r.notice = .None }
+    if id == r.n.store.node { r.save() }
+    if id == r.n.undo.node { r.undo() }
+    if id == r.n.redo.node { r.redo() }
     if id == r.n.notice.show {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
     }
@@ -307,11 +333,12 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if focused == r.n.query.box_id && r.query_key(mut host, key, mods) { return }
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }
     if key == KEY_F4 && mods == 0 { return r.toggle_side(mut host) }
+    if key == ovel.input.KEY_DELETE && focused == r.n.grid.view() { return r.delete_pages() }
     if !ctrl && r.side_key(mut host, key) { return }
     if !ctrl && r.tools_key(mut host, key) { return }
     let button = r.button_of(host.tree, focused)
     if button != NONE && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) { return r.run(mut host, button) }
-    if ctrl { return r.shortcut(mut host, key) }
+    if ctrl { return r.shortcut(mut host, key, (mods & ovel.input.MOD_SHIFT) != 0) }
     let (_, h) = r.view_size(host)
     let shift = (mods & ovel.input.MOD_SHIFT) != 0
     let far = (h - KEEP).max(LINE)
@@ -376,8 +403,13 @@ fn Reader.leave(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.input.focus(NONE)
 }
 
-fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) {
-    match key {
+fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, shift: bool) {
+    // With Shift the letter may come large or small.
+    let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    match letter {
+        's' => { if shift { r.save_as() } else { r.save() } }
+        'z' => { if shift { r.redo() } else { r.undo() } }
+        'y' => r.redo()
         'o' => r.wishes.push(.Choose)
         'e' => r.toggle_tools(mut host)
         'f' => r.open_find(mut host)

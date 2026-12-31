@@ -44,7 +44,14 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
     let last = std.perf.now_ns()
     while true {
         for wish in std.mem.take(mut reader.wishes) {
+            if wish is .Quit { return }
             match wish {
+                .Quit => {}
+                .Change(c) => { let _ = asks.send(.Change(c.clone())) }
+                .Undo => { let _ = asks.send(.Undo) }
+                .Redo => { let _ = asks.send(.Redo) }
+                .Save { path, fresh } => { let _ = asks.send(.Save { path: path.clone(), fresh }) }
+                .Extract { path, pages, fresh } => { let _ = asks.send(.Extract { path: path.clone(), pages: pages.clone(), fresh }) }
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
                 .Draw { list, taken } => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
@@ -67,7 +74,6 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
         }
         let _ = window.frame()
         for e in window.poll(true) {
-            if e is .CloseRequest { return }
             reader.on_event(mut window.host, e)
         }
         while told.try_recv() is .Ok(t) { reader.hear(mut window.host, move t) }

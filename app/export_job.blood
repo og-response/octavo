@@ -88,7 +88,7 @@ fn Reader.hear_export(mut r: Reader, result: Result<Exported, str>) {
     match result {
         .Err(reason) => r.say(.Bad, reason, .None)
         .Ok(x) => {
-            let what = if x.files > 1 { "Exported ${x.files} pictures" } else { "Exported ${name_of(x.path)}" }
+            let what = if x.files > 1 { "Exported ${x.files} pictures" } else { "Wrote ${name_of(x.path)}" }
             r.say(.Done, if x.left_out { "$what, without some pictures" } else { what }, folder_of(x.path))
         }
     }

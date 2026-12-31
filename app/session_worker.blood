@@ -1,0 +1,115 @@
+/// The worker's side of changes: it keeps the session, and shows the document
+/// as it is after each one.
+namespace octavo_app
+
+/// What the window learns after a change.
+@derive(Eq, Show)
+struct Changed {
+    sizes: Vec<octavo.PageSize>
+    /// Pictures drawn from now on carry this number.
+    stamp: u64
+    can_undo: bool
+    can_redo: bool
+    dirty: bool
+    /// A page to bring into view.
+    show: Option<u64>
+}
+
+/// The session, made from the file at the first change.
+fn Worker.session(mut w: Worker) -> Session {
+    if std.mem.replace(mut w.session, .None) is .Some(s) { return s }
+    Session.new(std.mem.take(mut w.source))
+}
+
+/// Draw everything anew from what the session shows now.
+fn Worker.show(mut w: Worker, move s: Session, show: Option<u64>) -> Told {
+    let told: Told = try {
+        let document = octavo.Document.open(s.bytes())?
+        let sizes = Vec.with_capacity<octavo.PageSize>(document.page_count())
+        for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
+        w.document = .Some(document)
+        w.stamp += 1
+        w.list.clear()
+        w.done = 0
+        w.unread.clear()
+        w.thumbs.clear()
+        w.copying = .None
+        w.search = Search.none()
+        .Changed(Changed { sizes, stamp: w.stamp, can_undo: s.can_undo(), can_redo: s.can_redo(), dirty: s.is_dirty(), show })
+    } catch {
+        octavo.Unreadable { reason } => .Refused(reason)
+    }
+    w.session = .Some(s)
+    told
+}
+
+fn Worker.change(mut w: Worker, change: Change) -> Told {
+    let s = w.session()
+    let result: Result<u64, str> = try {
+        .Ok(s.apply(change)?)
+    } catch {
+        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+        octavo.EditError { reason } => .Err(reason)
+    }
+    match result {
+        .Ok(page) => w.show(move s, .Some(page))
+        .Err(reason) => {
+            w.session = .Some(s)
+            .Refused(reason)
+        }
+    }
+}
+
+fn Worker.step(mut w: Worker, back: bool) -> Option<Told> {
+    let s = w.session()
+    let moved = if back { s.undo() } else { s.redo() }
+    if !moved {
+        w.session = .Some(s)
+        return .None
+    }
+    .Some(w.show(move s, .None))
+}
+
+/// Write the document as it shows, whole or not at all.
+fn Worker.save(mut w: Worker, path: str, fresh: bool) -> Told needs { std.sys.Fs } {
+    let s = w.session()
+    let result: Result<bool, str> = if fresh && exists(path) {
+        .Err("${name_of(path)} is there already. Choose another name.")
+    } else {
+        try {
+            std.sys.Fs.write_atomic(path, s.bytes())?
+            .Ok(true)
+        } catch {
+            std.sys.IoError { kind, .. } => .Err("It could not be saved: $kind")
+        }
+    }
+    let told: Told = match result {
+        .Ok(_) => {
+            s.keep_saved()
+            .Saved(path.clone())
+        }
+        .Err(reason) => .NotSaved(reason)
+    }
+    w.session = .Some(s)
+    told
+}
+
+/// Write the pages at `pages` of the document as it shows to a file of their own.
+fn Worker.extract(mut w: Worker, path: str, pages: [u64], fresh: bool) -> Told needs { std.sys.Fs } {
+    if fresh && exists(path) { return .Exported(.Err("${name_of(path)} is there already. Choose another name.")) }
+    let s = w.session()
+    let result: Result<bool, str> = try {
+        let e = octavo.Editor.open(s.bytes())?
+        std.sys.Fs.write_atomic(path, e.extract(pages)?)?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("It could not be written: $kind")
+        octavo.Unreadable { reason } => .Err("This file can't be changed: $reason")
+        octavo.EditError { reason } => .Err(reason)
+    }
+    w.session = .Some(s)
+    match result {
+        .Ok(_) => .Exported(.Ok(Exported { path: path.clone(), files: 1, left_out: false }))
+        .Err(reason) => .Exported(.Err(reason))
+    }
+}

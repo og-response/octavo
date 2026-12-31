@@ -75,6 +75,12 @@ struct Nodes {
     toc_note: u32
     tools: Tools
     notice: NoticeNodes
+    /// The buttons of the bar that show once there are changes.
+    store: Key
+    undo: Key
+    redo: Key
+    ask: Ask3
+    drop_line: u32
 }
 
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
@@ -141,6 +147,12 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     t.set_bg(search.node, theme.surface_alt)
     let find_word = t.add_node(search.node, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text)
     let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
+    let store = key(mut t, theme, ovel.icons.DOWNLOAD, "Save (Ctrl+S)")
+    t.set_path(store.icon, sign_path(.Save))
+    let undo = key(mut t, theme, ovel.icons.CHEVRON_LEFT, "Undo (Ctrl+Z)")
+    t.set_path(undo.icon, sign_path(.Undo))
+    let redo = key(mut t, theme, ovel.icons.CHEVRON_RIGHT, "Redo (Ctrl+Y)")
+    t.set_path(redo.icon, sign_path(.Redo))
     let say = note(mut t, theme.text)
     let why = note(mut t, theme.text_muted)
     let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 76.0, 18.0).node_id
@@ -156,6 +168,8 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let hit_after = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next match (F3)")
     let close = key(mut t, theme, ovel.icons.CLOSE, "Close (Esc)")
     let notice = notice_nodes(mut t, theme)
+    let drop_line = drop_line_node(mut t, theme)
+    let ask = confirm_nodes(mut t, theme)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
@@ -164,6 +178,6 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     toc.list.add_touch(t, mut touch)
     for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
-    for id in [notice.show, notice.shut.node] { touch.add(t, id) }
-    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice }
+    for id in [notice.show, notice.shut.node, store.node, undo.node, redo.node, ask.save, ask.drop, ask.cancel] { touch.add(t, id) }
+    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice, store, undo, redo, ask, drop_line }
 }

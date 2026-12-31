@@ -1,0 +1,86 @@
+/// The question before unsaved changes are lost.
+namespace octavo_app
+
+@derive(Copy)
+struct Ask3 {
+    dim: u32
+    edge: u32
+    back: u32
+    head: u32
+    body: u32
+    save: u32
+    drop: u32
+    cancel: u32
+}
+
+fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Ask3 {
+    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
+    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
+    t.set_radius(edge, theme.radius + 2.5)
+    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(back, theme.radius + 2.0)
+    let head = note(mut t, theme.text)
+    let body = note(mut t, theme.text_muted)
+    let save = ovel.widgets.button(mut t, NONE, 0, theme, "Save", 42.0, 18.0).node_id
+    t.set_fg(save, theme.accent_ink())
+    let drop = ovel.widgets.button(mut t, NONE, 0, theme, "Don't save", 60.0, 18.0).node_id
+    let cancel = ovel.widgets.button(mut t, NONE, 0, theme, "Cancel", 48.0, 18.0).node_id
+    for id in [drop, cancel] {
+        t.set_bg(id, theme.surface_alt)
+        t.set_fg(id, theme.text)
+    }
+    for id in [dim, edge, back, head, body, save, drop, cancel] { t.set_visible(id, false) }
+    Ask3 { dim, edge, back, head, body, save, drop, cancel }
+}
+
+fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let a = r.n.ask
+    let on = r.confirm is .Some(_)
+    for id in [a.dim, a.edge, a.back, a.head, a.body, a.save, a.drop, a.cancel] { host.tree.set_visible(id, on) }
+    if !on { return }
+    let (w, h) = host.size()
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let (wide, tall) = ((w - 16.0).min(190.0), 2.0 * line + 46.0)
+    let (x, y) = ((w - wide) / 2.0, (h - tall) / 2.0)
+    let _ = host.tree.set_rect(a.dim, 0.0, 0.0, w, h)
+    let _ = host.tree.set_rect(a.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(a.back, x, y, wide, tall)
+    let _ = write_note(mut host.tree, a.head, "Save changes to ${r.name}?", x + 9.0, y + 8.0, wide - 18.0)
+    let _ = write_note(mut host.tree, a.body, "Otherwise they are lost.", x + 9.0, y + 10.0 + line, wide - 18.0)
+    let by = y + tall - 25.0
+    let right = x + wide - 8.0
+    let cancel_x = right - host.tree.w[a.cancel.to_u64()]
+    let drop_x = cancel_x - 4.0 - host.tree.w[a.drop.to_u64()]
+    host.tree.move_to(a.cancel, cancel_x, by)
+    host.tree.move_to(a.drop, drop_x, by)
+    host.tree.move_to(a.save, drop_x - 4.0 - host.tree.w[a.save.to_u64()], by)
+}
+
+/// An event while the question is open: only its buttons answer.
+fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let a = r.n.ask
+    let buttons = [a.save, a.drop, a.cancel]
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            host.cursor = if host.input.hovered == a.save || host.input.hovered == a.drop || host.input.hovered == a.cancel { .Pointer } else { .Default }
+        }
+        .PointerDown { x, y, button, mods, time } => { let _ = host.input.pointer_down(host.tree, x, y, button, mods, time) }
+        .PointerUp { x, y, button, .. } => {
+            if host.input.pointer_up(host.tree, x, y, button) is .Click(n) && button is .Left {
+                for i in 0..buttons.len() { if n == buttons[i] { return r.answer_confirm(mut host, i) } }
+            }
+        }
+        .KeyDown { key, mods, .. } => {
+            if key == ovel.input.KEY_ESCAPE { return r.answer_confirm(mut host, 2) }
+            let at: u64 = 0
+            for i in 0..buttons.len() { if host.input.focused == buttons[i] { at = i } }
+            if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE { return r.answer_confirm(mut host, at) }
+            let back = key == ovel.input.KEY_LEFT || key == ovel.input.KEY_TAB && (mods & ovel.input.MOD_SHIFT) != 0
+            if key == ovel.input.KEY_TAB || key == ovel.input.KEY_LEFT || key == ovel.input.KEY_RIGHT {
+                host.input.focus(buttons[(at + if back { 2 } else { 1 }) % 3])
+            }
+        }
+        _ => {}
+    }
+}
