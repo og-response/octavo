@@ -2,7 +2,7 @@
 /// not at all.
 namespace octavo_cli
 
-fn edit(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage } {
+fn edit(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage } {
     if args.len() < 3 { fail Usage {} }
     let command = args[0].clone()
     let e = octavo.Editor.open(std.sys.Fs.read(args[1])?)?
@@ -16,6 +16,11 @@ fn edit(args: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys
         }
     }
     std.sys.Fs.write_atomic(args[2], out)?
+    if command == "fill" {
+        for f in move e.fields() {
+            if !f.unshown.is_empty() { std.sys.Stdio.eprintln("octavo: the box '${f.name}' keeps its value, but cannot show ${f.unshown}") }
+        }
+    }
 }
 
 /// Make the change that `args` ask for.

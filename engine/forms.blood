@@ -49,6 +49,9 @@ pub struct Field {
     /// The most characters of a text, 0 for no limit.
     pub max_length: u64
     pub widgets: Vec<Widget>
+    /// Characters of the value that the pictures of the boxes show as `?` or
+    /// not at all, as no font here has them. The value itself holds them.
+    pub unshown: str = ""
 }
 
 /// A field and the objects it stands in.
@@ -71,6 +74,9 @@ struct Node {
 const MAX_FIELD_DEPTH: u64 = 32
 const MAX_FIELDS: u64 = 100_000
 const MAX_CHOICES: u64 = 10_000
+
+/// The key of an appearance that lacks signs of the value, and holds them.
+const UNSHOWN: str = "OctavoUnshown"
 
 const READ_ONLY: i64 = 0x1
 const MULTILINE: i64 = 0x1000
@@ -321,8 +327,21 @@ fn Editor.node(mut e: Editor, num: u32, gen: u16, move name: str, taken: [Entry]
     let max_length = (e.number_of(value_in(taken, "MaxLen")) ?? 0.0).max(0.0).min(1.0e9).to_u64()
     let look = if e.resolve(value_in(taken, "DA")) is .Str(s) { s.clone() } else { [] }
     let align = (e.number_of(value_in(taken, "Q")) ?? 0.0).max(0.0).min(2.0).to_i64()
-    let field = Field { name, kind, value, values, choices, read_only: flags & READ_ONLY != 0, multiple, max_length, widgets }
+    let unshown = if kind is .Text | .Combo | .List { e.unshown_of(boxes) } else { "" }
+    let field = Field { name, kind, value, values, choices, read_only: flags & READ_ONLY != 0, multiple, max_length, widgets, unshown }
     Node { field, num, gen, boxes, states, name_held, look, align, flags }
+}
+
+/// What the pictures of `boxes` say that they lack.
+fn Editor.unshown_of(mut e: Editor, boxes: [u32]) -> str {
+    for box in boxes {
+        let dict = entries_of(e.load(box))
+        let all = entries_of(e.lookup(dict, "AP"))
+        if e.resolve(value_in(all, "N")) is .Stream(entries, _) && has_key(entries, UNSHOWN) {
+            return e.string_of(value_in(entries, UNSHOWN))
+        }
+    }
+    ""
 }
 
 /// A name of the file as text, with nothing that would steer a terminal.
@@ -433,11 +452,12 @@ fn Editor.set_text_now(mut e: Editor, name: str, value: str) needs { SystemFonts
         if n.field.max_length > 0 && count > n.field.max_length { fail refused("the field takes at most ${n.field.max_length} characters") }
         let secret = n.flags & PASSWORD != 0
         let shown = if secret { stars(count) } else { value.clone() }
-        e.draw_text_boxes(n, [shown])?
-        // Held only once it can be shown.
+        e.draw_text_boxes(n, [shown], .Stand)?
+        // Held only once a picture of it is there.
         e.hold(n, if secret { Value.Null } else { text_value(value) })
     }
     e.settle_form(name)?
+    e.ask_readers(name)
 }
 
 /// Choose values of the list or drop-down field `name`, by what they hold or
@@ -485,9 +505,9 @@ fn Editor.set_choice_now(mut e: Editor, name: str, values: [str]) needs { System
             Value.Array([text_value(h) for h in held])
         }
         if n.field.kind is .Combo {
-            e.draw_text_boxes(n, labels)?
+            e.draw_text_boxes(n, labels, .Stand)?
         } else {
-            e.draw_list_boxes(n, places)?
+            e.draw_list_boxes(n, places, .Stand)?
         }
         e.hold(n, move value)
         if known && !places.is_empty() {
@@ -498,6 +518,7 @@ fn Editor.set_choice_now(mut e: Editor, name: str, values: [str]) needs { System
         }
     }
     e.settle_form(name)?
+    e.ask_readers(name)
 }
 
 /// Turn the check box `name` on or off.
@@ -589,6 +610,19 @@ fn Editor.settle_form(mut e: Editor, changed: str) needs { SystemFonts } fails {
         set_key(mut again, "NeedAppearances", .Bool(true))
         e.put_form(move again)
     }
+}
+
+/// When the pictures of the field `name` lack signs of its value, tell readers
+/// to draw it with fonts of their own.
+fn Editor.ask_readers(mut e: Editor, name: str) {
+    let lacking = false
+    for n in move e.read_fields() {
+        if n.field.name == name && !n.field.unshown.is_empty() { lacking = true }
+    }
+    if !lacking { return }
+    let form = e.form()
+    set_key(mut form, "NeedAppearances", .Bool(true))
+    e.put_form(move form)
 }
 
 /// Put `form` in place of the form of the catalog.
@@ -695,9 +729,11 @@ fn Editor.draw_missing(mut e: Editor, skip: str, redraw: Redraw, must: Must) -> 
             let shown = e.picture_of(dict, state)
             if !e.is_picture(move shown) { missing = true }
         }
-        if !missing && redraw is .Missing { continue }
+        // A picture that lacks signs is drawn again where a font now has them.
+        let lacking = !n.field.unshown.is_empty()
+        if !missing && !lacking && redraw is .Missing { continue }
         let drawn = try e.draw_value(n)
-        if drawn is .Err(why) && missing {
+        if drawn is .Err(why) && (missing || lacking) {
             if must.holds(n.field) { fail refused("the value of the field '${n.field.name}' cannot be drawn: ${why.reason}") }
             left = true
         }
@@ -712,7 +748,7 @@ fn Editor.draw_value(mut e: Editor, n: Node) needs { SystemFonts } fails { EditE
         for k in 0..n.field.choices.len() {
             if n.field.values.contains(n.field.choices[k].value) { places.push(k) }
         }
-        e.draw_list_boxes(n, places)?
+        e.draw_list_boxes(n, places, .Refuse)?
         return
     }
     let shown: Vec<str> = []
@@ -726,7 +762,7 @@ fn Editor.draw_value(mut e: Editor, n: Node) needs { SystemFonts } fails { EditE
         }
         shown.push(label)
     }
-    e.draw_text_boxes(n, shown)?
+    e.draw_text_boxes(n, shown, .Refuse)?
 }
 
 /// What a box of a field looks like.
@@ -790,8 +826,9 @@ fn Editor.frame_of(mut e: Editor, box: [Entry], round: bool) -> Option<BoxFrame>
     .Some(BoxFrame { width, height, turn, around: out.into_vec(), border })
 }
 
-/// A stream that draws an appearance of `frame`.
-fn appearance_stream(frame: BoxFrame, content: [u8], move fonts: Vec<Entry>) -> Value {
+/// A stream that draws an appearance of `frame`, which lacks the signs of
+/// `unshown`.
+fn appearance_stream(frame: BoxFrame, content: [u8], move fonts: Vec<Entry>, unshown: str) -> Value {
     let turned = match frame.turn {
         90 => [0.0f64, 1.0, -1.0, 0.0, 0.0, 0.0]
         180 => [-1.0f64, 0.0, 0.0, -1.0, 0.0, 0.0]
@@ -800,13 +837,15 @@ fn appearance_stream(frame: BoxFrame, content: [u8], move fonts: Vec<Entry>) -> 
     }
     let resources: Vec<Entry> = []
     if !fonts.is_empty() { resources.push(entry_of("Font", .Dict(fonts))) }
-    packed_stream([
+    let entries: Vec<Entry> = [
         entry_of("Type", name_value("XObject")),
         entry_of("Subtype", name_value("Form")),
         entry_of("BBox", numbers_value([0.0, 0.0, frame.width, frame.height])),
         entry_of("Matrix", numbers_value(turned)),
         entry_of("Resources", .Dict(resources)),
-    ], content)
+    ]
+    if !unshown.is_empty() { entries.push(entry_of(UNSHOWN, text_value(unshown))) }
+    packed_stream(move entries, content)
 }
 
 /// Give box `k` of a button the pictures of its two states when it has none,
@@ -847,8 +886,8 @@ fn Editor.draw_states(mut e: Editor, n: Node, k: u64, mut dict: Vec<Entry>) -> b
     let _ = push_path(mut on, path)
     on.push_str(if filled { "f\n" } else { "S\n" })
     let state = n.states[k].clone()
-    let lit = e.add(appearance_stream(frame, on.view_of(), []))
-    let dark = e.add(appearance_stream(frame, frame.around, []))
+    let lit = e.add(appearance_stream(frame, on.view_of(), [], ""))
+    let dark = e.add(appearance_stream(frame, frame.around, [], ""))
     let states: Vec<Entry> = [Entry { key: state, value: ref_value(lit) }, entry_of("Off", ref_value(dark))]
     set_key(mut dict, "AP", .Dict([entry_of("N", .Dict(states))]))
     true
@@ -961,8 +1000,23 @@ fn aligned(align: i64, box_width: f64, width: f64, pad: f64) -> f64 {
 
 fn push_line_at(mut out: std.bytes.Bytes, x: f64, y: f64) { push_op(mut out, [1.0, 0.0, 0.0, 1.0, x, y], "Tm") }
 
+/// What becomes of a sign that no font here can write.
+@derive(Copy)
+enum Lacking {
+    /// Nothing is drawn.
+    Refuse
+    /// It is drawn as `?`, and the appearance says which signs those are.
+    Stand
+}
+
+/// `lines` as the fonts here write them, and the signs that they lack.
+fn Editor.drawable(mut e: Editor, lines: [str], face: Face, lacking: Lacking) -> (Vec<str>, str) needs { SystemFonts } {
+    if lacking is .Refuse { return ([l.clone() for l in lines], "") }
+    writable(lines, face)
+}
+
 /// Draw `lines` into the boxes of a text field.
-fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str]) needs { SystemFonts } fails { EditError } {
+fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str], lacking: Lacking) needs { SystemFonts } fails { EditError } {
     let style = e.field_style(n.look)
     let text = ""
     for k in 0..lines.len() {
@@ -978,6 +1032,14 @@ fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str]) needs { SystemFo
             joined.push(parts[k])
         }
         parts = [joined]
+    }
+    let (parts, unshown) = e.drawable(parts, style.face, lacking)
+    if !unshown.is_empty() {
+        text = ""
+        for k in 0..parts.len() {
+            if k > 0 { text.push("\n") }
+            text.push(parts[k])
+        }
     }
     let font = e.font_for(parts, style.face)?
     let comb = !multiline && n.flags & COMB != 0 && n.flags & PASSWORD == 0 && n.field.max_length > 0
@@ -1038,7 +1100,7 @@ fn Editor.draw_text_boxes(mut e: Editor, n: Node, lines: [str]) needs { SystemFo
         }
         out.push_str("ET\nQ\nEMC\n")
         let fonts: Vec<Entry> = [entry_of(resource.name, resource.value.clone())]
-        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts))
+        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts, unshown))
     }
 }
 
@@ -1048,10 +1110,11 @@ fn has_place(places: [u64], at: u64) -> bool {
 }
 
 /// Draw the lines of a list into its boxes, with the chosen ones marked.
-fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64]) needs { SystemFonts } fails { EditError } {
+fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64], lacking: Lacking) needs { SystemFonts } fails { EditError } {
     let style = e.field_style(n.look)
     let labels: Vec<str> = []
     for c in n.field.choices { labels.push(c.label.clone()) }
+    let (labels, unshown) = e.drawable(labels, style.face, lacking)
     let font = e.font_for(labels, style.face)?
     for k in 0..n.boxes.len() {
         let dict = entries_of(e.load(n.boxes[k]))
@@ -1086,7 +1149,7 @@ fn Editor.draw_list_boxes(mut e: Editor, n: Node, chosen: [u64]) needs { SystemF
         }
         out.push_str("ET\nQ\nEMC\n")
         let fonts: Vec<Entry> = [entry_of(resource.name, resource.value.clone())]
-        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts))
+        e.set_appearance(n, k, appearance_stream(frame, out.view_of(), move fonts, unshown))
     }
 }
 

@@ -146,3 +146,39 @@ test "flattening draws anew the pictures that a form calls out of date" {
         assert t.string(0, t.letters.len()) == "WWW"
     }
 }
+
+test "a value with signs that no font has is held, and the picture says what it lacks" {
+    provide { SampleFont } {
+        let e = Editor.open(form_file(0))?
+        // The signs of the sample font are A, B and C only.
+        e.set_text("person", "A漢😀漢")?
+        let field = e.field_named("person")?
+        assert field.value == "A漢😀漢" && field.unshown == "漢😀"
+        let out = e.save()?
+        assert std.bytes.find(out, 0, out.len(), "/NeedAppearances true") < out.len()
+        let again = Editor.open(out.clone())?
+        assert again.field_named("person")?.value == "A漢😀漢"
+        assert again.field_named("person")?.unshown == "漢😀"
+        assert marked(out, Rect { x0: 10.0, y0: 10.0, x1: 90.0, y1: 30.0 })? > 0
+        // A flat page would keep only the picture, and the signs would be lost.
+        assert (try again.flatten()).is_err()
+        assert (try again.flatten_page(0)).is_err()
+        assert again.field_named("person")?.value == "A漢😀漢"
+        // Another change leaves it as it is.
+        again.set_checked("agree", true)?
+        assert again.field_named("person")?.unshown == "漢😀"
+        assert (try again.flatten()).is_err()
+        again.set_text("person", "AB")?
+        assert again.field_named("person")?.unshown == ""
+        again.flatten()?
+    }
+}
+
+test "a computer without fonts holds any value too" {
+    provide { SystemFonts.None } {
+        let e = Editor.open(form_file(0))?
+        e.set_text("person", "Zoë Ω")?
+        let field = e.field_named("person")?
+        assert field.value == "Zoë Ω" && field.unshown == "Ω"
+    }
+}

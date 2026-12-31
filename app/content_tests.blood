@@ -481,3 +481,22 @@ test "the keys show their ring in a dialog that the mouse opened" {
         assert r.by_key && h.input.focused == r.n.dialog.bottom
     }
 }
+
+test "a refused watermark comes back in its dialog, and nothing is saved without it" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let r = opened(mut h, mut w)?
+        r.run_deed(mut h, .Watermark)
+        r.n.dialog.fields[0].set_content(mut h.tree, "漢")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        assert !r.saving && !r.dirty && r.queue.is_empty()
+        assert r.dialog is .Some(.Watermark) && r.n.dialog.fields[0].content().eq("漢")
+        r.n.dialog.fields[0].set_content(mut h.tree, "DRAFT")
+        r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+        let _ = pump(mut r, mut h, mut w)
+        assert r.dialog is .None && r.dirty
+    }
+}

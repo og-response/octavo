@@ -69,3 +69,33 @@ test "a filled box is shown, saved and undone" {
         assert u.fields[1].value.is_empty() && !u.dirty
     }
 }
+
+test "a value with signs that no font has is saved, and the user is told" {
+    let h = small_window()
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("f.pdf", small_form())?
+        let r = Reader.new(mut h, true)
+        r.on_event(mut h, .File("f.pdf"))
+        let _ = pump(mut r, mut h, mut w)
+        r.click_page(mut h, 100.0, 50.0)
+        r.on_event(mut h, .Text("Zoë 漢"))
+        r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+        let _ = pump(mut r, mut h, mut w)
+        let saved = octavo.Editor.open(std.sys.Fs.read("f.pdf")?)?
+        assert saved.fields()[0].value == "Zoë 漢"
+        assert !r.dirty && r.notice is .Some(said) && said.text.contains("cannot show 漢")
+    }
+}
+
+test "a refused value comes back in its field, and nothing is saved without it" {
+    let h = small_window()
+    let r = form_reader(mut h)
+    r.click_page(mut h, 100.0, 50.0)
+    r.on_event(mut h, .Text("Ada"))
+    r.press_key(mut h, 's', ovel.input.MOD_CTRL)
+    assert r.writing is .None && r.saving
+    r.hear(mut h, .Refused("Not this time."))
+    assert !r.saving && r.queue.is_empty()
+    assert r.writing is .Some(_) && r.n.writer.content().eq("Ada")
+}
