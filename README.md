@@ -33,8 +33,25 @@ blood build octavo_cli.main -o octavo.exe
 | Drag, double click, triple click, Ctrl+A, Ctrl+C | Select letters, words, lines or everything, and copy. |
 | Ctrl with the wheel, + or - | Zoom. Ctrl+0 fits the page, Ctrl+2 its width, and Ctrl+1 is 100 %. |
 | F4 | Show or hide the panel beside the pages. |
+| Ctrl+E | Show or hide the tools at the left. |
+| Ctrl+S, Ctrl+Shift+S | Save, save as. |
+| Ctrl+Z, Ctrl+Y | Undo, redo. |
+| Del, arrows | Take away or move what is picked on a page. |
+| Tab, Space | Go through the boxes of a form, and tick or choose. |
 
 The rail at the right edge has the page number, the arrows, the zoom and the fit. Its two buttons at the top open a panel beside the pages: the outline of the document, with branches that fold and the page of each entry, or small pictures of the pages, with the current one marked. A click on either goes there.
+
+## The tools
+
+The button beside the folder in the top bar opens the tools:
+
+- **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
+- **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
+- **Edit PDF** rotates, deletes, inserts, extracts and moves pages, also by dragging their small pictures, and adds text and pictures.
+
+Nothing is written before it is saved, and closing or opening another file asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file, so what was deleted is still inside it; extracting the pages to a new file leaves it behind.
+
+## From the command line
 
 The command line also changes PDFs. The new file follows the bytes of the old one, so that signatures over them hold; `compact` writes a new one of only what is used.
 
@@ -79,7 +96,7 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## Not yet
 
-- The window cannot edit yet.
+- The window cannot change text that the file already has, nor add headers, footers, watermarks or links.
 - A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.
 - New text of letters that the standard fonts lack needs a TrueType font of the computer; it is not shaped, so scripts that join or run right to left come out wrong.
 - Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
