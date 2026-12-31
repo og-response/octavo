@@ -77,19 +77,27 @@ fn page_side(length: f64) -> bool { length > 0.0 && length <= MAX_PAGE_SIDE }
 
 /// How far page `index` is turned clockwise: 0, 90, 180 or 270.
 fn Document.rotation(d: Document, index: u64) -> i64 {
-    let turn = d.pages[index].inh_rotate ?? 0
+    turn_of(d.pages[index].inh_rotate ?? 0)
+}
+
+/// 0, 90, 180 or 270, and 0 for a turn that is none of them.
+fn turn_of(turn: i64) -> i64 {
     if turn % 90 != 0 { return 0 }
     (turn % 360 + 360) % 360
 }
 
-/// The size of page `index`, counted from 0. Traps past the last page.
-pub fn Document.page_size(mut d: Document, index: u64) -> PageSize {
-    let r = d.page_box(index)
-    if d.rotation(index) % 180 == 0 {
+/// The size of a shown box after its turn.
+fn size_of_box(r: Rect, turn: i64) -> PageSize {
+    if turn % 180 == 0 {
         PageSize { width: r.width(), height: r.height() }
     } else {
         PageSize { width: r.height(), height: r.width() }
     }
+}
+
+/// The size of page `index`, counted from 0. Traps past the last page.
+pub fn Document.page_size(mut d: Document, index: u64) -> PageSize {
+    size_of_box(d.page_box(index), d.rotation(index))
 }
 
 /// The widest and tallest picture a page is drawn as, in pixels.
@@ -145,8 +153,13 @@ pub fn Document.read_text(mut d: Document, index: u64) -> PageText needs { Syste
 
 /// From the space of a page to the pixels of its picture.
 fn Document.to_picture(mut d: Document, index: u64, scale: f64) -> Matrix {
-    let r = d.page_box(index)
-    match d.rotation(index) {
+    view_matrix(d.page_box(index), d.rotation(index), scale)
+}
+
+/// The same for a shown box turned by `turn` degrees: the top left corner of
+/// what the user sees comes to 0, 0.
+fn view_matrix(r: Rect, turn: i64, scale: f64) -> Matrix {
+    match turn {
         90 => Matrix { a: 0.0, b: scale, c: scale, d: 0.0, e: -r.y0 * scale, f: -r.x0 * scale }
         180 => Matrix { a: -scale, b: 0.0, c: 0.0, d: scale, e: r.x1 * scale, f: -r.y0 * scale }
         270 => Matrix { a: 0.0, b: -scale, c: -scale, d: 0.0, e: r.y1 * scale, f: r.x1 * scale }

@@ -1,0 +1,7 @@
+/// Fonts that changes add to a document.
+namespace octavo
+
+@derive(Copy)
+struct NewFont {}
+
+fn Editor.write_fonts(mut e: Editor) {}

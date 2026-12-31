@@ -1,0 +1,5 @@
+/// Forms that can be filled in.
+namespace octavo
+
+/// The form of a new document of some pages.
+fn Editor.form_of_pages(mut e: Editor, mut c: Copying, indices: [u64]) -> Value { .Null }

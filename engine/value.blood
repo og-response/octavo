@@ -1,0 +1,237 @@
+/// A value of a PDF that can be changed and written again. Reading keeps
+/// references as they are: a value is one object, not all that it names.
+namespace octavo
+
+enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    /// As the file writes it.
+    Real(Vec<u8>)
+    /// Without its slash and its `#` escapes.
+    Name(Vec<u8>)
+    Str(Vec<u8>)
+    Array(Vec<Value>)
+    Dict(Vec<Entry>)
+    /// The data stays packed as the filters of the dictionary say.
+    Stream(Vec<Entry>, Vec<u8>)
+    Ref { num: u32, gen: u16 }
+}
+
+struct Entry {
+    key: Vec<u8>
+    value: Value
+}
+
+fn name_value(name: [u8]) -> Value { .Name(name.to_vec()) }
+
+fn number_value(v: f64) -> Value {
+    if v == v.round() && v.abs() < 1.0e12 { return .Int(v.to_i64()) }
+    let out = std.bytes.Bytes.new()
+    push_real(mut out, v)
+    .Real(out.into_vec())
+}
+
+fn numbers_value(v: [f64]) -> Value { .Array([number_value(n) for n in v]) }
+
+fn rect_value(r: Rect) -> Value { numbers_value([r.x0, r.y0, r.x1, r.y1]) }
+
+fn ref_value(num: u32) -> Value { .Ref { num, gen: 0 } }
+
+fn entry_of(key: [u8], move value: Value) -> Entry { Entry { key: key.to_vec(), value } }
+
+/// Where `key` stands in a dictionary.
+fn index_of(dict: [Entry], key: [u8]) -> Option<u64> {
+    for i in 0..dict.len() {
+        if dict[i].key.view_of().eq(key) { return .Some(i) }
+    }
+    .None
+}
+
+/// The value of `key`, `Null` when there is none.
+fn value_in(dict: [Entry], key: [u8]) -> Value {
+    if index_of(dict, key) is .Some(i) { dict[i].value.clone() } else { .Null }
+}
+
+fn has_key(dict: [Entry], key: [u8]) -> bool { index_of(dict, key) is .Some(_) }
+
+fn set_key(mut dict: Vec<Entry>, key: [u8], move value: Value) {
+    if index_of(dict, key) is .Some(i) { dict[i].value = value } else { dict.push(entry_of(key, move value)) }
+}
+
+fn drop_key(mut dict: Vec<Entry>, key: [u8]) {
+    dict.retain(|e| !e.key.view_of().eq(key))
+}
+
+/// The entries of a dictionary or of the dictionary of a stream, none for anything else.
+fn entries_of(v: Value) -> Vec<Entry> {
+    match v {
+        .Dict(d) => d.clone()
+        .Stream(d, _) => d.clone()
+        _ => []
+    }
+}
+
+fn items_of(v: Value) -> Vec<Value> {
+    if v is .Array(items) { items.clone() } else { [] }
+}
+
+fn is_name_value(v: Value, name: [u8]) -> bool {
+    if v is .Name(n) { n.view_of().eq(name) } else { false }
+}
+
+/// The value at `id` of a parsed file. The parser limits how deep it nests.
+fn File.value_of(f: File, id: pdf.ObjId) -> Value {
+    match f.value(id) {
+        .Null => .Null
+        .Bool(b) => .Bool(b)
+        .Int(n) => .Int(n)
+        .Real(s) => .Real(f.bytes(s).to_vec())
+        .Name(s) => .Name(f.bytes(s).to_vec())
+        .Str(s) => .Str(f.bytes(s).to_vec())
+        .Ref { num, gen } => .Ref { num, gen }
+        .Array { len, .. } => {
+            let out: Vec<Value> = []
+            for i in 0..len.to_u64() {
+                if f.raw_item(id, i) is .Some(item) { out.push(f.value_of(item)) }
+            }
+            .Array(out)
+        }
+        .Dict { start, len } => .Dict(f.entries_at(start.to_u64(), len.to_u64()))
+        .Stream { dict, data_src, data_start, data_len } => {
+            let entries: Vec<Entry> = []
+            if f.value(dict) is .Dict { start, len } { entries = f.entries_at(start.to_u64(), len.to_u64()) }
+            .Stream(entries, f.bytes(pdf.ByteSpan { src: data_src, start: data_start, len: data_len }).to_vec())
+        }
+    }
+}
+
+fn File.entries_at(f: File, start: u64, len: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 0..len {
+        let e = f.doc.arena.entries()[start + i]
+        out.push(Entry { key: f.bytes(e.key).to_vec(), value: f.value_of(e.val) })
+    }
+    out
+}
+
+/// Write a number with up to five digits after the point.
+fn push_real(mut out: std.bytes.Bytes, v: f64) {
+    if !(v == v) {
+        out.push_byte('0')
+        return
+    }
+    let limited = v.max(-1.0e12).min(1.0e12)
+    let scaled = (limited.abs() * 100000.0).round().to_u64()
+    if limited < 0.0 && scaled != 0 { out.push_byte('-') }
+    out.push_u64(scaled / 100000)
+    let part = scaled % 100000
+    if part == 0 { return }
+    out.push_byte('.')
+    let place: u64 = 10000
+    while part > 0 {
+        out.push_byte('0' + (part / place).to_u8())
+        part %= place
+        place /= 10
+    }
+}
+
+/// Numbers and operators of a content stream, one call for each operator.
+fn push_op(mut out: std.bytes.Bytes, numbers: [f64], name: str) {
+    for n in numbers {
+        push_real(mut out, n)
+        out.push_byte(' ')
+    }
+    out.push_str(name)
+    out.push_byte('\n')
+}
+
+fn push_hex_byte(mut out: std.bytes.Bytes, b: u8) {
+    let digits: [u8] = "0123456789ABCDEF"
+    out.push_byte(digits[(b >> 4).to_u64()])
+    out.push_byte(digits[(b & 15).to_u64()])
+}
+
+fn push_name(mut out: std.bytes.Bytes, name: [u8]) {
+    out.push_byte('/')
+    for b in name {
+        if b <= 32 || b >= 127 || b == '#' || is_delimiter(b) {
+            out.push_byte('#')
+            push_hex_byte(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+fn push_literal(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('(')
+    for b in s {
+        if b == '(' || b == ')' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else {
+            out.push_bytes([b])
+        }
+    }
+    out.push_byte(')')
+}
+
+fn write_value(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => out.push_i64(n)
+        .Real(s) => out.push_bytes(s)
+        .Name(s) => push_name(mut out, s)
+        .Str(s) => push_literal(mut out, s)
+        .Ref { num, gen } => {
+            out.push_u64(num.to_u64())
+            out.push_byte(' ')
+            out.push_u64(gen.to_u64())
+            out.push_str(" R")
+        }
+        .Array(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(' ') }
+                write_value(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Dict(d) => write_dict(mut out, d, .None)
+        .Stream(d, data) => {
+            write_dict(mut out, d, .Some(data.len()))
+            out.push_str("\nstream\n")
+            out.push_bytes(data)
+            out.push_str("\nendstream")
+        }
+    }
+}
+
+/// A dictionary, with `length` in place of what it says about its own.
+fn write_dict(mut out: std.bytes.Bytes, d: [Entry], length: Option<u64>) {
+    out.push_str("<<")
+    for e in d {
+        if length is .Some(_) && e.key.view_of().eq("Length") { continue }
+        out.push_byte(' ')
+        push_name(mut out, e.key)
+        out.push_byte(' ')
+        write_value(mut out, e.value)
+    }
+    if length is .Some(n) {
+        out.push_str(" /Length ")
+        out.push_u64(n)
+    }
+    out.push_str(" >>")
+}
+
+/// A stream of `data`, packed with Flate when that makes it smaller.
+fn packed_stream(move dict: Vec<Entry>, data: [u8]) -> Value {
+    let packed = std.compress.deflate.deflate_zlib(data)
+    if packed.len() + 32 >= data.len() { return .Stream(dict, data.to_vec()) }
+    set_key(mut dict, "Filter", name_value("FlateDecode"))
+    .Stream(dict, packed)
+}
