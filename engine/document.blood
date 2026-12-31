@@ -73,6 +73,50 @@ pub fn Document.page_size(mut d: Document, index: u64) -> PageSize {
     }
 }
 
+/// The widest and tallest picture a page is drawn as, in pixels.
+pub const MAX_SIDE: f64 = 16384.0
+
+/// Draw page `index` with `scale` pixels for each point.
+pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap {
+    let r = d.page_box(index)
+    let turn = d.rotation(index)
+    let size = d.page_size(index)
+    let s = scale.min(MAX_SIDE / size.width.max(size.height))
+    let to_px = match turn {
+        90 => Matrix { a: 0.0, b: s, c: s, d: 0.0, e: -r.y0 * s, f: -r.x0 * s }
+        180 => Matrix { a: -s, b: 0.0, c: 0.0, d: s, e: r.x1 * s, f: -r.y0 * s }
+        270 => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: r.y1 * s, f: r.x1 * s }
+        _ => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -r.x0 * s, f: r.y1 * s }
+    }
+    let p = Painter.new(side(size.width * s), side(size.height * s), to_px)
+    let content = d.content(index)
+    let resources = d.pages[index].inh_resources
+    if resources is .Some(id) { resources = d.file.resolve(id) }
+    p.run(mut d.file, resources, content)
+    p.canvas.bitmap
+}
+
+/// A length in whole pixels, at least one.
+fn side(px: f64) -> u32 { px.round().max(1.0).to_u32() }
+
+/// The content streams of a page, one after the other.
+fn Document.content(mut d: Document, index: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let num = d.pages[index].obj_num
+    let .Some(page) = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok() else { return out }
+    let .Some(content) = d.file.get(page, "Contents") else { return out }
+    if d.file.stream(content) is .Some(all) { return all.clone() }
+    for i in 0..d.file.array_len(content) {
+        let .Some(part) = d.file.item(content, i) else { continue }
+        // A stream may end in the middle of a line, never in the middle of a word.
+        if d.file.stream(part) is .Some(bytes) {
+            out.push_bytes(bytes)
+            out.push('\n')
+        }
+    }
+    out
+}
+
 /// The document's own title, when it has one.
 pub fn Document.title(mut d: Document) -> Option<str> {
     let .Some((num, _)) = d.file.doc.info_ref else { return .None }
