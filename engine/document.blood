@@ -30,7 +30,15 @@ pub fn Document.open(move data: Vec<u8>) -> Document fails { Unreadable } {
         let pages = pdf.collect_pages(file.data, mut file.doc)?
         Document { file, pages, painter: Painter.new() }
     } catch {
-        e => fail Unreadable { reason: pdf.format_pdf_error(e) }
+        e => fail Unreadable { reason: reason_of(e) }
+    }
+}
+
+fn reason_of(e: pdf.Error) -> str {
+    match e {
+        .InvalidHeader => "It is not a PDF"
+        .Unsupported { what } => "Octavo can't read this yet: $what"
+        _ => "It is damaged: ${pdf.format_pdf_error(e)}"
     }
 }
 
