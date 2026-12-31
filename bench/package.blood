@@ -1,0 +1,10 @@
+Package {
+    name: "octavo_bench"
+    version: "0.1.0"
+    entry: "octavo_bench.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "octavo" },
+        Dep { name: "octavo_fonts", caps: [.Fs] },
+    ]
+}

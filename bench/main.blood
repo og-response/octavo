@@ -1,0 +1,43 @@
+/// `octavo_bench SCALE FILE...` opens each file, draws all its pages and tells
+/// the time of it and the most memory that the process took.
+namespace octavo_bench
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: octavo_bench SCALE FILE...")
+        return 2
+    }
+    try {
+        let scale = std.num.parse_f64(args[0]) ?? 1.0
+        for i in 1..args.len() {
+            provide { octavo_fonts.Installed } { measure(args[i], scale)? }
+        }
+        0
+    } catch {
+        octavo.Unreadable { reason } => {
+            std.sys.Stdio.eprintln("octavo_bench: $reason")
+            1
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("octavo_bench: $path: $kind")
+            1
+        }
+    }
+}
+
+fn measure(path: str, scale: f64) needs { octavo.SystemFonts, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { octavo.Unreadable, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let d = octavo.Document.open(std.sys.Fs.read(path)?)?
+    let opened = std.sys.Clock.now()
+    let pixels: u64 = 0
+    for i in 0..d.page_count() { pixels += d.render(i, scale).pixels.len() }
+    let drawn = std.sys.Clock.now()
+    let first = opened
+    for _ in 0..5 { if d.page_count() > 0 { let _ = d.render(0, scale) } }
+    let again = std.sys.Clock.now()
+    let mb = (std.perf.peak_rss_bytes() ?? 0) / 1_000_000
+    std.sys.Stdio.write_out("open ${us(start, opened)} us, ${d.page_count()} pages in ${us(first, drawn)} us, page 1 again ${us(drawn, again) / 5} us, ${pixels / 1000} kpx, peak $mb MB  $path\n")?
+}
+
+fn us(from: u64, to: u64) -> u64 { (to - from) / 1000 }
