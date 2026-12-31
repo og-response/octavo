@@ -231,3 +231,75 @@ test "lines are joined into words and paragraphs" {
         assert text == both
     }
 }
+
+/// A document of one page of 400 by 300 points, with `R` a font whose letters
+/// are half as wide as they are high.
+fn one_page(content: str) -> octavo.Document fails { octavo.Unreadable } {
+    let widths = ""
+    for _ in 32..127 { widths.push("500 ") }
+    octavo.Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /R 5 0 R >> >> >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /Widths [$widths] >>",
+    ]))?
+}
+
+fn put_text(mut out: str, x: u64, y: u64, text: str) { out.push("BT /R 11 Tf $x $y Td ($text) Tj ET\n") }
+
+/// The text that an export of a page writes.
+fn text_of(content: str) -> str needs { std.sys.Fs } fails { octavo.Unreadable, std.sys.IoError, std.Malformed, Failed } {
+    let d = one_page(content)?
+    provide { octavo.SystemFonts.None } { let _ = export(mut d, .Text, "page.txt", .{})? }
+    std.sys.Fs.read_text("page.txt")?
+}
+
+test "tables are read row by row" {
+    provide { std.sys.MemFs } {
+        // Drawn column by column, as some programs do.
+        let rows: [(str, str, str, u64); 3] = [("Name", "Qty", "Price", 200), ("Apple", "3", "1.20", 184), ("Pear", "12", "0.80", 168)]
+        let content = ""
+        for (a, _, _, y) in rows { put_text(mut content, 40, y, a) }
+        for (_, b, _, y) in rows { put_text(mut content, 160, y, b) }
+        for (_, _, c, y) in rows { put_text(mut content, 280, y, c) }
+        assert text_of(content)? == "Name\tQty\tPrice\n\nApple\t3\t1.20\n\nPear\t12\t0.80\n\n"
+    }
+}
+
+test "a table keeps its place between paragraphs, with its empty and wrapped cells" {
+    provide { std.sys.MemFs } {
+        let content = ""
+        put_text(mut content, 40, 270, "The fruit that we sell is listed below this line.")
+        put_text(mut content, 40, 230, "Apple")
+        put_text(mut content, 160, 230, "grown in the north")
+        put_text(mut content, 160, 217, "of the country")
+        put_text(mut content, 320, 230, "1.20")
+        put_text(mut content, 40, 196, "Pear")
+        put_text(mut content, 320, 196, "0.80")
+        put_text(mut content, 40, 150, "All prices are for one kilogram of the fruit.")
+        assert text_of(content)? == "The fruit that we sell is listed below this line.\n\nApple\tgrown in the north of the country\t1.20\n\nPear\t\t0.80\n\nAll prices are for one kilogram of the fruit.\n\n"
+    }
+}
+
+test "two columns of prose are read one after the other" {
+    provide { std.sys.MemFs } {
+        let content = ""
+        for i in 0..3 {
+            put_text(mut content, 40, 250 - i * 14, "the column on the left $i")
+            put_text(mut content, 220, 250 - i * 14, "the column on the right $i")
+        }
+        assert text_of(content)? == "the column on the left 0 the column on the left 1 the column on the left 2\n\nthe column on the right 0 the column on the right 1 the column on the right 2\n\n"
+    }
+}
+
+test "a short list beside a column of prose is not read as a table" {
+    provide { std.sys.MemFs } {
+        let content = ""
+        for i in 0..8 { put_text(mut content, 40, 250 - i * 14, "the prose of the page goes on $i") }
+        for i in 0..3 { put_text(mut content, 320, 250 - i * 14, "item $i") }
+        let text = text_of(content)?
+        assert !text.contains("\t")
+        assert text.contains("goes on 0 the prose")
+    }
+}
