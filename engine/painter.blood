@@ -20,6 +20,9 @@ struct State {
     ctm: Matrix
     fill: u32
     stroke: u32
+    /// Which of the painter's color spaces their numbers are in.
+    fill_space: u64
+    stroke_space: u64
     /// 0 to 255.
     fill_alpha: u32
     stroke_alpha: u32
@@ -60,6 +63,10 @@ pub struct Painter {
     /// Steps that the glyphs of this page took.
     priv glyph_steps: u64
     priv glyphs: Glyphs
+    /// The spaces of the device, and then the ones that the file defines.
+    priv spaces: Vec<ColorSpace>
+    priv space_ids: Vec<pdf.ObjId>
+    priv pictures: PictureCache
     priv content_bytes: u64
 }
 
@@ -68,6 +75,8 @@ fn first_state(ctm: Matrix, area: Box) -> State {
         ctm
         fill: 0x0000_00FF
         stroke: 0x0000_00FF
+        fill_space: SPACE_GRAY
+        stroke_space: SPACE_GRAY
         fill_alpha: 255
         stroke_alpha: 255
         pen: Pen { width: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
@@ -102,11 +111,14 @@ pub fn Painter.new() -> Painter {
         font_files: FontFiles.new()
         glyph_steps: 0
         glyphs: Glyphs.new()
+        spaces: [.Gray, .Rgb, .Cmyk, .Pattern(.None)]
+        space_ids: []
+        pictures: PictureCache.new()
         content_bytes: 0
     }
 }
 
-/// Start a new page. Fonts and glyphs stay for it.
+/// Start a new page. Fonts, glyphs, color spaces and pictures stay for it.
 pub fn Painter.start(mut p: Painter, width: u32, height: u32, ctm: Matrix) {
     p.canvas = Canvas.new(width, height)
     p.state = first_state(ctm, p.canvas.area())
@@ -148,7 +160,18 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
                     OP_RESTORE => { if unsaved > 0 { unsaved -= 1 } else if p.saved.len() > floor { p.restore() } }
                     OP_OBJECT => p.draw_object(mut file, resources, data)
                     OP_EXT_STATE => p.set_ext_state(mut file, resources, data)
-                    OP_INLINE_DATA => skip_inline_image(mut scan, data)
+                    OP_INLINE => p.draw_inline_picture(mut file, resources, mut scan, data)
+                    OP_SPACE | OP_SPACE_STROKE if p.state.shape_only => {}
+                    OP_SPACE => {
+                        let space = p.space_named(mut file, resources, data)
+                        p.state.fill_space = space
+                        p.state.fill = p.spaces[space].first()
+                    }
+                    OP_SPACE_STROKE => {
+                        let space = p.space_named(mut file, resources, data)
+                        p.state.stroke_space = space
+                        p.state.stroke = p.spaces[space].first()
+                    }
                     OP_TEXT_FONT => p.choose_font(mut file, resources, data)
                     OP_SHOW | OP_SHOW_ALL => p.show_operands(mut file, resources, data)
                     OP_SHOW_LINE => {
@@ -190,8 +213,8 @@ fn Painter.to_px(p: Painter, x: f64, y: f64) -> Point { p.state.ctm.apply(x, y) 
 
 fn Painter.execute(mut p: Painter, code: u32) {
     match code {
-        OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED | OP_SPACE if p.state.shape_only => {}
-        OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE | OP_SPACE_STROKE if p.state.shape_only => {}
+        OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED if p.state.shape_only => {}
+        OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE if p.state.shape_only => {}
         OP_SHAPE_ONLY => p.state.shape_only = true
         OP_CONCAT => {
             let m = Matrix { a: p.arg(0), b: p.arg(1), c: p.arg(2), d: p.arg(3), e: p.arg(4), f: p.arg(5) }
@@ -239,12 +262,14 @@ fn Painter.execute(mut p: Painter, code: u32) {
         OP_NO_PAINT => p.paint(.None, false)
         OP_CLIP => p.clip_rule = .Some(.NonZero)
         OP_CLIP_ODD => p.clip_rule = .Some(.EvenOdd)
-        OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED => { if p.color() is .Some(c) { p.state.fill = c } }
-        OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE => {
-            if p.color() is .Some(c) { p.state.stroke = c }
-        }
-        OP_SPACE => p.state.fill = 0x0000_00FF
-        OP_SPACE_STROKE => p.state.stroke = 0x0000_00FF
+        OP_GRAY => p.set_fill(SPACE_GRAY)
+        OP_RGB => p.set_fill(SPACE_RGB)
+        OP_CMYK => p.set_fill(SPACE_CMYK)
+        OP_COLOR | OP_COLOR_NAMED => p.set_fill(p.state.fill_space)
+        OP_GRAY_STROKE => p.set_stroke(SPACE_GRAY)
+        OP_RGB_STROKE => p.set_stroke(SPACE_RGB)
+        OP_CMYK_STROKE => p.set_stroke(SPACE_CMYK)
+        OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE => p.set_stroke(p.state.stroke_space)
         _ => { let _ = p.set_text(code) }
     }
 }
@@ -267,14 +292,26 @@ fn Painter.add_rect(mut p: Painter, x0: f64, y0: f64, x1: f64, y1: f64) {
     p.path.close()
 }
 
-/// The color that the operands name, by how many there are.
-fn Painter.color(p: Painter) -> Option<u32> {
-    match p.operands.len() {
-        1 => { if p.operands[0] is .Number(g) { .Some(pack_rgb(g, g, g)) } else { .None } }
-        3 => .Some(pack_rgb(p.arg(0), p.arg(1), p.arg(2)))
-        4 => .Some(pack_cmyk(p.arg(0), p.arg(1), p.arg(2), p.arg(3)))
-        _ => .None
+fn Painter.set_fill(mut p: Painter, space: u64) {
+    p.state.fill_space = space
+    if p.color(space) is .Some(c) { p.state.fill = c }
+}
+
+fn Painter.set_stroke(mut p: Painter, space: u64) {
+    p.state.stroke_space = space
+    if p.color(space) is .Some(c) { p.state.stroke = c }
+}
+
+/// The color that the operands stand for, `.None` when they are not numbers.
+fn Painter.color(p: Painter, space: u64) -> Option<u32> {
+    let v = [0.0f64; 32]
+    let n = std.num.min(p.operands.len(), v.len())
+    if n == 0 { return .None }
+    for i in 0..n {
+        let .Number(x) = p.operands[i] else { return .None }
+        v[i] = x
     }
+    .Some(p.spaces[space].pixel(v[..n]))
 }
 
 fn Painter.set_dash(mut p: Painter) {
@@ -395,6 +432,8 @@ fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.Obj
     if file.is_name(kind, "Form") && p.enter(object) {
         p.draw_form(mut file, object, resources)
         p.leave()
+    } else if file.is_name(kind, "Image") {
+        p.draw_picture(mut file, object, resources, true)
     }
 }
 
@@ -432,28 +471,4 @@ fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources:
     }
     let own = file.get(form, "Resources")
     p.run(mut file, if own is .Some(_) { own } else { resources }, content)
-}
-
-/// Go past the data of an inline image, to the end of its `EI`.
-fn skip_inline_image(mut scan: Scanner, data: [u8]) {
-    let i = scan.at + 1
-    while i + 1 < data.len() {
-        if data[i] == 'E' && data[i + 1] == 'I' && is_content(data, i + 2) {
-            scan.at = i + 2
-            return
-        }
-        i += 1
-    }
-    scan.at = data.len()
-}
-
-/// Whether content goes on at `at`: a space and then readable text, which
-/// the data of a picture is not for long.
-fn is_content(data: [u8], at: u64) -> bool {
-    if at >= data.len() { return true }
-    if !is_space(data[at]) { return false }
-    for b in data[at..std.num.min(at + 12, data.len())] {
-        if !is_space(b) && (b < ' ' || b > '~') { return false }
-    }
-    true
 }

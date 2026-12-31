@@ -1,4 +1,4 @@
-/// The picture of a page, and the clip and the color that drawing goes through.
+/// The picture of a page, and the clip and the paint that drawing goes through.
 namespace octavo
 
 /// Opaque pixels, `0xRRGGBBAA` each, as Ovel's frame buffer has them.
@@ -54,6 +54,32 @@ pub struct Clip {
 
 pub const NO_MASK: u32 = 0xFFFF_FFFF
 
+/// What spans are filled with.
+@derive(Copy)
+pub enum Paint {
+    /// The color of the canvas.
+    Plain
+    /// Its picture.
+    Picture(Placement)
+}
+
+/// How a picture lies on the page.
+@derive(Copy)
+pub struct Placement {
+    /// From a place on the page to the pixels of the picture.
+    pub from_page: Matrix
+    /// Mix the pixels around a place.
+    pub smooth: bool
+    /// Take only the opacity from it, and the color of the canvas.
+    pub stencil: bool
+}
+
+/// One pixel of the picture is one of the page.
+fn Placement.is_direct(p: Placement) -> bool {
+    let m = p.from_page
+    m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == m.e.floor() && m.f == m.f.floor()
+}
+
 pub struct Canvas {
     pub bitmap: Bitmap
     pub masks: Vec<Mask>
@@ -62,6 +88,10 @@ pub struct Canvas {
     /// The color of the spans, `0xRRGGBBFF`, and how opaque it is, 0 to 255.
     pub color: u32
     pub alpha: u32
+    pub paint: Paint
+    pub picture: Pixmap
+    /// The pixels of the paint for one span.
+    priv line: Vec<u32>
 }
 
 pub fn Canvas.new(width: u32, height: u32) -> Canvas {
@@ -71,6 +101,9 @@ pub fn Canvas.new(width: u32, height: u32) -> Canvas {
         mask: NO_MASK
         color: 0x0000_00FF
         alpha: 255
+        paint: .Plain
+        picture: Pixmap.empty()
+        line: []
     }
 }
 
@@ -97,6 +130,25 @@ fn over(dst: u32, src: u32, alpha: u32) -> u32 {
     (rb & 0xFF00_FF00) | (g & 0x00FF_0000) | 0xFF
 }
 
+/// Two channels of 0 to 255, in the halves of a number, times `k / 255`.
+@inline(always)
+@overflow(wrap)
+fn scale_pair(pair: u32, k: u32) -> u32 {
+    let t = pair * k + 0x0080_0080
+    (t + (t >> 8 & 0x00FF_00FF)) >> 8 & 0x00FF_00FF
+}
+
+/// `src`, whose color is times its opacity, over the opaque `dst`.
+@inline(always)
+@overflow(wrap)
+fn over_clear(dst: u32, src: u32, alpha: u32) -> u32 {
+    let s = mix(0, src, alpha + (alpha >> 7))
+    let k = 255 - (s & 0xFF)
+    let rb = scale_pair(dst >> 8 & 0x00FF_00FF, k) << 8
+    let g = scale_pair(dst >> 16 & 0xFF, k) << 16
+    ((s & 0xFFFF_FF00) + rb + g) | 0xFF
+}
+
 impl Sink for Canvas {
     @overflow(wrap)
     fn span(mut s: Canvas, y: i32, x0: i32, x1: i32, cover: u32) {
@@ -104,6 +156,10 @@ impl Sink for Canvas {
         let at = y.to_u64() * s.bitmap.width.to_u64() + x0.to_u64()
         let alpha = scale255(cover, s.alpha)
         let color = s.color
+        if s.paint is .Picture(p) {
+            s.picture_span(p, y, x0, n, alpha)
+            return
+        }
         if s.mask == NO_MASK {
             let row = s.bitmap.pixels.items.slice_mut(at, at + n)
             if alpha == 255 {
@@ -119,6 +175,57 @@ impl Sink for Canvas {
         let row = s.bitmap.pixels.items.slice_mut(at, at + n)
         for i in 0..row.len() { row[i] = over(row[i], color, scale255(through[i].to_u32(), alpha)) }
     }
+}
+
+/// Draw `n` pixels of the picture from `x` on.
+@overflow(wrap)
+fn Canvas.picture_span(mut c: Canvas, p: Placement, y: i32, x: i32, n: u64, alpha: u32) {
+    if c.line.len() < n { c.line = Vec.filled(n, 0) }
+    c.picture.fetch(p, y, x, mut c.line.items.slice_mut(0, n))
+    if p.stencil {
+        for i in 0..n { c.line[i] = mix(0, c.color, (c.line[i] & 0xFF) + (c.line[i] >> 7 & 1)) }
+    }
+    let at = y.to_u64() * c.bitmap.width.to_u64() + x.to_u64()
+    let row = c.bitmap.pixels.items.slice_mut(at, at + n)
+    let line = c.line.view_of()[..n]
+    if c.mask != NO_MASK {
+        let m = c.masks[c.mask.to_u64()]
+        let from = m.row(y) + (x - m.area.x0).to_u64()
+        let through = m.cover.view_of()[from..(from + n)]
+        for i in 0..n { row[i] = over_clear(row[i], line[i], scale255(through[i].to_u32(), alpha)) }
+        return
+    }
+    if alpha == 255 && c.picture.opaque {
+        for i in 0..n { row[i] = line[i] }
+        return
+    }
+    for i in 0..n { row[i] = over_clear(row[i], line[i], alpha) }
+}
+
+/// The pixels that lie at `x` and the next places of row `y` of the page.
+fn Pixmap.fetch(p: Pixmap, how: Placement, y: i32, x: i32, mut out: [u32]) {
+    let m = how.from_page
+    let u = m.a * (x.to_f64() + 0.5) + m.c * (y.to_f64() + 0.5) + m.e
+    let v = m.b * (x.to_f64() + 0.5) + m.d * (y.to_f64() + 0.5) + m.f
+    if how.is_direct() {
+        for i in 0..out.len() { out[i] = p.at(u.to_i64() + i.to_i64(), v.to_i64()) }
+        return
+    }
+    for i in 0..out.len() {
+        let px = u + m.a * i.to_f64()
+        let py = v + m.b * i.to_f64()
+        out[i] = if how.smooth { p.smooth(px, py) } else { p.near(inside(px, p.width), inside(py, p.height)) }
+    }
+}
+
+/// The pixel at a place, the nearest one when the place is outside.
+@inline(always)
+fn inside(v: f64, size: u64) -> i64 { v.max(0.0).min(size.to_f64() - 1.0).to_i64() }
+
+/// Fill a box of pixels, all of it inside the clip.
+pub fn Canvas.fill_box(mut c: Canvas, area: Box) {
+    if area.is_empty() { return }
+    for y in area.y0..area.y1 { c.span(y, area.x0, area.x1, 255) }
 }
 
 /// Draw the coverage `cover` of `area`, moved by `x` and `y`, inside `clip`.

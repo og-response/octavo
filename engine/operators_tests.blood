@@ -43,7 +43,7 @@ test "every operator code is its letters" {
         (OP_SPACE, "cs"),
         (OP_SPACE_STROKE, "CS"),
         (OP_OBJECT, "Do"),
-        (OP_INLINE_DATA, "ID"),
+        (OP_INLINE, "BI"),
     ]
     for (code, letters) in codes { assert code == op(letters) }
 }

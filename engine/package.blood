@@ -6,5 +6,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "pdf", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
 }
