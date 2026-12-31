@@ -42,15 +42,15 @@ blood build octavo_cli.main -o octavo.exe
 | Del, arrows | Take away or move what is picked on a page. |
 | Tab, Space | Go through the boxes of a form, and tick or choose. |
 
-The rail at the right edge has the page number, the arrows, the zoom and the fit. Its two buttons at the top open a panel beside the pages: the outline of the document, with branches that fold and the page of each entry, or small pictures of the pages, with the current one marked. A click on either goes there.
+The top row holds the menus, the tabs, save, undo, redo, search and the theme; on Windows it is also the title bar. The rail at the left edge switches between reading, editing, signing, ordering the pages and exporting. Under the page is a bar with Select and Move, the page number, the zoom and the fit. The column at the right shows the small pages in groups of eight, or the outline of the document, with branches that fold; at its foot stand the properties of what is picked.
 
-## The palette and the look of what is added
+## The look of what is added
 
-A small palette over the page picks what a press does: select, the hand that drags the pages, a text, a check mark, a freehand drawing or a signature. A bar at the top of the view has the colors, and for text the size and the face; it changes the picked item, too. The handles at the corners of a picked item change its size.
+The foot of the column has the colors, and for text the size and the face; it changes the picked item, too. In a window without the column a small bar over the page does the same. The handles at the corners of a picked item change its size.
 
 ## The tools
 
-A wide window opens the tools with a file, and the button beside the folder in the top bar shows or hides them. They stay open beside the panel of pages or bookmarks:
+Editing, signing and exporting open their tools beside the rail:
 
 - **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
