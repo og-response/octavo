@@ -26,6 +26,8 @@ enum Act {
     Thumbs
     Bookmarks
     Organize
+    /// What a press on a page does: select its text, or drag the page.
+    Hold(bool)
     ZoomIn
     ZoomOut
     FitWidth
@@ -90,6 +92,9 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Thumbs, "Page thumbnails", "F4"),
             cmd(.Bookmarks, "Bookmarks", ""),
             cmd(.Organize, "Organize pages", ""),
+            rule(),
+            cmd(.Hold(false), "Select text", ""),
+            cmd(.Hold(true), "Move by dragging", ""),
             rule(),
             cmd(.ZoomIn, "Zoom in", "Ctrl++"),
             cmd(.ZoomOut, "Zoom out", "Ctrl+-"),
@@ -262,6 +267,7 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
     if !r.can(act) { return }
     match act {
         .Gap => {}
+        .Hold(moves) => r.take_tool(mut host, if moves { .Hand } else { .Select })
         .Open => r.wishes.push(.Choose)
         .Save => r.save(mut host)
         .SaveAs => r.save_as()

@@ -1,0 +1,97 @@
+namespace octavo_app
+
+/// A reader with the column open and a text being typed on its first page.
+fn typing(mut h: ovel.host.HeadlessHost, field: str) -> Reader {
+    let r = beside(mut h, 3)
+    r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id: 0, field: field.clone() }, "")
+    r.on_event(mut h, .Text("abc"))
+    r.settle(mut h)
+    r.wishes.clear()
+    r
+}
+
+test "Cancel at the foot of the column drops what was typed, and Done keeps it" {
+    for field in ["", "name"] {
+        let h = small_window()
+        let r = typing(mut h, field)
+        assert h.tree.shown(r.n.insp.right)
+        r.click_on(mut h, r.n.insp.right)
+        assert r.writing is .None && moves(r.wishes).is_empty()
+    }
+    let h = small_window()
+    let r = typing(mut h, "")
+    r.click_on(mut h, r.n.insp.left)
+    assert r.writing is .None && moves(r.wishes).len() == 1
+}
+
+test "a press on the foot of the column leaves the typing in hand" {
+    let h = small_window()
+    let r = typing(mut h, "")
+    for node in [r.n.insp.title, r.n.insp.hint, r.n.insp.labels[0], r.n.insp.back] {
+        r.click_on(mut h, node)
+        assert r.writing is .Some(_) && h.input.focused == r.n.writer.box_id
+    }
+    assert moves(r.wishes).is_empty() && r.n.writer.content().eq("abc")
+}
+
+test "the cross of the panel of pages leaves the grid" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    assert h.tree.shown(r.n.tools.shut.node)
+    r.click_on(mut h, r.n.tools.shut.node)
+    assert !r.organizing && !h.tree.shown(r.n.org.back)
+}
+
+test "a narrow bar has one button for moving, and the View menu has both" {
+    for small in [false, true] {
+        let h = small_window()
+        let r = reading(mut h, 3)
+        if small {
+            h.resize(480, 420)
+            r.on_event(mut h, .Resize { width: 240.0, height: 210.0 })
+        }
+        r.press_key(mut h, KEY_F4, 0)
+        assert r.side_shows() && h.tree.shown(r.n.move_key.node) && !h.tree.shown(r.n.palette.select)
+        r.click_on(mut h, r.n.move_key.node)
+        assert r.hand
+        r.click_on(mut h, r.n.move_key.node)
+        assert !r.hand
+        r.run_act(mut h, .Hold(true))
+        assert r.hand
+        r.run_act(mut h, .Hold(false))
+        assert !r.hand
+    }
+    let names: Vec<str> = [i.name.clone() for i in menu_items(2)]
+    assert names.contains("Select text") && names.contains("Move by dragging")
+}
+
+test "tabs without room are counted after the ones that show" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    assert !h.tree.shown(r.n.strip.more)
+    for _ in 0..20 { r.labels.push(TabLabel { name: "other.pdf", dirty: false }) }
+    r.settle(mut h)
+    assert h.tree.shown(r.n.strip.more)
+    let others = r.labels.len() - r.n.strip.count
+    assert std.text.from_utf8_lossy(h.tree.text(r.n.strip.more)).eq("+$others")
+}
+
+test "at every width moving can be reached, and nothing in the bar is on another" {
+    for column in [false, true] {
+        let h = small_window()
+        let r = reading(mut h, 500)
+        if column { r.press_key(mut h, KEY_F4, 0) }
+        for k in 0..94u64 {
+            let w = 480 + 10 * k.to_u32()
+            h.resize(w, 600)
+            r.on_event(mut h, .Resize { width: w.to_f32() / 2.0, height: 300.0 })
+            r.settle(mut h)
+            assert h.tree.shown(r.n.move_key.node) != h.tree.shown(r.n.palette.select)
+            let n = r.n
+            let bar: [u32; 11] = [n.move_key.node, n.palette.select, n.palette.hand, n.back.node, n.count, n.field.box_id, n.forward.node, n.smaller.node, n.zoom, n.larger.node, n.fit.node]
+            assert apart(h, bar)
+        }
+    }
+}

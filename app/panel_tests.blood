@@ -51,7 +51,7 @@ test "at the smallest window nothing of the bar or the search lies on another" {
     let h = window_of(480, 420)
     let r = beside(mut h, 3000)
     let n = r.n
-    let bar: [u32; 11] = [n.search.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
+    let bar: [u32; 12] = [n.move_key.node, n.search.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
     assert apart(h, bar) && h.tree.shown(n.back.node)
     // The switch of the column is inside it.
     assert h.tree.x[n.thumbnails.node.to_u64()] >= h.tree.x[n.side_back.to_u64()]

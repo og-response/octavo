@@ -155,6 +155,15 @@ fn Reader.foot_tall(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     if h - BELOW - tall < INSP_ROOM || r.side_w(host) < SIDE - 16.0 { 0.0 } else { tall }
 }
 
+/// Whether `node` is the foot of the column or something in it.
+fn Reader.in_foot(r: Reader, t: ovel.core.Tree, node: u32) -> bool {
+    if node == NONE { return false }
+    let n = r.n.insp
+    let up = t.parents[node.to_u64()]
+    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, r.n.style.ring] { if node == id || up == id { return true } }
+    n.lines.contains(node) || n.labels.contains(node)
+}
+
 /// What the button `id` at the foot does now.
 fn Reader.foot_deed(r: Reader, id: u32) -> Option<FootDeed> {
     let .Some(f) = r.foot() else { return .None }

@@ -112,6 +112,7 @@ struct Nodes {
     tops: Vec<Top>
     card: Card
     palette: Palette
+    move_key: Key
     style: StyleNodes
     org: OrgNodes
     /// The sides of the boxes around text blocks and links.
@@ -173,6 +174,8 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let thumbnails = key(mut t, theme, "", "Page thumbnails")
     t.set_path(thumbnails.icon, pages_sign())
     let palette = palette_nodes(mut t, theme)
+    // The one button that a narrow bar has for the two.
+    let move_key = key(mut t, theme, I_MOVE, "Move: drag to scroll")
     let back = key(mut t, theme, I_LEFT, "Page before")
     t.set_path(back.icon, icon_path(I_LEFT, 9.0))
     let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 23.0)
@@ -263,7 +266,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
     let touch = ovel.motion.touch(theme)
-    for id in [bookmarks.node, thumbnails.node, fit.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose, min_key.node, max_key.node, close_key.node, palette.select, palette.hand] { touch.add(t, id) }
+    for id in [bookmarks.node, thumbnails.node, fit.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose, min_key.node, max_key.node, close_key.node, palette.select, palette.hand, move_key.node] { touch.add(t, id) }
     for m in modes { touch.add(t, m.node) }
     toc.list.add_touch(t, mut touch)
     for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
@@ -282,5 +285,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
+    Nodes { parts, dialog, view, slots, marks, thumb, bar, line, mark_plate, mark_icon, sep, min_key, max_key, close_key, dock, dock_line, back, forward, field, count, smaller, zoom, larger, search, light, panel_edge, panel, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, find_box, find_word, find_keys, rail, rail_line, modes, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, move_key, style, org }
 }

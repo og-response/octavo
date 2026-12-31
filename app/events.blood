@@ -173,7 +173,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if r.palette_tool(node) is .Some(_) { return node }
     if r.mode_of(id) is .Some(_) { return id }
     if r.mode_of(node) is .Some(_) { return node }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
@@ -203,6 +203,7 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.hit_after.node { n.hit_after.name.clone() }
     else if id == n.close.node { n.close.name.clone() }
     else if id == n.notice.shut.node { n.notice.shut.name.clone() }
+    else if id == n.move_key.node { n.move_key.name.clone() }
     else if id == n.store.node { n.store.name.clone() }
     else if id == n.undo.node { n.undo.name.clone() }
     else if id == n.redo.node { n.redo.name.clone() }
@@ -276,6 +277,12 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
     if r.open_menu_at() is .Some(_) || r.n.menu.is_open() || r.word_at(host.tree, hit) is .Some(_) || r.strip_target(host.tree, hit) != NONE { return }
     // The bars over the page answer the click that follows.
     if r.style_target(host.tree, hit) != NONE || r.palette_tool(hit) is .Some(_) || r.palette_tool(host.tree.parents[hit.to_u64()]) is .Some(_) { return }
+    // So do the properties at the foot of the column: what is typed stays in
+    // hand, so that "Cancel" there still drops it.
+    if r.in_foot(host.tree, hit) {
+        if r.writing is .Some(_) { host.input.focus(r.n.writer.box_id) }
+        return
+    }
     if r.press_handle(mut host, hit, x, y) { return }
     if r.writing is .Some(_) && hit >= r.n.writer.box_id && hit <= r.n.writer.caret {
         if r.n.writer.on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) { host.input.capture(r.n.writer.box_id, 0.0) }
@@ -374,6 +381,11 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     }
     if r.click_strip(mut host, node) || r.click_style(mut host, node) { return }
     let id = r.button_of(host.tree, node)
+    if r.in_foot(host.tree, node) {
+        if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
+        if r.writing is .Some(_) { host.input.focus(r.n.writer.box_id) }
+        return
+    }
     if std.mem.replace(mut r.marking, false) && id == NONE { return }
     let up = if node == NONE { NONE } else { host.tree.parents[node.to_u64()] }
     if r.palette_tool(node) is .Some(tool) { return r.take_tool(mut host, tool) }
@@ -387,7 +399,8 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if r.tool_row(host.tree, id) is .Some(i) { return r.run_row(mut host, i) }
     if id == r.n.tools.toggle.node { r.toggle_tools(mut host) }
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
-    if id == r.n.tools.shut.node { r.show_tool(mut host, .None) }
+    // The panel of the grid is there while the grid is: closing it closes that.
+    if id == r.n.tools.shut.node { if r.organizing { r.leave_organize(mut host, .None) } else { r.show_tool(mut host, .None) } }
     if id == r.n.notice.shut.node { r.notice = .None }
     if id == r.n.store.node { r.save(mut host) }
     if id == r.n.undo.node { r.undo() }
@@ -398,6 +411,7 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.choose { r.wishes.push(.Choose) }
     if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
     if r.mode_of(id) is .Some(i) { r.pick_mode(mut host, i) }
+    if id == r.n.move_key.node { r.take_tool(mut host, if r.hand { .Select } else { .Hand }) }
     if id == r.n.min_key.node { r.wishes.push(.WindowMin) }
     if id == r.n.max_key.node { r.wishes.push(.WindowMax) }
     if id == r.n.close_key.node { r.wishes.push(.Exit) }
