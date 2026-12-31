@@ -1,0 +1,37 @@
+# What every job needs: the pinned Blood, and on Linux Clang and the X11 headers.
+name: setup
+description: Install Blood and what it builds with
+runs:
+  using: composite
+  steps:
+    - name: Install Clang and the X11 headers
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get -o Acquire::Retries=3 update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang lld libx11-dev xvfb xauth imagemagick fonts-dejavu-core
+        echo "BLOOD_CC=$(command -v clang)" >> "$GITHUB_ENV"
+
+    # Blood is pinned by version and checksum: a changed download fails the run.
+    - name: Install Blood
+      shell: bash
+      env:
+        BLOOD_VERSION: "0.0.28"
+      run: |
+        case $RUNNER_OS in
+          Linux) file=linux-x86_64.tar.gz; sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+          macOS) file=macos-arm64.tar.gz; sum=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+          Windows) file=windows-x86_64.zip; sum=096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b ;;
+        esac
+        name="blood-$BLOOD_VERSION-$file"
+        mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$name" \
+          "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$name"
+        got=$( (sha256sum "$name" 2>/dev/null || shasum -a 256 "$name") | cut -d' ' -f1)
+        [ "$got" = "$sum" ] || { echo "::error::the sum of $name is $got"; exit 1; }
+        # Windows has a tar that also reads zip files; the one of Git's shell does not.
+        case $name in *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$name" ;; *) tar -xzf "$name" ;; esac
+        dir=$(dirname "$(find "$PWD" -type f \( -name blood -o -name blood.exe \) | head -1)")
+        if command -v cygpath > /dev/null; then dir=$(cygpath -w "$dir"); fi
+        echo "$dir" >> "$GITHUB_PATH"
+        echo "BLOOD_TOOLCHAIN=local" >> "$GITHUB_ENV"
