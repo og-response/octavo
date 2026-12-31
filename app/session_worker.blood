@@ -160,7 +160,11 @@ fn Worker.changed_outside(w: Worker, path: str) -> bool needs { std.sys.Fs } {
 /// Write the document as it shows, whole or not at all.
 fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
     // Before the answer about the signature is used up.
-    if !how.fresh && w.changed_outside(path) { return .AskOverwrite { path: path.clone() } }
+    if !how.fresh && w.changed_outside(path) {
+        // Nothing is saved, so what was said about the signature is forgotten.
+        w.erase = .None
+        return .AskOverwrite { path: path.clone() }
+    }
     let choice = std.mem.replace(mut w.erase, .None)
     let s = w.session()
     let told: Told = if how.fresh && exists(path) {

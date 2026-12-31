@@ -114,6 +114,12 @@ fn Reader.confirm_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
 fn Reader.ask_overwrite(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.saving = true
     r.over_ask = .Some(path.clone())
+    // Asked to close meanwhile: this question comes first, and saving was meant.
+    if std.mem.replace(mut r.confirm, .None) is .Some(after) {
+        r.after = .Some(after)
+        r.keeping = true
+        r.discard = false
+    }
     r.card = .None
     r.dialog = .None
     r.close_menus(mut host)

@@ -31,7 +31,13 @@ fn join_words(mut before: str, after: str) {
     let first = if after.is_empty() { 0u8 } else { after.byte(0) }
     if n > 1 && bytes[n - 1] == '-' && is_letter(bytes[n - 2]) && is_small(first_char(after)) {
         // A word that is written with a hyphen keeps it, without a space.
-        if !written_with_hyphen(last_word(before[..n - 1]), first_word(after)) { before = before[..n - 1].clone() }
+        let next = first_word(after)
+        // A hyphen that stands for the end of the word, as before "and".
+        if next == "и" || next == "или" {
+            before.push(" ")
+        } else if !written_with_hyphen(last_word(before[..n - 1]), next) {
+            before = before[..n - 1].clone()
+        }
     } else if !(n > 0 && bytes[n - 1] >= 0xE3 || n > 2 && bytes[n - 3] >= 0xE3 && first >= 0xE3) && n > 0 && bytes[n - 1] != ' ' {
         before.push(" ")
     }
@@ -100,6 +106,8 @@ const SMALL_RUSSIAN: str = "абвгдежзийклмнопрстуфхцчшщ
 /// Russian words before which or after which a hyphen belongs to the spelling.
 const BEFORE_TO: [str; 24] = ["кто", "что", "кого", "чего", "кому", "чему", "кем", "чем", "ком", "где", "куда", "откуда", "когда", "как", "какой", "какая", "какое", "какие", "чей", "сколько", "почему", "зачем", "так", "всё"]
 
+const AFTER_PO: [str; 9] = ["моему", "твоему", "своему", "нашему", "вашему", "новому", "другому", "прежнему", "разному"]
+
 /// Whether two parts make a word that is written with a hyphen, as far as that
 /// shows without a dictionary: only for the Russian ones that are common.
 fn written_with_hyphen(before: str, after: str) -> bool {
@@ -112,6 +120,9 @@ fn written_with_hyphen(before: str, after: str) -> bool {
         word = SMALL_RUSSIAN[at..at + 2].clone()
         word.push(before[2..])
     }
+    // "пяти- и десятиэтажные" keeps both the hyphen and the space: see below.
+    if word == "по" && (after.ends_with("ски") || after.ends_with("цки") || after.ends_with("ьи")) { return true }
+    if word == "по" { for w in AFTER_PO { if after == w { return true } } }
     if after == "нибудь" || after == "либо" || after == "таки" || word == "кое" { return true }
     if word == "из" { return after == "за" || after == "под" }
     if word == "во" || word == "в" { return after == "первых" || after == "вторых" || after == "третьих" }

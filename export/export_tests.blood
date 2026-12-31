@@ -344,3 +344,15 @@ test "words cut at the end of a line are whole in other alphabets too" {
     join_words(mut text, "то")
     assert text == "ле"
 }
+
+test "a hyphen that stands for the end of a word, or belongs to it, stays" {
+    let text = "пяти-"
+    join_words(mut text, "и десятиэтажные дома")
+    assert text.eq("пяти- ")
+    let text = "по-"
+    join_words(mut text, "русски говорит")
+    assert text.eq("по-")
+    let text = "по-"
+    join_words(mut text, "ставка идет")
+    assert text.eq("по")
+}
