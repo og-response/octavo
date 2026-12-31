@@ -88,13 +88,13 @@ fn Pages.new(mut doc: octavo.Document, from: u64, to: u64) -> Pages needs { octa
 fn Pages.take(mut p: Pages, mut doc: octavo.Document) -> Option<Page> needs { octavo.SystemFonts } fails { Failed } {
     if p.next >= p.to { return .None }
     let budget = if p.pictures { std.num.min(p.picture_pixels, MAX_PICTURE_PIXELS_OF_PAGE) } else { 0 }
-    if p.pictures && budget == 0 { p.left_out = true }
     let size = doc.page_size(p.next)
     let content = doc.read_content(p.next, budget)
     p.next += 1
     p.letters += content.text.letters.len()
     if p.letters > MAX_ALL_LETTERS { fail Failed { reason: "the pages hold too much text, export fewer of them" } }
     let pictures = std.mem.take(mut content.pictures)
+    if p.pictures && content.pictures_left_out { p.left_out = true }
     p.picture_pixels -= std.num.min(p.picture_pixels, content.picture_pixels)
     let (lines, tables) = take_tables(lines_of(content))
     let blocks = paragraphs(blocks_of(move lines))

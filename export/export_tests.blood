@@ -303,3 +303,18 @@ test "a short list beside a column of prose is not read as a table" {
         assert text.contains("goes on 0 the prose")
     }
 }
+
+test "an export says when it leaves pictures out" {
+    let content = ""
+    for i in 0..5000 { content.push("q 2 0 0 2 ${i % 100 * 4} ${i / 100 * 4} cm /P Do Q ") }
+    let d = octavo.Document.open(pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /P 5 0 R >> >> >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 13 >>\nstream\nFF00000000FF>\nendstream",
+    ]))?
+    provide { std.sys.MemFs, octavo.SystemFonts.None } {
+        assert export(mut d, .Html, "many.html", .{})?.pictures_left_out
+    }
+}

@@ -30,10 +30,7 @@ struct TextReader {
     /// How the characters that come in look, without their direction and size.
     style: LetterStyle
     styles: Vec<StyleRun>
-    pictures: Vec<PagePicture>
-    /// Pixels that pictures may still take, 0 when nobody asks for them.
-    pixels_left: u64
-    draws: u64
+    shots: PictureShots
 }
 
 /// Where the pen was after a character.
@@ -52,7 +49,7 @@ const ASCENT: f64 = 0.9
 const DESCENT: f64 = -0.22
 
 fn TextReader.new() -> TextReader {
-    TextReader { on: false, width: 0.0, height: 0.0, letters: [], last: .None, meant: [], style: PLAIN_LETTERS, styles: [], pictures: [], pixels_left: 0, draws: 0 }
+    TextReader { on: false, width: 0.0, height: 0.0, letters: [], last: .None, meant: [], style: PLAIN_LETTERS, styles: [], shots: PictureShots.new() }
 }
 
 fn TextReader.start(mut r: TextReader, size: PageSize) {
@@ -61,8 +58,6 @@ fn TextReader.start(mut r: TextReader, size: PageSize) {
     r.height = size.height
     r.last = .None
     r.styles.clear()
-    r.pictures.clear()
-    r.draws = 0
 }
 
 fn TextReader.finish(mut r: TextReader) -> PageText {
