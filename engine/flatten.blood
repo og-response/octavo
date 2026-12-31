@@ -69,6 +69,9 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
     let flat: Set<u32> = Set.new()
     let out = std.bytes.Bytes.new()
     let resources: Vec<Named> = []
+    // The names that the page has already, read once, when one is first needed:
+    // a damaged part that nothing is drawn into must not stop the change.
+    let taken: Option<Vec<Entry>> = .None
     for k in 0..list.len() {
         let annot = entries_of(e.resolve(list[k].clone()))
         let kind = e.lookup(annot, "Subtype")
@@ -87,7 +90,8 @@ fn Editor.flatten_annotations(mut e: Editor, i: u64, mut gone: Set<u32>) fails {
         let flags = (e.number_of(value_in(annot, "F")) ?? 0.0).max(0.0).min(4.0e9).to_u64()
         let drawn = false
         if flags & HIDDEN_FLAGS == 0 && e.appearance_of(annot) is .Some((form, to)) {
-            let name = e.free_name(i, "XObject", "OcX", form)
+            if taken is .None { taken = .Some(entries_of(e.lookup(entries_of(e.lookup(dict, "Resources")), "XObject"))) }
+            let name = if taken is .Some(part) { name_in(part, "OcX", form) } else { "OcX$form" }
             out.push_str("q\n")
             push_op(mut out, [to.a, to.b, to.c, to.d, to.e, to.f], "cm")
             out.push_str("/$name Do\nQ\n")

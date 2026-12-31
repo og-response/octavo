@@ -83,13 +83,7 @@ fn change(mut e: octavo.Editor, args: [str]) needs { octavo.SystemFonts, std.sys
             e.rotate(one_page(args[3])?, degrees)?
         }
         "delete" if n == 4 => {
-            let pages = page_list(args[3], e.page_count())?
-            pages.sort()
-            // From the last one, so that the others keep their places.
-            for k in 0..pages.len() {
-                let i = pages[pages.len() - 1 - k]
-                if k == 0 || i != pages[pages.len() - k] { e.delete(i)? }
-            }
+            e.delete_pages(page_list(args[3], e.page_count())?)?
         }
         "reorder" if n == 4 => e.reorder(page_list(args[3], e.page_count())?)?
         "insert" if n == 4 || n == 6 => {
