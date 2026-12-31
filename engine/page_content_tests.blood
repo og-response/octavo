@@ -1,16 +1,20 @@
 namespace octavo
 
-fn one_page(content: str) -> Document fails { Unreadable } {
+fn one_page(content: str) -> Document fails { Unreadable } { with_pictures(content, "<< >>")? }
+
+/// A page with two fonts, the picture `P` of a red and a blue pixel, and `white` as the picture `W`.
+fn with_pictures(content: str, white: str) -> Document fails { Unreadable } {
     let stream = "<< /Length ${content.len()} >>\nstream\n$content\nendstream"
     let picture = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 13 >>\nstream\nFF00000000FF>\nendstream"
     Document.open(pdf_of([
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
-        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /B 5 0 R /I 6 0 R >> /XObject << /P 7 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /B 5 0 R /I 6 0 R >> /XObject << /P 7 0 R /W 8 0 R >> >> >>",
         stream,
         "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique >>",
         picture,
+        white.clone(),
         "<< /Title (info) >>",
     ]))?
 }
@@ -38,6 +42,16 @@ test "pictures come with their place, turned as the page shows them" {
         assert first == (0xFF00_00FF, 0x0000_FFFF)
         assert c.pictures[1].bitmap.ends() == (0x0000_FFFF, 0xFF00_00FF)
         assert d.read_content(0, 0).pictures.is_empty()
+    }
+}
+
+test "pictures that show nothing are paid for too" {
+    let white = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 3 >>\nstream\nFF>\nendstream"
+    let d = with_pictures("q 40 0 0 20 10 30 cm /W Do Q q 40 0 0 20 10 30 cm /W Do Q q 40 0 0 20 10 30 cm /P Do Q", white)?
+    provide { SystemFonts.None } {
+        let c = d.read_content(0, 1000)
+        assert c.pictures.is_empty()
+        assert c.picture_pixels == 1000
     }
 }
 
