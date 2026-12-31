@@ -379,6 +379,17 @@ pub fn Editor.fields(mut e: Editor) -> Vec<Field> {
     out
 }
 
+/// Whether the file holds a signature, which only an addition at its end keeps
+/// whole.
+pub fn Editor.is_signed(mut e: Editor) -> bool {
+    let (_, _, catalog) = e.catalog()
+    if has_key(entries_of(e.lookup(catalog, "Perms")), "DocMDP") { return true }
+    for n in move e.read_fields() {
+        if n.field.kind is .Signature && e.lookup(entries_of(e.load(n.num)), "V") is .Dict(_) { return true }
+    }
+    false
+}
+
 fn has_kind(kinds: [FieldKind], kind: FieldKind) -> bool {
     for k in kinds { if k == kind { return true } }
     false
