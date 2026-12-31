@@ -21,7 +21,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
-Octavo is young. It is developed and tried on Windows; the code for macOS and Linux is there but has not been tried. There is no download yet, so build it from the source.
+Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but has been used by hand only on Windows. There is no release to download yet, so build it from the source.
 
 ## A look around
 
@@ -37,7 +37,7 @@ A light theme is one press away:
 
 ## Build
 
-You need Blood 0.0.28, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK.
+You need Blood 0.0.28, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK; on Linux, the X11 headers (`libx11-dev`).
 
 ```powershell
 git clone --recurse-submodules https://github.com/og-response/octavo.git
