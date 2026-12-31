@@ -50,6 +50,8 @@ fn read(mut window: ovel_window.WindowHost, mut reader: Reader, asks: std.sync.C
                 .Open(path) => { let _ = asks.send(.Open(path.clone())) }
                 .Draw(list) => { let _ = asks.send(.Draw { list: list.clone(), taken }) }
                 .Title(s) => window.set_title(s)
+                .OwnTheme { dark } => window.set_theme(if dark { .Dark } else { .Light })
+                .SystemTheme => window.set_theme(.System)
             }
         }
         let _ = window.frame()

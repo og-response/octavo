@@ -48,7 +48,10 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         .Text(s) => r.type_text(mut host, s)
         .ImeCommit(s) => r.type_text(mut host, s)
         .Resize { .. } => r.refit(host)
-        .Theme { dark } => r.set_dark(mut host, dark)
+        .Theme { dark } => {
+            r.set_dark(mut host, dark)
+            r.wishes.push(.SystemTheme)
+        }
         .File(path) => r.open(mut host, path)
         _ => {}
     }
@@ -153,7 +156,10 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.forward.node { r.turn(host, true) }
     if id == r.n.smaller.node { r.step_zoom(host, false) }
     if id == r.n.larger.node { r.step_zoom(host, true) }
-    if id == r.n.light.node { r.set_dark(mut host, !r.dark) }
+    if id == r.n.light.node {
+        r.set_dark(mut host, !r.dark)
+        r.wishes.push(.OwnTheme { dark: r.dark })
+    }
     if id == r.n.zoom {
         let (w, h) = host.size()
         let right = host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()]
