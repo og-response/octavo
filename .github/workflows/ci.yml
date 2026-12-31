@@ -1,0 +1,113 @@
+# Every push to main and every pull request: checks, tests and release builds
+# on Windows, macOS and Linux. The programs of each system are kept as an
+# artifact, with a picture of the window on macOS and Linux.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            file: linux-x86_64.tar.gz
+            sha256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - name: macOS
+            os: macos-26
+            file: macos-arm64.tar.gz
+            sha256: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+          - name: Windows
+            os: windows-2025
+            file: windows-x86_64.zip
+            sha256: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_VERSION: "0.0.28"
+      BLOOD_TOOLCHAIN: "local"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Install Clang, the X11 headers and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang lld libx11-dev xvfb xauth imagemagick fonts-dejavu-core
+          echo "BLOOD_CC=$(command -v clang)" >> "$GITHUB_ENV"
+          Xvfb :99 -screen 0 1400x1000x24 -noreset > /dev/null 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Install Blood
+        run: |
+          name="blood-$BLOOD_VERSION-${{ matrix.file }}"
+          mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$name" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$name"
+          got=$( (sha256sum "$name" 2>/dev/null || shasum -a 256 "$name") | cut -d' ' -f1)
+          [ "$got" = "${{ matrix.sha256 }}" ] || { echo "::error::the sum of $name is $got"; exit 1; }
+          # Windows has a tar that also reads zip files; the one of Git's shell does not.
+          case $name in *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$name" ;; *) tar -xzf "$name" ;; esac
+          dir=$(dirname "$(find "$PWD" -type f \( -name blood -o -name blood.exe \) | head -1)")
+          if command -v cygpath > /dev/null; then dir=$(cygpath -w "$dir"); fi
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: |
+          blood --version
+          blood check
+
+      - name: Test
+        run: blood test engine export app cli
+
+      - name: Build the programs
+        run: |
+          mkdir -p out
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          blood build octavo_app.main --release -o "out/octavo-app$exe"
+          blood build octavo_cli.main --release -o "out/octavo$exe"
+
+      - name: Read and draw a document
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          $python tools/sample_pdf.py out/sample.pdf
+          "./out/octavo$exe" info out/sample.pdf
+          "./out/octavo$exe" render out/sample.pdf 1 out/page.png
+
+      - name: Open the window
+        if: runner.os != 'Windows'
+        run: |
+          ./out/octavo-app out/sample.pdf > out/window.log 2>&1 &
+          app=$!
+          sleep 15
+          if ! kill -0 "$app" 2>/dev/null; then cat out/window.log; echo "::error::the window closed by itself"; exit 1; fi
+          if [ "$RUNNER_OS" = Linux ]; then import -window root out/window.png; else screencapture -x out/window.png; fi
+          kill "$app"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: octavo-${{ matrix.name }}
+          path: out/
+          if-no-files-found: ignore
