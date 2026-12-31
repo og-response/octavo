@@ -471,14 +471,12 @@ fn Editor.moved_text(mut e: Editor, w: Walk, taken: Set<u64>, dx: f64, dy: f64, 
                 .Gap(g) => { if start is .Some(_) { run.room(-g / 1000.0 * scale) } }
                 .Code { shown } => {
                     if taken.contains(shown) {
-                        if start is .None {
-                            start = .Some(w.shown[shown].pen)
-                            let area = w.shown[shown].area
-                            let to = Rect { x0: area.x0 + dx, y0: area.y0 + dy, x1: area.x1 + dx, y1: area.y1 + dy }
-                            if within_box(area, w.ops[k].clip) && !within_box(to, w.ops[k].clip) {
-                                fail refused("the text would be cut off where the page cuts it now")
-                            }
+                        let area = w.shown[shown].area
+                        let to = Rect { x0: area.x0 + dx, y0: area.y0 + dy, x1: area.x1 + dx, y1: area.y1 + dy }
+                        if within_box(area, w.ops[k].clip) && !within_box(to, w.ops[k].clip) {
+                            fail refused("the text would be cut off where the page cuts it now")
                         }
+                        if start is .None { start = .Some(w.shown[shown].pen) }
                         let from = w.shown[shown].at
                         run.code(w.codes[from..(from + w.shown[shown].len)])
                     } else if start is .Some(pen) {
@@ -593,7 +591,7 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
         // The operator that chose it, to choose it again at the anchor.
         let chooser: Option<u64> = .None
         for k in 0..w.ops.len() { if w.ops[k].font == font && chooser is .None { chooser = .Some(k) } }
-        if all && chooser is .Some(k) && w.ops[k].font_to > w.ops[k].font_from && w.ops[k].size == w.ops[op_at].size {
+        if all && chooser is .Some(k) && data[w.ops[k].font_from..w.ops[k].font_to].ends_with("Tf") && w.ops[k].size == w.ops[op_at].size {
             chosen = .Some((font, codes, k))
             break
         }
@@ -601,6 +599,11 @@ fn Editor.new_text(mut e: Editor, mut d: Document, mut w: Walk, data: [u8], b: B
     let new_font: Option<u64> = .None
     if chosen is .None { new_font = .Some(e.font_for(lines, w.shown[anchor].face)?) }
 
+    // The font is chosen again with the bytes of the file. A state that sets
+    // more than the font cannot be repeated.
+    if data[w.ops[op_at].font_from..w.ops[op_at].font_to].ends_with("gs") {
+        fail refused("its font is chosen in a way that cannot be repeated")
+    }
     let size_text = w.ops[op_at].size
     let stretch = w.ops[op_at].stretch
     let scale = size_text * stretch

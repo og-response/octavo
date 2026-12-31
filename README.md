@@ -66,6 +66,19 @@ The command line also changes PDFs. The new file follows the bytes of the old on
 .\octavo.exe flatten filled.pdf flat.pdf
 ```
 
+The text that a page already has can be changed too, block by block, and watermarks, headers, footers and links put on and taken off again. `combine` puts in the pages of another file.
+
+```powershell
+.\octavo.exe blocks in.pdf 1
+.\octavo.exe replace-text in.pdf out.pdf 1 2 "A new line"
+.\octavo.exe watermark-text in.pdf out.pdf all 60 45 0.3 DRAFT
+.\octavo.exe footer in.pdf out.pdf all 9 "" "{page} of {pages}" ""
+.\octavo.exe add-link in.pdf out.pdf 1 72 72 120 20 https://example.org
+.\octavo.exe combine in.pdf out.pdf more.pdf
+```
+
+Text that is changed or taken away is no longer on the page, but `save` adds to the end of the file, so the old bytes are still in it: `compact` leaves them out. What cannot be changed without losing something is refused with the reason.
+
 `octavo.exe` alone lists all commands. Places are in points from the top left corner of the page as it shows.
 
 ## The parts
@@ -97,6 +110,8 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 ## Not yet
 
 - The window cannot change text that the file already has, nor add headers, footers, watermarks or links.
+- Changed text is not wrapped anew: its lines end where the new text ends them, from the left. A line in several styles changes piece by piece.
+- Pages that come from another file leave its outline, named places, attachments and tags for screen readers behind.
 - A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.
 - New text of letters that the standard fonts lack needs a TrueType font of the computer; it is not shaped, so scripts that join or run right to left come out wrong.
 - Shadings, patterns, blend modes and soft masks of groups are not drawn, and layers that a file hides are shown.
