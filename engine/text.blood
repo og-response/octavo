@@ -3,6 +3,8 @@ namespace octavo
 
 /// Farther than this from the page nothing shows.
 const FAR_AWAY: f64 = 1.0e6
+/// Steps of all glyph programs on one page. Glyphs after them stay out.
+const MAX_GLYPH_STEPS: u64 = 200_000_000
 
 /// What `q` saves of the text state.
 @derive(Copy)
@@ -68,7 +70,7 @@ fn Painter.set_text(mut p: Painter, code: u32) -> bool {
     true
 }
 
-fn Painter.set_font(mut p: Painter, mut file: File, id: pdf.ObjId, size: f64) needs { SystemFonts } {
+fn Painter.set_font(mut p: Painter, mut file: File, id: Option<pdf.ObjId>, size: f64) needs { SystemFonts } {
     p.state.text.size = size
     for i in 0..p.font_ids.len() {
         if p.font_ids[i] == id {
@@ -76,7 +78,7 @@ fn Painter.set_font(mut p: Painter, mut file: File, id: pdf.ObjId, size: f64) ne
             return
         }
     }
-    let font = Font.load(mut file, id)
+    let font = if id is .Some(dict) { Font.load(mut p.font_files, mut file, dict) } else { Font.missing(mut p.font_files) }
     p.state.text.font = p.fonts.len()
     p.font_ids.push(id)
     p.fonts.push(move font)
@@ -113,7 +115,7 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
     let pen: f64 = 0.0
     let at: u64 = 0
     while at < string.len() {
-        let c = p.fonts[t.font].next(string, mut at)
+        let c = p.fonts[t.font].next(p.font_files, string, mut at)
         let place = em
         place.e += pen * to_px.a
         place.f += pen * to_px.b
@@ -136,7 +138,7 @@ fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> b
     let y = (place.f * STEPS).round() / STEPS
     let step_x = (x - x.floor()) * STEPS
     let step_y = (y - y.floor()) * STEPS
-    let key = strike << 36 | c.glyph.to_u64() << 4 | step_x.to_u64() << 2 | step_y.to_u64()
+    let key = strike << 36 | p.fonts[p.state.text.font].look_of(c).to_u64() << 4 | step_x.to_u64() << 2 | step_y.to_u64()
     let g = if p.glyphs.known.lookup(key) is .Some(g) {
         g
     } else {
@@ -144,7 +146,7 @@ fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> b
         at.e = step_x / STEPS
         at.f = step_y / STEPS
         p.path.clear()
-        p.fonts[p.state.text.font].outline(c, at, mut p.path)
+        p.add_glyph(c, at, false)
         let area = p.path.bounds()
         let width = (area.x1 - area.x0).to_i64()
         if width * (area.y1 - area.y0).to_i64() > MAX_GLYPH_PIXELS { return false }
@@ -162,13 +164,23 @@ fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> b
 /// Fill, stroke or keep for the clip the shape of a glyph.
 fn Painter.draw_outline(mut p: Painter, c: Char, place: Matrix) {
     let mode = p.state.text.mode
-    let font = p.state.text.font
     if mode & 3 != 3 {
         p.path.clear()
-        p.fonts[font].outline(c, place, mut p.path)
+        p.add_glyph(c, place, false)
         p.paint(if mode & 3 == 1 { .None } else { .Some(.NonZero) }, mode & 3 != 0)
     }
-    if mode >= 4 { p.fonts[font].outline(c, place, mut p.text_clip) }
+    if mode >= 4 { p.add_glyph(c, place, true) }
+}
+
+/// Add the outline of a glyph to the path, or to the clip that text makes.
+fn Painter.add_glyph(mut p: Painter, c: Char, place: Matrix, to_clip: bool) {
+    if p.glyph_steps > MAX_GLYPH_STEPS { return }
+    let font = p.state.text.font
+    p.glyph_steps += if to_clip {
+        p.fonts[font].outline(p.font_files, c, place, mut p.text_clip)
+    } else {
+        p.fonts[font].outline(p.font_files, c, place, mut p.path)
+    }
 }
 
 /// Text that was shown as a clip takes effect at the end of its text object.

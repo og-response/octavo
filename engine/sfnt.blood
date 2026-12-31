@@ -107,6 +107,12 @@ pub fn Sfnt.glyph_of_symbol(f: Sfnt, code: u8) -> u32 {
 
 pub fn Sfnt.glyph_of_mac(f: Sfnt, code: u8) -> u32 { look_up(f.data, f.mac_map, code.to_u64()) }
 
+/// The glyph of a code in the maps that a font makes for its own codes.
+fn Sfnt.glyph_of_map(f: Sfnt, code: u8) -> u32 {
+    let g = f.glyph_of_symbol(code)
+    if g != 0 { g } else { f.glyph_of_mac(code) }
+}
+
 fn Sfnt.has_map(f: Sfnt) -> bool { f.unicode_map | f.symbol_map | f.mac_map != 0 }
 
 /// The glyph with a name: by the character it means, then by the names that
@@ -122,6 +128,10 @@ pub fn Sfnt.glyph_named(f: Sfnt, name: str) -> u32 {
             let g = f.glyph_of_mac(i.to_u8())
             if g != 0 { return g }
         }
+    }
+    if code > 0 && code < 256 {
+        let g = f.glyph_of_symbol(code.to_u8())
+        if g != 0 { return g }
     }
     f.glyph_in_post(name)
 }
@@ -203,10 +213,12 @@ pub fn Sfnt.advance(f: Sfnt, glyph: u32) -> f64 {
     be16(f.data, f.hmtx.start + std.num.min(glyph.to_u64(), f.wide_metrics - 1) * 4).to_f64()
 }
 
-/// Add the outline of a glyph to `path`, through `m`.
-pub fn Sfnt.outline(f: Sfnt, glyph: u32, m: Matrix, mut path: Path) {
+/// Add the outline of a glyph to `path`, through `m`, and tell how many steps that took.
+pub fn Sfnt.outline(f: Sfnt, glyph: u32, m: Matrix, mut path: Path) -> u64 {
     let parts: u64 = 0
+    let before = path.points.len()
     f.add_glyph(glyph.to_u64(), m, mut path, 0, mut parts)
+    path.points.len() - before + parts
 }
 
 fn Sfnt.glyph_range(f: Sfnt, glyph: u64) -> Range {
@@ -221,7 +233,7 @@ fn Sfnt.glyph_range(f: Sfnt, glyph: u64) -> Range {
 
 fn Sfnt.add_glyph(f: Sfnt, glyph: u64, m: Matrix, mut path: Path, depth: u64, mut parts: u64) {
     let r = f.glyph_range(glyph)
-    if r == EMPTY || depth > MAX_PART_DEPTH || parts >= MAX_PARTS { return }
+    if r == EMPTY || depth > MAX_PART_DEPTH || parts >= MAX_PARTS || path.is_full() { return }
     parts += 1
     let d = f.data.view_of()[r.start..r.end]
     let contours = signed16(d, 0)
@@ -336,6 +348,7 @@ fn add_contours(d: [u8], contours: u64, m: Matrix, mut path: Path) {
             point += 1
         }
         shape.finish(mut path)
+        if path.is_full() { return }
     }
 }
 

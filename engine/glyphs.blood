@@ -6,7 +6,7 @@ namespace octavo
 const MAX_CACHED_SIZE: f64 = 48.0
 /// Pixels of one kept glyph, which keeps a broken font from filling the memory.
 const MAX_GLYPH_PIXELS: i64 = 16384
-/// All kept glyphs go when they need more than this.
+/// All kept glyphs go before they need more than this.
 const MAX_GLYPH_BYTES: u64 = 4_194_304
 const MAX_STRIKES: u64 = 4096
 /// Places inside a pixel that a glyph is drawn for, in x and in y.
@@ -50,20 +50,25 @@ fn Glyphs.strike(mut g: Glyphs, s: Strike) -> u64 {
         i -= 1
         if g.strikes[i] == s { return i }
     }
-    if g.strikes.len() >= MAX_STRIKES || g.cover.len() > MAX_GLYPH_BYTES {
+    if g.strikes.len() >= MAX_STRIKES {
         g.strikes.clear()
-        g.known.clear()
-        g.cover.clear()
+        g.forget()
     }
     g.strikes.push(s)
     g.strikes.len() - 1
 }
 
+fn Glyphs.forget(mut g: Glyphs) {
+    g.known.clear()
+    g.cover.clear()
+}
+
 /// Draw the outline that `raster` was given as the glyph `key`.
 fn Glyphs.add(mut g: Glyphs, key: u64, area: Box, mut raster: Raster, path: Path) -> Glyph {
+    let size = (area.x1 - area.x0).to_u64() * (area.y1 - area.y0).to_u64()
+    if g.cover.len() + size > MAX_GLYPH_BYTES { g.forget() }
     g.area = area
     g.at = g.cover.len()
-    let size = (area.x1 - area.x0).to_u64() * (area.y1 - area.y0).to_u64()
     g.cover.resize_u8(g.at + size, 0)
     raster.begin(area)
     raster.add_path(path)

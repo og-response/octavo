@@ -7,6 +7,8 @@ pub enum Family {
     Serif
     Mono
     Symbol
+    /// Signs and ornaments by their Unicode values, as ZapfDingbats has them.
+    Dingbats
 }
 
 @derive(Copy, Eq, Show)
@@ -33,6 +35,8 @@ fn face_of(name: [u8], flags: u64) -> Face {
     for b in name { low.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
     let family = if has_any(low, ["symbol"]) {
         Family.Symbol
+    } else if has_any(low, ["dingbats"]) {
+        Family.Dingbats
     } else if flags & 1 != 0 || has_any(low, ["courier", "mono", "consol", "typewriter"]) {
         Family.Mono
     } else if has_any(low, ["arial", "helvetica", "sans", "calibri", "verdana", "tahoma"]) {

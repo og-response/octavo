@@ -35,5 +35,5 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 ## Not yet
 
 - Images, shadings, patterns, blend modes and soft masks are not drawn.
-- Text that runs down the page, and Asian text whose font is not in the PDF.
+- Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
 - Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.

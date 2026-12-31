@@ -112,7 +112,7 @@ fn read_names(d: [u8]) -> Vec<str> {
         if d[w.start..w.end].eq("dup") {
             let code = number_at(d, w.end)
             let name = next_word(d, next_word(d, w.end).end)
-            if code >= 0.0 && code < 256.0 && d[name.start] == '/' {
+            if code >= 0.0 && code < 256.0 && name.start < d.len() && d[name.start] == '/' {
                 names[code.to_u64()] = std.text.from_utf8_lossy(d[(name.start + 1)..name.end])
             }
             w = name
@@ -124,14 +124,16 @@ fn read_names(d: [u8]) -> Vec<str> {
 
 /// Find the outlines and decrypt them where they are.
 fn Type1.read_programs(mut f: Type1, mut d: Vec<u8>) {
-    let skip: u64 = 4
+    // Bytes of noise before each program, `.None` for programs that lie open.
+    let noise: Option<u64> = .Some(4)
     let in_glyphs = false
     let w = next_word(d, 0)
     while w.start < d.len() {
         let word = d.view_of()[w.start..w.end]
         let is_glyph = in_glyphs && word[0] == '/'
         if word.eq("/lenIV") {
-            skip = number_at(d, w.end).max(0.0).to_u64()
+            let n = number_at(d, w.end)
+            noise = if n < 0.0 { Option<u64>.None } else { .Some(whole(n)) }
         } else if word.eq("/CharStrings") {
             in_glyphs = true
             // Its size is a number too, and no glyph.
@@ -141,13 +143,16 @@ fn Type1.read_programs(mut f: Type1, mut d: Vec<u8>) {
         } else if is_glyph || (!in_glyphs && word.eq("dup")) {
             let number = if is_glyph { w } else { next_word(d, w.end) }
             let size = next_word(d, number.end)
-            let bytes = number_at(d, number.end).max(0.0).to_u64()
+            let bytes = whole(number_at(d, number.end))
             // One space stands between the word after the size and the program.
             let start = next_word(d, size.end).end + 1
             let end = start + bytes
             if bytes > 0 && end <= d.len() {
-                decrypt(mut d, Range { start, end }, 4330)
-                let code = Range { start: std.num.min(start + skip, end), end }
+                let code = Range { start, end }
+                if noise is .Some(skip) {
+                    decrypt(mut d, code, 4330)
+                    code.start = std.num.min(start + skip, end)
+                }
                 if is_glyph {
                     f.glyphs.push(NamedGlyph { name: Range { start: w.start + 1, end: w.end }, code })
                 } else {
@@ -182,12 +187,15 @@ pub fn Type1.name_of(f: Type1, code: u8) -> str {
     if f.names.is_empty() { STANDARD_NAMES[i].clone() } else { f.names[i].clone() }
 }
 
-/// Add the outline of a glyph to `path`. `m` maps an em of size 1.
-pub fn Type1.outline(f: Type1, glyph: u32, m: Matrix, mut path: Path) {
+/// Add the outline of a glyph to `path`, and tell how many steps that took.
+/// `m` maps an em of size 1.
+pub fn Type1.outline(f: Type1, glyph: u32, m: Matrix, mut path: Path) -> u64 {
+    if glyph.to_u64() >= f.glyphs.len() { return 0 }
     let o = Outliner.new(f.to_em.then(m))
     let run = Type1Run { left: 0.0, up: 0.0, bearing: 0.0, flex: false, bends: [], passed: [] }
     let _ = run.play(f, f.glyphs[glyph.to_u64()].code, 0, mut o, mut path)
     o.close(mut path)
+    o.steps
 }
 
 struct Type1Run {

@@ -30,6 +30,8 @@ struct State {
     dash_phase: f64
     clip: Clip
     text: TextState
+    /// Inside a glyph that is a shape only: it keeps the color of its text.
+    shape_only: bool
 }
 
 pub struct Painter {
@@ -52,7 +54,11 @@ pub struct Painter {
     priv line: Matrix
     priv text_clip: Path
     priv fonts: Vec<Font>
-    priv font_ids: Vec<pdf.ObjId>
+    /// `.None` for the font of a name that means nothing.
+    priv font_ids: Vec<Option<pdf.ObjId>>
+    priv font_files: FontFiles
+    /// Steps that the glyphs of this page took.
+    priv glyph_steps: u64
     priv glyphs: Glyphs
     priv content_bytes: u64
 }
@@ -70,6 +76,7 @@ fn first_state(ctm: Matrix, area: Box) -> State {
         dash_phase: 0.0
         clip: Clip { area, mask: NO_MASK }
         text: PLAIN_TEXT
+        shape_only: false
     }
 }
 
@@ -92,6 +99,8 @@ pub fn Painter.new() -> Painter {
         text_clip: Path.new()
         fonts: []
         font_ids: []
+        font_files: FontFiles.new()
+        glyph_steps: 0
         glyphs: Glyphs.new()
         content_bytes: 0
     }
@@ -108,6 +117,13 @@ pub fn Painter.start(mut p: Painter, width: u32, height: u32, ctm: Matrix) {
     p.clip_rule = .None
     p.forms = 0
     p.content_bytes = 0
+    p.glyph_steps = 0
+    if p.font_files.is_full() {
+        p.fonts.clear()
+        p.font_ids.clear()
+        p.font_files = FontFiles.new()
+        p.glyphs = Glyphs.new()
+    }
 }
 
 /// The finished page.
@@ -174,6 +190,9 @@ fn Painter.to_px(p: Painter, x: f64, y: f64) -> Point { p.state.ctm.apply(x, y) 
 
 fn Painter.execute(mut p: Painter, code: u32) {
     match code {
+        OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED | OP_SPACE if p.state.shape_only => {}
+        OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE | OP_SPACE_STROKE if p.state.shape_only => {}
+        OP_SHAPE_ONLY => p.state.shape_only = true
         OP_CONCAT => {
             let m = Matrix { a: p.arg(0), b: p.arg(1), c: p.arg(2), d: p.arg(3), e: p.arg(4), f: p.arg(5) }
             if p.operands.len() >= 6 { p.state.ctm = m.then(p.state.ctm) }
@@ -351,7 +370,8 @@ fn Painter.named(p: Painter, mut file: File, resources: Option<pdf.ObjId>, part:
 
 fn Painter.choose_font(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
     let size = p.arg(1)
-    if p.named(mut file, resources, "Font", data) is .Some(font) { p.set_font(mut file, font, size) } else { p.state.text.font = NO_FONT }
+    let font = p.named(mut file, resources, "Font", data)
+    p.set_font(mut file, font, size)
 }
 
 fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
@@ -364,7 +384,7 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
     if file.get_number(gs, "ML") is .Some(m) { p.state.pen.miter = m }
     if file.get(gs, "Font") is .Some(pair) {
         let size = file.number_in(pair, 1)
-        if file.item(pair, 0) is .Some(font) { p.set_font(mut file, font, size) }
+        if file.item(pair, 0) is .Some(font) { p.set_font(mut file, .Some(font), size) }
     }
     if file.get(gs, "D") is .Some(pair) { p.set_dash_object(mut file, pair) }
 }

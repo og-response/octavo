@@ -2,15 +2,9 @@
 /// the pen, and its outline.
 namespace octavo
 
-pub enum Outlines {
-    Nothing
-    TrueType(Sfnt)
-    Compact(Cff)
-    Classic(Type1)
-}
-
 pub struct Font {
-    priv outlines: Outlines
+    /// Its place among the font files.
+    priv file: u64
     /// For a composite font. Any other one has codes of one byte.
     priv cmap: Option<CMap>
     /// Names that the PDF gives to codes.
@@ -18,8 +12,8 @@ pub struct Font {
     priv differences: Vec<(u8, str)>
     /// The codes are the font's own, whatever the PDF names them.
     priv symbolic: bool
-    /// The font of the computer that stands in for a missing one.
-    priv stand_in: bool
+    /// The face of the computer that stands in for a missing font.
+    priv stand_in: Option<Face>
     /// The glyph of each one-byte code, `UNASKED` until the first use.
     priv glyphs: Vec<u32>
     /// Two bytes for each CID, empty when the glyph has the CID's number.
@@ -46,15 +40,17 @@ pub struct Char {
 const NO_GLYPH: u32 = 0xFFFF_FFFF
 const UNASKED: u32 = 0xFFFF_FFFE
 const MAX_CIDS: u64 = 65536
+/// Widths that a font sets, some of them again and again.
+const MAX_CID_WIDTHS: u64 = 1_000_000
 
 fn Font.empty() -> Font {
     Font {
-        outlines: .Nothing
+        file: NO_FILE
         cmap: .None
         base: .None
         differences: []
         symbolic: false
-        stand_in: false
+        stand_in: .None
         glyphs: Vec.filled(256, UNASKED)
         cid_glyphs: []
         widths: []
@@ -65,12 +61,12 @@ fn Font.empty() -> Font {
     }
 }
 
-pub fn Font.load(mut file: File, dict: pdf.ObjId) -> Font needs { SystemFonts } {
+pub fn Font.load(mut files: FontFiles, mut file: File, dict: pdf.ObjId) -> Font needs { SystemFonts } {
     let f = Font.empty()
     let kind = file.get(dict, "Subtype")
     if kind is .Some(k) {
         if file.is_name(k, "Type0") {
-            f.load_composite(mut file, dict)
+            f.load_composite(mut files, mut file, dict)
             return f
         }
         if file.is_name(k, "Type3") {
@@ -86,20 +82,26 @@ pub fn Font.load(mut file: File, dict: pdf.ObjId) -> Font needs { SystemFonts } 
     let missing: f64 = 0.0
     if descriptor is .Some(d) { missing = file.get_number(d, "MissingWidth") ?? 0.0 }
     f.read_widths(mut file, dict, missing)
-    if f.procs is .None { f.load_outlines(mut file, dict, descriptor) }
+    if f.procs is .None { f.load_outlines(mut files, mut file, dict, descriptor) }
+    f
+}
+
+/// The font for text that names one that the page does not have.
+pub fn Font.missing(mut files: FontFiles) -> Font needs { SystemFonts } {
+    let f = Font.empty()
+    f.use_stand_in(mut files, Face { family: .Serif, bold: false, italic: false })
     f
 }
 
 /// The outlines from the PDF, or from the computer when it has none.
-fn Font.load_outlines(mut f: Font, mut file: File, dict: pdf.ObjId, descriptor: Option<pdf.ObjId>) needs { SystemFonts } {
+fn Font.load_outlines(mut f: Font, mut files: FontFiles, mut file: File, dict: pdf.ObjId, descriptor: Option<pdf.ObjId>) needs { SystemFonts } {
     let flags: u64 = 0
     if descriptor is .Some(d) {
-        flags = (file.get_number(d, "Flags") ?? 0.0).max(0.0).to_u64()
+        flags = whole(file.get_number(d, "Flags") ?? 0.0)
         for key in ["FontFile2", "FontFile3", "FontFile"] {
             let .Some(id) = file.get(d, key) else { continue }
-            let .Some(bytes) = file.stream(id) else { continue }
-            f.outlines = outlines_of(move bytes)
-            if !(f.outlines is .Nothing) {
+            f.file = files.embedded(mut file, id)
+            if f.file != NO_FILE {
                 f.symbolic = flags & 0x4 != 0 && flags & 0x20 == 0
                 return
             }
@@ -109,31 +111,13 @@ fn Font.load_outlines(mut f: Font, mut file: File, dict: pdf.ObjId, descriptor: 
     if file.get(dict, "BaseFont") is .Some(n) {
         if file.value(n) is .Name(s) { name = std.text.from_utf8_lossy(file.bytes(s)) }
     }
-    let face = face_of(name, flags)
-    let .Some(bytes) = SystemFonts.read(face) else { return }
-    f.outlines = outlines_of(move bytes)
-    f.stand_in = true
-    f.symbolic = face.family is .Symbol
-    if f.base is .None { f.base = .Some(.Standard) }
+    f.use_stand_in(mut files, face_of(name, flags))
 }
 
-/// The kind of a font file shows in its first bytes. PDFs get it wrong.
-fn outlines_of(move bytes: Vec<u8>) -> Outlines {
-    if bytes.view_of().starts_with("OTTO") {
-        let .Some(table) = cff_table(bytes) else { return .Nothing }
-        bytes = table
-    }
-    if bytes.len() < 4 { return .Nothing }
-    if bytes[0] == 1 {
-        if Cff.parse(move bytes) is .Some(c) { return .Compact(c) }
-        return .Nothing
-    }
-    if bytes[0] == '%' || bytes[0] == 0x80 {
-        if Type1.parse(move bytes) is .Some(t) { return .Classic(t) }
-        return .Nothing
-    }
-    if Sfnt.parse(move bytes) is .Some(t) { return .TrueType(t) }
-    .Nothing
+fn Font.use_stand_in(mut f: Font, mut files: FontFiles, face: Face) needs { SystemFonts } {
+    f.file = files.installed(face)
+    f.stand_in = .Some(face)
+    if f.base is .None { f.base = .Some(.Standard) }
 }
 
 fn base_encoding(file: File, id: pdf.ObjId) -> Option<BaseEncoding> {
@@ -151,7 +135,7 @@ fn Font.read_encoding(mut f: Font, mut file: File, dict: pdf.ObjId) {
     let code: u64 = 0
     for i in 0..file.array_len(list) {
         let .Some(id) = file.item(list, i) else { continue }
-        if file.number(id) is .Some(n) { code = n.max(0.0).to_u64() }
+        if file.number(id) is .Some(n) { code = std.num.min(whole(n), 256) }
         if file.value(id) is .Name(s) {
             if code < 256 { f.differences.push((code.to_u8(), std.text.from_utf8_lossy(file.bytes(s)))) }
             code += 1
@@ -161,7 +145,7 @@ fn Font.read_encoding(mut f: Font, mut file: File, dict: pdf.ObjId) {
 
 fn Font.read_widths(mut f: Font, mut file: File, dict: pdf.ObjId, missing: f64) {
     let .Some(list) = file.get(dict, "Widths") else { return }
-    let first = (file.get_number(dict, "FirstChar") ?? 0.0).max(0.0).to_u64()
+    let first = whole(file.get_number(dict, "FirstChar") ?? 0.0)
     // Widths of a Type 3 font are in its own units.
     let unit = if f.procs is .Some(_) { f.to_em.a.abs() } else { 0.001 }
     f.widths = Vec.filled(256, (missing * unit).to_f32())
@@ -172,10 +156,11 @@ fn Font.read_widths(mut f: Font, mut file: File, dict: pdf.ObjId, missing: f64) 
     }
 }
 
-fn Font.load_composite(mut f: Font, mut file: File, dict: pdf.ObjId) needs { SystemFonts } {
+fn Font.load_composite(mut f: Font, mut files: FontFiles, mut file: File, dict: pdf.ObjId) needs { SystemFonts } {
     f.cmap = .Some(CMap.identity())
+    let known_map = true
     if file.get(dict, "Encoding") is .Some(e) {
-        if file.stream(e) is .Some(bytes) { f.cmap = .Some(CMap.parse(bytes)) }
+        if file.stream(e) is .Some(bytes) { f.cmap = .Some(CMap.parse(bytes)) } else { known_map = file.is_name(e, "Identity-H") || file.is_name(e, "Identity-V") }
     }
     let .Some(list) = file.get(dict, "DescendantFonts") else { return }
     let .Some(inner) = file.item(list, 0) else { return }
@@ -185,26 +170,29 @@ fn Font.load_composite(mut f: Font, mut file: File, dict: pdf.ObjId) needs { Sys
         if file.stream(m) is .Some(bytes) { f.cid_glyphs = bytes }
     }
     let descriptor = file.get(inner, "FontDescriptor")
-    f.load_outlines(mut file, inner, descriptor)
-    // Without the font, its glyph numbers mean nothing.
-    if f.stand_in { f.outlines = .Nothing }
+    f.load_outlines(mut files, mut file, inner, descriptor)
+    // Without the font or the map of its codes, no code means a glyph.
+    if f.stand_in is .Some(_) || !known_map { f.file = NO_FILE }
 }
 
 /// `first [w w w]` gives widths one by one, `first last w` the same to many.
 fn Font.read_cid_widths(mut f: Font, mut file: File, list: pdf.ObjId) {
     let i: u64 = 0
     let n = file.array_len(list)
-    while i + 1 < n {
-        let first = file.number_in(list, i).max(0.0).to_u64()
+    let set: u64 = 0
+    while i + 1 < n && set < MAX_CID_WIDTHS {
+        let first = std.num.min(whole(file.number_in(list, i)), MAX_CIDS)
         let .Some(second) = file.item(list, i + 1) else { return }
         let count = file.array_len(second)
         if file.value(second) is .Array { .. } {
             for k in 0..count { f.set_width(first + k, file.number_in(second, k)) }
+            set += count
             i += 2
         } else {
-            let last = std.num.min(file.number_in(list, i + 1).max(0.0).to_u64(), MAX_CIDS)
+            let last = std.num.min(whole(file.number_in(list, i + 1)), MAX_CIDS)
             let width = file.number_in(list, i + 2)
             for cid in first..std.num.max(first, last + 1) { f.set_width(cid, width) }
+            set += last - std.num.min(first, last)
             i += 3
         }
     }
@@ -220,91 +208,119 @@ fn Font.set_width(mut f: Font, cid: u64, width: f64) {
 }
 
 /// The character at `at` in a string, which moves past it.
-pub fn Font.next(mut f: Font, text: [u8], mut at: u64) -> Char {
+pub fn Font.next(mut f: Font, files: FontFiles, text: [u8], mut at: u64) -> Char {
+    let o = files.outlines(f.file)
     if f.cmap is .Some(m) {
         let start = at
         let code = m.next(text, mut at)
         let cid = m.cid(code)
         let i = cid.to_u64()
         let width = if i < f.widths.len() { f.widths[i] } else { f.default_width }
-        return Char { code, glyph: f.glyph_of_cid(cid), width: width.to_f64(), space: at - start == 1 && code == 32 }
+        return Char { code, glyph: f.glyph_of_cid(o, cid), width: width.to_f64(), space: at - start == 1 && code == 32 }
     }
     let code = text[at]
     at += 1
     let i = code.to_u64()
-    if f.glyphs[i] == UNASKED { f.glyphs[i] = f.glyph_of(code) }
+    if f.glyphs[i] == UNASKED { f.glyphs[i] = f.glyph_of(o, code) }
     let glyph = f.glyphs[i]
-    let width = if f.widths.is_empty() { f.advance(glyph) } else { f.widths[i].to_f64() }
+    let width = if f.widths.is_empty() { advance_of(o, glyph) } else { f.widths[i].to_f64() }
     Char { code: code.to_u32(), glyph, width, space: code == 32 }
 }
 
-fn Font.glyph_of_cid(f: Font, cid: u32) -> u32 {
+fn Font.glyph_of_cid(f: Font, o: Outlines, cid: u32) -> u32 {
     if !f.cid_glyphs.is_empty() { return be16(f.cid_glyphs, cid.to_u64() * 2).to_u32() }
-    match f.outlines {
+    match o {
         .Compact(c) => c.glyph_of_cid(cid)
         .Nothing => NO_GLYPH
         _ => cid
     }
 }
 
-/// The name that the PDF gives to a code.
-pub fn Font.name_of(f: Font, code: u8) -> Option<str> {
+/// The name that the PDF gives to a code of its own.
+fn Font.given_name(f: Font, code: u8) -> Option<str> {
     let last: Option<str> = .None
     for (c, name) in f.differences {
         if c == code { last = .Some(name.clone()) }
     }
-    if last is .Some(_) { return last }
+    last
+}
+
+/// The name that a code has in the PDF.
+pub fn Font.name_of(f: Font, code: u8) -> Option<str> {
+    let given = f.given_name(code)
+    if given is .Some(_) { return given }
     if f.base is .Some(b) { .Some(b.name(code)) } else { .None }
 }
 
 fn some_glyph(g: u32) -> u32 { if g == 0 { NO_GLYPH } else { g } }
 
-fn Font.glyph_of(f: Font, code: u8) -> u32 {
-    let name = f.name_of(code)
-    match f.outlines {
+fn Font.glyph_of(f: Font, o: Outlines, code: u8) -> u32 {
+    match o {
         .Nothing => NO_GLYPH
         .Compact(c) => {
             if c.by_cid { return code.to_u32() }
-            some_glyph(if name is .Some(n) { c.glyph_named(n) } else { c.glyph_of_code(code) })
+            some_glyph(if f.name_of(code) is .Some(n) { c.glyph_named(n) } else { c.glyph_of_code(code) })
         }
-        .Classic(t) => t.glyph_named(name ?? t.name_of(code)) ?? NO_GLYPH
+        .Classic(t) => t.glyph_named(f.name_of(code) ?? t.name_of(code)) ?? NO_GLYPH
         .TrueType(t) => {
-            let g: u32 = 0
-            if !f.symbolic {
-                if name is .Some(n) { g = t.glyph_named(n) }
+            let g = if f.stand_in is .Some(face) && face.family is .Symbol {
+                t.glyph_of_symbol(if f.given_name(code) is .Some(n) { symbol_code(n) ?? code } else { code })
+            } else if f.stand_in is .Some(face) && face.family is .Dingbats {
+                t.glyph_of_unicode(dingbat_of(code))
+            } else if f.symbolic {
+                f.glyph_of_own_code(t, code)
+            } else {
+                f.glyph_of_character(t, code)
             }
-            if g == 0 { g = t.glyph_of_symbol(code) }
-            if g == 0 { g = t.glyph_of_mac(code) }
-            if g == 0 && f.symbolic {
-                g = t.glyph_of_unicode(code.to_u32())
-                if g == 0 && name is .Some(n) { g = t.glyph_named(n) }
-            }
-            // Without any map the codes can only be the glyphs.
-            if g == 0 && !t.has_map() { g = code.to_u32() }
             some_glyph(g)
         }
     }
 }
 
-/// How far the font itself moves the pen, for an em of size 1.
-fn Font.advance(f: Font, glyph: u32) -> f64 {
-    if glyph == NO_GLYPH { return 0.0 }
-    if f.outlines is .TrueType(t) { t.advance(glyph) / t.units } else { 0.0 }
+/// The glyph of a font whose codes mean what the font says. 0 for none.
+fn Font.glyph_of_own_code(f: Font, t: Sfnt, code: u8) -> u32 {
+    let g = t.glyph_of_map(code)
+    if g != 0 { return g }
+    g = t.glyph_of_unicode(code.to_u32())
+    if g == 0 && f.name_of(code) is .Some(n) { g = t.glyph_named(n) }
+    // Without any map the codes can only be the glyphs.
+    if g == 0 && !t.has_map() { code.to_u32() } else { g }
 }
 
-/// Add the outline of a character to `path`. `m` maps an em of size 1.
-pub fn Font.outline(f: Font, c: Char, m: Matrix, mut path: Path) {
-    if c.glyph == NO_GLYPH { return }
-    match f.outlines {
-        .Nothing => {}
+/// The glyph of a font whose codes stand for characters. The PDF may leave
+/// out their names: then they are the ones of Windows. 0 for none.
+fn Font.glyph_of_character(f: Font, t: Sfnt, code: u8) -> u32 {
+    let g: u32 = 0
+    if f.name_of(code) is .Some(n) { g = t.glyph_named(n) }
+    if g == 0 { g = t.glyph_of_map(code) }
+    if g == 0 && f.name_of(code) is .None { g = t.glyph_named(WIN_ANSI_NAMES[code.to_u64()]) }
+    if g == 0 && !t.has_map() { code.to_u32() } else { g }
+}
+
+/// How far the font itself moves the pen, for an em of size 1.
+fn advance_of(o: Outlines, glyph: u32) -> f64 {
+    if glyph == NO_GLYPH { return 0.0 }
+    if o is .TrueType(t) { t.advance(glyph) / t.units } else { 0.0 }
+}
+
+/// Add the outline of a character to `path`, and tell how many steps that
+/// took. `m` maps an em of size 1.
+pub fn Font.outline(f: Font, files: FontFiles, c: Char, m: Matrix, mut path: Path) -> u64 {
+    if c.glyph == NO_GLYPH { return 0 }
+    match files.outlines(f.file) {
+        .Nothing => 0
         .Compact(o) => o.outline(c.glyph, m, mut path)
         .Classic(o) => o.outline(c.glyph, m, mut path)
         .TrueType(o) => {
             let size = 1.0 / o.units
             // A stand-in may be wider than the room that the PDF has for it.
-            let own = f.advance(c.glyph)
-            let narrow = if f.stand_in && c.width > 0.0 && own > c.width { c.width / own } else { 1.0 }
+            let own = o.advance(c.glyph) * size
+            let narrow = if f.stand_in is .Some(_) && c.width > 0.0 && own > c.width { c.width / own } else { 1.0 }
             o.outline(c.glyph, Matrix { a: size * narrow, b: 0.0, c: 0.0, d: size, e: 0.0, f: 0.0 }.then(m), mut path)
         }
     }
 }
+
+/// What is the same for all characters of the font that look the same. A
+/// stand-in is as wide as each code needs it, so its glyphs differ by code.
+pub fn Font.look_of(f: Font, c: Char) -> u32 { if f.stand_in is .Some(_) { c.code } else { c.glyph } }

@@ -62,6 +62,9 @@ pub fn File.number(f: File, id: pdf.ObjId) -> Option<f64> {
     }
 }
 
+/// A count or a place that a file gives: not negative, and no larger than any real one.
+fn whole(v: f64) -> u64 { v.max(0.0).min(4_294_967_295.0).to_u64() }
+
 pub fn File.get_number(mut f: File, dict: pdf.ObjId, key: [u8]) -> Option<f64> {
     let .Some(id) = f.get(dict, key) else { return .None }
     f.number(id)

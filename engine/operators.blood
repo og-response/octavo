@@ -44,6 +44,7 @@ const OP_SPACE: u32 = 0x7363
 const OP_SPACE_STROKE: u32 = 0x5343
 const OP_OBJECT: u32 = 0x6F44
 const OP_INLINE_DATA: u32 = 0x4449
+const OP_SHAPE_ONLY: u32 = 0x3164
 const OP_TEXT_BEGIN: u32 = 0x5442
 const OP_TEXT_END: u32 = 0x5445
 const OP_TEXT_FONT: u32 = 0x6654

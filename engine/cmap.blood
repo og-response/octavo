@@ -34,6 +34,9 @@ enum CMapPart {
     Chars
 }
 
+/// Every character looks through all of them.
+const MAX_CODE_SPACES: u64 = 256
+
 /// Read a character map that the PDF brings along.
 pub fn CMap.parse(d: [u8]) -> CMap {
     let m = CMap.identity()
@@ -61,11 +64,11 @@ pub fn CMap.parse(d: [u8]) -> CMap {
                 count += 1
                 w = digits
                 if part is .Spaces && count == 2 {
-                    m.spaces.push(CodeSpace { size: (digits.end - digits.start + 1) / 2, first: codes[0], last: codes[1] })
+                    if m.spaces.len() < MAX_CODE_SPACES { m.spaces.push(CodeSpace { size: (digits.end - digits.start + 1) / 2, first: codes[0], last: codes[1] }) }
                     count = 0
                 }
             } else if word[0] >= '0' && word[0] <= '9' && count > 0 {
-                m.ranges.push(CidRange { first: codes[0], last: codes[count - 1 & 1], cid: number_at(d, w.start).to_u32() })
+                m.ranges.push(CidRange { first: codes[0], last: codes[count - 1 & 1], cid: std.num.min(whole(number_at(d, w.start)), MAX_CIDS).to_u32() })
                 count = 0
             }
         }
@@ -106,7 +109,7 @@ pub fn CMap.cid(m: CMap, code: u32) -> u32 {
         } else if code > r.last {
             lo = mid + 1
         } else {
-            return r.cid + (code - r.first)
+            return r.cid.wrapping_add(code - r.first)
         }
     }
     0

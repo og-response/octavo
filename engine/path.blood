@@ -8,6 +8,8 @@ const FLATNESS: f32 = 0.1
 const MAX_CURVE_LINES: f32 = 200.0
 /// Farther points would lose the pixel in an `f32`.
 const FAR: f32 = 1.0e6
+/// No page has a shape of more points. What comes after them is left out.
+const MAX_POINTS: u64 = 4_194_304
 
 @derive(Copy, Eq, Show)
 struct Subpath {
@@ -29,6 +31,8 @@ pub fn Path.clear(mut p: Path) {
 
 pub fn Path.is_empty(p: Path) -> bool { p.points.is_empty() }
 
+pub fn Path.is_full(p: Path) -> bool { p.points.len() >= MAX_POINTS }
+
 fn near(p: Point) -> Point {
     Point { x: p.x.max(-FAR).min(FAR), y: p.y.max(-FAR).min(FAR) }
 }
@@ -40,11 +44,13 @@ pub fn Path.move_to(mut p: Path, to: Point) {
         p.points[p.subs[n - 1].start] = near(to)
         return
     }
+    if p.is_full() { return }
     p.subs.push(Subpath { start: p.points.len(), closed: false })
     p.points.push(near(to))
 }
 
 pub fn Path.line_to(mut p: Path, to: Point) {
+    if p.is_full() { return }
     let n = p.subs.len()
     if n == 0 {
         p.move_to(to)

@@ -16,6 +16,7 @@ pub struct Cff {
     priv codes: Vec<u16>
     /// Glyphs are found by CID, not by name.
     pub by_cid: bool
+    priv places: Vec<u16>
 }
 
 struct Part {
@@ -138,10 +139,11 @@ fn push_digits(mut out: Vec<u8>, pair: u8) -> bool {
     false
 }
 
+/// The operand of `key`, 0 when the dictionary leaves it out.
 fn number_of(d: [u8], dict: Range, key: u64) -> u64 {
     let v: [f64; 1] = [0.0]
-    let _ = dict_get(d, dict, key, mut v)
-    v[0].max(0.0).to_u64()
+    if dict_get(d, dict, key, mut v) is .None { return 0 }
+    whole(v[0])
 }
 
 fn matrix_of(d: [u8], dict: Range) -> Option<Matrix> {
@@ -155,8 +157,8 @@ const THOUSANDTH: Matrix = Matrix { a: 0.001, b: 0.0, c: 0.0, d: 0.001, e: 0.0, 
 fn subrs_of(d: [u8], dict: Range) -> Index {
     let v: [f64; 2] = [0.0, 0.0]
     if (dict_get(d, dict, DICT_PRIVATE, mut v) ?? 0) < 2 { return NO_INDEX }
-    let start = v[1].max(0.0).to_u64()
-    let end = start + v[0].max(0.0).to_u64()
+    let start = whole(v[1])
+    let end = start + whole(v[0])
     if end > d.len() { return NO_INDEX }
     let at = number_of(d, Range { start, end }, DICT_SUBRS)
     if at == 0 { NO_INDEX } else { Index.at(d, start + at) }
@@ -194,7 +196,27 @@ pub fn Cff.parse(move data: Vec<u8>) -> Option<Cff> {
     let charset = read_charset(d, number_of(d, top, DICT_CHARSET), glyphs.count)
     let codes = read_codes(d, number_of(d, top, DICT_ENCODING))
     let select = if by_cid { number_of(d, top, DICT_SELECT) } else { 0 }
-    .Some(Cff { data, glyphs, strings, shared, parts, select, charset, codes, by_cid })
+    let places: Vec<u16> = if by_cid { places_of(charset) } else { [] }
+    .Some(Cff { data, glyphs, strings, shared, parts, select, charset, codes, by_cid, places })
+}
+
+/// The glyph of each CID, empty when they are the same.
+fn places_of(charset: [u16]) -> Vec<u16> {
+    let last: u64 = 0
+    let same = true
+    for i in 0..charset.len() {
+        let cid = charset[i].to_u64()
+        last = std.num.max(last, cid)
+        same = same && cid == i
+    }
+    if same { return [] }
+    let out: Vec<u16> = Vec.filled(last + 1, 0)
+    // The first glyph of a CID counts, so it is written last.
+    for i in 0..charset.len() {
+        let at = charset.len() - 1 - i
+        out[charset[at].to_u64()] = (at & 0xFFFF).to_u16()
+    }
+    out
 }
 
 /// The name number or the CID of every glyph.
@@ -260,14 +282,8 @@ pub fn Cff.glyph_of_code(f: Cff, code: u8) -> u32 {
 }
 
 pub fn Cff.glyph_of_cid(f: Cff, cid: u32) -> u32 {
-    if !f.by_cid { return cid }
-    // Most sets have the CIDs in order, many of them without a hole.
-    let guess = cid.to_u64()
-    if guess < f.charset.len() && f.charset[guess].to_u32() == cid { return cid }
-    for i in 0..f.charset.len() {
-        if f.charset[i].to_u32() == cid { return i.to_u32() }
-    }
-    0
+    if f.places.is_empty() { return cid }
+    if cid.to_u64() < f.places.len() { f.places[cid.to_u64()].to_u32() } else { 0 }
 }
 
 fn Cff.part_of(f: Cff, glyph: u64) -> u64 {
@@ -286,13 +302,15 @@ fn Cff.part_of(f: Cff, glyph: u64) -> u64 {
     std.num.min(part, f.parts.len() - 1)
 }
 
-/// Add the outline of a glyph to `path`. `m` maps an em of size 1.
-pub fn Cff.outline(f: Cff, glyph: u32, m: Matrix, mut path: Path) {
+/// Add the outline of a glyph to `path`, and tell how many steps that took.
+/// `m` maps an em of size 1.
+pub fn Cff.outline(f: Cff, glyph: u32, m: Matrix, mut path: Path) -> u64 {
     let part = f.part_of(glyph.to_u64())
     let o = Outliner.new(f.parts[part].to_em.then(m))
     let run = Type2 { stems: 0, subrs: f.parts[part].subrs }
     let _ = run.play(f, f.glyphs.item(f.data, glyph.to_u64()), 0, mut o, mut path)
     o.close(mut path)
+    o.steps
 }
 
 @derive(Copy)
