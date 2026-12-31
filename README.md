@@ -23,7 +23,7 @@ blood build octavo_cli.main -o octavo.exe
 | --- | --- |
 | Ctrl+O | Open a file. Dropping one on the window does the same. |
 | Up, Down, Page Up, Page Down, Space, Home, End | Scroll. |
-| Left, Right | The page before, the next page. |
+| Left, Right | The page before, the next page. They scroll while the page is wider than the window. |
 | Ctrl+G, a number, Enter | Go to that page. |
 | Ctrl with the wheel, + or - | Zoom. Ctrl+0 fits the page, Ctrl+2 its width, and Ctrl+1 is 100 %. |
 

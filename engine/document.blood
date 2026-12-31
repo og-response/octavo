@@ -115,7 +115,7 @@ pub fn Document.render(mut d: Document, index: u64, scale: f64) -> Bitmap needs 
 }
 
 /// Draw only `part` of what `render` would draw, so that a page can be far
-/// larger than a picture. The pixels are the same.
+/// larger than a picture.
 pub fn Document.render_part(mut d: Document, index: u64, scale: f64, part: Crop) -> Bitmap needs { SystemFonts } {
     let r = d.page_box(index)
     let turn = d.rotation(index)

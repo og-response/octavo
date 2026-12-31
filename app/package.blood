@@ -3,7 +3,7 @@ Package {
     name: "octavo_app"
     version: "0.1.0"
     entry: "octavo_app.main"
-    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "octavo" }
         Dep { name: "octavo_fonts", caps: [.Fs] }
