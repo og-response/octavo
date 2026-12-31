@@ -31,7 +31,7 @@ blood build octavo_cli.main -o octavo.exe
 | Ctrl with the wheel, + or - | Zoom. Ctrl+0 fits the page, Ctrl+2 its width, and Ctrl+1 is 100 %. |
 | F4 | Show or hide the panel beside the pages. |
 
-The panel has small pictures of the pages, with the current one marked, and the outline of the document. A click on either goes there.
+The rail at the right edge has the page number, the arrows, the zoom and the fit. Its two buttons at the top open a panel beside the pages: the outline of the document, with branches that fold and the page of each entry, or small pictures of the pages, with the current one marked. A click on either goes there.
 
 ## The parts
 

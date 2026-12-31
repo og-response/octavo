@@ -162,7 +162,7 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     let grid_at = r.n.grid.bar.aim
     let chosen = r.n.grid.chosen
     let folds = r.n.toc.open.clone()
-    let (entry, toc_at) = (r.n.toc.selected, r.n.toc.bar.aim)
+    let (entry, toc_at) = (r.n.toc.selected, r.n.toc.list.scroll_px)
     let (ready, followed) = (r.side_ready, r.side_page)
     for i in 0..SLOTS {
         let s = r.n.slots[i]
@@ -179,12 +179,10 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     host.full = true
     r.hot = NONE
     r.rest = 0.0
-    // The panel as it was: its tab, its folds and where it is scrolled to.
-    if r.side { host.tree.set_bg(r.n.side.node, theme_of(dark).surface_alt) }
-    r.n.tabs.select(mut host.tree, r.tab)
+    // The panel as it was: its folds and where it is scrolled to.
     if r.outline is .Some(entries) {
         r.show_outline(mut host, entries.clone())
-        for i in 0..std.num.min(folds.len(), r.n.toc.count()) { if !folds[i] { r.n.toc.set_open(mut host.tree, i, false) } }
+        for i in 0..std.num.min(folds.len(), r.n.toc.count()) { if folds[i] { r.n.toc.set_open(mut host.tree, i, true) } }
     }
     // The grid stands where it stood before the pictures are sorted out.
     if ready {
@@ -194,9 +192,10 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
         let _ = r.n.grid.scroll_by(mut host.tree, grid_at - r.n.grid.bar.aim)
         r.side_page = followed
     }
+    r.n.toc.selected = entry
     r.settle(mut host)
-    r.n.toc.select(mut host.tree, entry)
-    let _ = r.n.toc.scroll_by(mut host.tree, toc_at - r.n.toc.bar.aim)
+    let _ = r.n.toc.scroll_to(mut host.tree, toc_at)
+    r.n.toc.paint(mut host.tree)
 }
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
@@ -259,6 +258,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.at = 0
             if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
             r.refit(host)
+            // The middle of the document in the middle of the view, though a
+            // wide page further down makes the document wider than that.
+            let (w, _) = r.view_size(host)
+            r.scroll_to(host, (r.sheets.width() - w) / 2.0, 0.0)
         }
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
@@ -292,8 +295,8 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
 
 /// The size of the view of the pages, in units.
 fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
-    let (w, h) = host.size()
-    ((w - r.left()).max(1.0).to_f64(), (h - BAR).max(1.0).to_f64())
+    let (_, h) = host.size()
+    (r.view_end(host).to_f64(), (h - BAR).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }

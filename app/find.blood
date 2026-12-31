@@ -125,13 +125,13 @@ fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if r.n.panel_shade != NONE { host.tree.set_visible(r.n.panel_shade, on) }
     if !on { return }
     let theme = theme_of(r.dark)
-    let (w, _) = host.size()
+    let w = r.view_end(host)
     // Where the view of the pages is too narrow for one row, the card has two,
     // and stays off the panel beside the pages.
-    let room = w - r.left() - 8.0
+    let room = w - 8.0
     let two = room < PANEL_W
     let (wide, tall) = if two { (room, PANEL_H + BUTTON) } else { (PANEL_W, PANEL_H) }
-    let (x, y) = ((w - wide - 10.0).max(r.left() + 4.0), BAR + 6.0)
+    let (x, y) = ((w - wide - 10.0).max(4.0), BAR + 6.0)
     ovel.widgets.place_shadow(mut host.tree, r.n.panel_shade, x, y, wide, tall)
     let _ = host.tree.set_rect(r.n.panel_edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
     let _ = host.tree.set_rect(r.n.panel, x, y, wide, tall)
@@ -140,7 +140,7 @@ fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let row = if two { y + BUTTON } else { y }
     let says = r.find.says()
     let says_x = if two { x + 5.0 } else { x + QUERY_W + 9.0 }
-    let _ = write_note(mut host.tree, r.n.says, says, says_x, row + (PANEL_H - ovel.widgets.text_height(host.tree, 1)) / 2.0, SAYS_W)
+    let _ = write_note(mut host.tree, r.n.says, says, says_x, row + (PANEL_H - ovel.widgets.text_height(host.tree, 1)) / 2.0, SAYS_W.min(wide - 3.0 * BUTTON - 10.0))
     let key_y = row + (PANEL_H - BUTTON) / 2.0
     let key_x = x + wide - 3.0 * BUTTON - 4.0
     r.n.hit_before.move_to(mut host.tree, key_x, key_y)

@@ -27,8 +27,6 @@ struct Nodes {
     thumb: u32
     shade: u32
     bar: u32
-    /// The track under the buttons of the zoom.
-    zooms: u32
     line: u32
     open: Key
     title: u32
@@ -59,13 +57,21 @@ struct Nodes {
     ring: ovel.controls.FocusRing
     /// Eases the tint of the buttons under the pointer and while pressed.
     touch: ovel.motion.Touch
-    /// The button of the panel beside the pages, and the panel.
-    side: Key
+    /// The word on the button of the search.
+    find_word: u32
+    /// The rail at the right edge: its buttons of the panel and of the fit.
+    rail: u32
+    rail_line: u32
+    bookmarks: Key
+    thumbnails: Key
+    fit: Key
+    /// The panel beside the pages.
     side_back: u32
     side_line: u32
-    tabs: ovel.pickers.Segmented
+    heading: u32
+    shut: Key
     grid: ovel.surfaces.VirtualGrid
-    toc: ovel.surfaces.TreeView
+    toc: Contents
     toc_note: u32
 }
 
@@ -95,35 +101,41 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0xB0, 0)
     t.set_radius(thumb, 1.5)
     let side_back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, SIDE, 1.0, theme.surface, 0)
-    let side_line = t.add_node(NONE, ovel.core.KIND_BOX, 0, SIDE - 0.5, BAR, 0.5, 1.0, theme.border, 0)
-    let tabs = ovel.pickers.segmented_wide(mut t, NONE, 0, theme, ["Pages", "Outline"], SIDE_PAD, TABS_Y, SIDE - 2.0 * SIDE_PAD, PAGES_TAB)
-    tabs.animate()
+    let side_line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 0.5, 1.0, theme.border, 0)
     // Both make their rows now, for as high a window as there may be and with
     // the lowest cells: rows made later would lie over the menu and the search.
-    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW_TABS, SIDE - 1.0, TALLEST, 1, THUMB_LEAST + AROUND, 0)
-    let toc = ovel.surfaces.tree_view(mut t, NONE, 0, theme, [], [], TOC_X, BELOW_TABS, SIDE - TOC_X - 1.0, TALLEST, ovel.surfaces.TreeSpec { icons: false })
-    toc.animate()
+    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 5.0, TALLEST, 1, THUMB_LEAST + AROUND, 0)
+    let toc = contents(mut t, theme)
     let toc_note = note(mut t, theme.text_muted)
+    let heading = note(mut t, theme.text)
+    let shut = key(mut t, theme, ovel.icons.CLOSE, "Close the panel (F4)")
+    let rail = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, RAIL, 1.0, theme.surface, 0)
+    let rail_line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR, 0.5, 1.0, theme.border, 0)
+    let bookmarks = key(mut t, theme, ovel.icons.MENU, "Bookmarks")
+    t.set_path(bookmarks.icon, bookmark_sign())
+    let thumbnails = key(mut t, theme, ovel.icons.COPY, "Page thumbnails")
+    t.set_path(thumbnails.icon, pages_sign())
+    let fit = key(mut t, theme, ovel.icons.GRID, "Fit width or page")
+    t.set_path(fit.icon, fit_sign())
     // Under the bar, so that the page seems to slide beneath it.
     let shade = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR_SHADE * 2.0, theme.shadow, 0)
     t.set_soft(shade, BAR_SHADE)
     let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
     let line = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, BAR - 0.5, 1.0, 0.5, theme.border, theme.text)
     let open = key(mut t, theme, ovel.icons.FOLDER, "Open a file (Ctrl+O)")
-    let side = key(mut t, theme, ovel.icons.MENU, "Pages and outline (F4)")
-    t.set_path(side.icon, side_sign())
     let title = note(mut t, theme.text)
     let back = key(mut t, theme, ovel.icons.CHEVRON_UP, "Page before")
-    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 22.0)
+    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, RAIL - 4.0)
     let count = note(mut t, theme.text_muted)
     let forward = key(mut t, theme, ovel.icons.CHEVRON_DOWN, "Next page")
-    let zooms = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BUTTON, theme.surface_alt, 0)
-    t.set_radius(zooms, theme.radius)
     let smaller = key(mut t, theme, ovel.icons.MINUS, "Smaller (Ctrl+-)")
-    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 28.0, BUTTON, 0, theme.text)
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, RAIL - 2.0, ZOOM_H, 0, theme.text)
     t.set_radius(zoom, theme.radius)
     let larger = key(mut t, theme, ovel.icons.PLUS, "Larger (Ctrl++)")
-    let search = key(mut t, theme, ovel.icons.SEARCH, "Find (Ctrl+F)")
+    let search = key(mut t, theme, ovel.icons.SEARCH, "Find in the document (Ctrl+F)")
+    let _ = t.set_rect(search.node, 0.0, 0.0, FIND_W, BUTTON)
+    t.set_bg(search.node, theme.surface_alt)
+    let find_word = t.add_node(search.node, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text)
     let light = key(mut t, theme, if theme.bg == theme_of(true).bg { ovel.icons.SUN } else { ovel.icons.MOON }, "Light or dark")
     let say = note(mut t, theme.text)
     let why = note(mut t, theme.text_muted)
@@ -143,8 +155,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let tip = ovel.controls.tooltip(mut t, theme)
     let ring = ovel.controls.focus_ring(mut t, theme)
     let touch = ovel.motion.touch(theme)
-    for id in [side.node, open.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose] { touch.add(t, id) }
-    tabs.add_touch(t, mut touch)
-    toc.add_touch(t, mut touch)
-    Nodes { view, slots, marks, thumb, shade, bar, zooms, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, side, side_back, side_line, tabs, grid, toc, toc_note }
+    for id in [bookmarks.node, thumbnails.node, fit.node, shut.node, open.node, back.node, forward.node, smaller.node, zoom, larger.node, search.node, light.node, hit_before.node, hit_after.node, close.node, choose] { touch.add(t, id) }
+    toc.list.add_touch(t, mut touch)
+    Nodes { view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note }
 }

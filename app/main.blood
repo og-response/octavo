@@ -21,7 +21,7 @@ fn ui_font() -> Option<ovel.font.Font> needs { std.sys.Fs } {
 fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
     let .Some(window) = ovel_window.WindowHost.open(spec, "Octavo") else { return }
-    window.set_min_size(480, 320)
+    window.set_min_size(480, 420)
     window.host.tree.set_zoom(ZOOM)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
     let reader = Reader.new(mut window.host, window.dark)

@@ -212,7 +212,7 @@ test "a command of the zoom menu runs, and Escape only closes the menu" {
     r.click_on(mut h, r.n.zoom)
     r.click_on(mut h, r.n.menu.popup.rows[7])
     assert !r.n.menu.is_open() && r.sheets.zoom == 1.5
-    assert h.tree.text(r.n.zoom).eq(b"150 %")
+    assert h.tree.text(r.n.zoom).eq(b"150%")
 }
 
 test "the page keeps its fit when the window changes" {

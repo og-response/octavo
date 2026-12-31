@@ -20,7 +20,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
                 _ => {}
             }
             let over = host.input.hovered
-            r.over_text = r.is_page(host.tree, over) && x >= r.left() && r.is_text(host, x, y)
+            r.over_text = r.is_page(host.tree, over) && r.is_text(host, x, y)
             r.n.menu.hover(mut host.tree, over)
             r.hover(mut host, over)
         }
@@ -51,11 +51,11 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             if r.button_of(host.tree, host.input.focused) != NONE || r.in_side(host.input.focused) { host.input.focus(NONE) }
         }
         .Wheel { x, y, dx, dy, mods } => {
-            if x < r.left() && y >= BAR {
-                if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) == 0 { let _ = r.wheel_side(mut host, x, y, dy) }
+            if x >= r.view_end(host) && y >= BAR {
+                if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) == 0 { r.wheel_side(mut host, x, y, dy) }
             } else if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
                 r.fit = .Free
-                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.005), (x - r.left()).to_f64(), (y - BAR).to_f64())
+                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.005), x.to_f64(), (y - BAR).to_f64())
             } else if (mods & ovel.input.MOD_SHIFT) != 0 && dx == 0.0 {
                 r.scroll_to(host, r.x + dy.to_f64(), r.y)
             } else {
@@ -83,14 +83,17 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
 fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if node == NONE { return NONE }
     let id = if t.parents[node.to_u64()] != NONE { t.parents[node.to_u64()] } else { node }
-    for k in [r.n.side.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.shut.node, r.n.open.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
 fn Reader.name_of_button(r: Reader, id: u32) -> str {
     let n = r.n
     if id == n.open.node { n.open.name.clone() }
-    else if id == n.side.node { n.side.name.clone() }
+    else if id == n.bookmarks.node { n.bookmarks.name.clone() }
+    else if id == n.thumbnails.node { n.thumbnails.name.clone() }
+    else if id == n.fit.node { n.fit.name.clone() }
+    else if id == n.shut.node { n.shut.name.clone() }
     else if id == n.back.node { n.back.name.clone() }
     else if id == n.forward.node { n.forward.name.clone() }
     else if id == n.smaller.node { n.smaller.name.clone() }
@@ -125,11 +128,9 @@ fn Reader.tick(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool
     }
     let pulls = r.pull_on(mut host, dt)
     let waits = r.tick_tip(mut host, dt)
-    let slides = r.n.tabs.tick(mut host.tree, dt)
-    let marks = r.n.toc.tick(mut host.tree, dt)
     // Last, so that it tints what the rest wrote in this frame.
     let eases = r.n.touch.tick(mut host.tree, dt)
-    opens || pulls || waits || slides || marks || eases
+    opens || pulls || waits || eases
 }
 
 /// Show the name of the button that the pointer rests on. True until then.
@@ -143,7 +144,13 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
     // Not past the edge of the window.
     let (w, _) = host.size()
     let id = r.n.tip.node.to_u64()
-    host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 2.0).max(2.0), host.tree.y[id])
+    let at = r.hot.to_u64()
+    if host.tree.x[at] >= w - RAIL {
+        // Beside the rail, level with its button.
+        host.tree.move_to(r.n.tip.node, w - RAIL - host.tree.w[id] - 2.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
+    } else {
+        host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 2.0).max(2.0), host.tree.y[id])
+    }
     false
 }
 
@@ -151,7 +158,12 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
     r.rest = 0.0
     r.n.tip.hide(mut host.tree)
     if r.is_page(host.tree, hit) { return r.grab(mut host, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) }
-    if r.n.grid.on_thumb(hit) || r.n.toc.on_thumb(hit) {
+    if r.n.grid.on_thumb(hit) {
+        host.input.capture(hit, 0.0)
+        return
+    }
+    if hit == r.n.toc.thumb {
+        r.grip = y - host.tree.y[hit.to_u64()]
         host.input.capture(hit, 0.0)
         return
     }
@@ -184,8 +196,10 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
         r.n.query.on_drag(mut host.tree, d.x, d.y)
     } else if d.node == r.n.view {
         r.pull(host, d.x, d.y)
-    } else if r.n.grid.on_drag(mut host.tree, d.node, d.y) || r.n.toc.on_drag(mut host.tree, d.node, d.y) {
+    } else if r.n.grid.on_drag(mut host.tree, d.node, d.y) {
         // A scroll bar of the panel: what came into view is filled when all is put in place.
+    } else if d.node == r.n.toc.thumb {
+        r.n.toc.drag(mut host.tree, d.y, r.grip)
     } else if d.node == r.n.thumb {
         let (_, h) = r.view_size(host)
         let (_, most) = r.most(host)
@@ -207,7 +221,10 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
 /// Do what button `id` is for.
 fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.open.node || id == r.n.choose { r.wishes.push(.Choose) }
-    if id == r.n.side.node { r.toggle_side(mut host) }
+    if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }
+    if id == r.n.thumbnails.node { r.pick_tab(mut host, PAGES_TAB) }
+    if id == r.n.shut.node { r.toggle_side(mut host) }
+    if id == r.n.fit.node { r.set_fit(host, if r.fit == .Width { .Page } else { .Width }) }
     if id == r.n.back.node { r.turn(host, false) }
     if id == r.n.forward.node { r.turn(host, true) }
     if id == r.n.smaller.node { r.step_zoom(host, false) }
@@ -222,8 +239,7 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     }
     if id == r.n.zoom {
         let (w, h) = host.size()
-        let right = host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()]
-        r.n.menu.open_within(mut host.tree, right - MENU_W, BAR - 2.0, w, h)
+        r.n.menu.open_within(mut host.tree, w - RAIL - MENU_W - 1.0, host.tree.y[id.to_u64()], w, h)
     }
 }
 
