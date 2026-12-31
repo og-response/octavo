@@ -265,6 +265,17 @@ fn Reader.write_block(mut r: Reader, mut host: ovel.host.HeadlessHost, part: Par
     }
 }
 
+/// Give back the field of a replacement that was refused, with what was typed.
+fn Reader.type_again(mut r: Reader, mut host: ovel.host.HeadlessHost, refused: Option<Change>) {
+    let .Some(.Text { page, block, stamp, op: .Replace(typed) }) = refused else { return }
+    if r.mode != .Text || r.writing is .Some(_) || stamp != r.stamp { return }
+    let part = Part { page, n: block }
+    let .Some((old, _, rect)) = r.block(part) else { return }
+    r.chosen_part = .Some(part)
+    let lines = old.contains("\n") || typed.contains("\n")
+    r.start_writing(mut host, Writing { page, x: rect.x0, y: rect.y0, id: 0, field: "", block: .Some(block), stamp, lines }, typed)
+}
+
 /// Letters typed while a block is picked take its place. False without one.
 fn Reader.type_over(mut r: Reader, mut host: ovel.host.HeadlessHost, s: str) -> bool {
     if r.mode != .Text || r.writing is .Some(_) || host.input.focused != NONE { return false }
@@ -352,6 +363,26 @@ fn Reader.follow(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
         }
         .Other => {}
     }
+}
+
+/// Remember where the link under the pointer leads, to show it before a click.
+fn Reader.hover_link(mut r: Reader, host: ovel.host.HeadlessHost, over: u32, x: f32, y: f32) {
+    let follows = r.has_pages() && r.placing is .None && !r.hand && r.mode != .Text && r.is_page(host.tree, over)
+    r.over_link = if follows && r.link_at(host, x, y) is .Some(target) { target_name(target) } else { "" }
+}
+
+/// The address at the bottom left of the view.
+fn Reader.place_address(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = !r.over_link.is_empty() && !r.organizing
+    host.tree.set_visible(r.n.address_back, on)
+    host.tree.set_visible(r.n.address, on)
+    if !on { return }
+    let (_, h) = host.size()
+    let x = r.view_start(host) + 4.0
+    let line = ovel.widgets.text_height(host.tree, 1)
+    let y = h - line - 8.0
+    let wide = write_note(mut host.tree, r.n.address, r.over_link, x + 4.0, y + 2.0, r.view_end(host) - x - 12.0)
+    let _ = host.tree.set_rect(r.n.address_back, x, y, wide + 8.0, line + 4.0)
 }
 
 /// Outline the boxes of the pages that show, and ask for what is missing.

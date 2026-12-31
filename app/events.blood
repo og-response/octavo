@@ -13,7 +13,7 @@ const KEEP: f64 = 16.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     if e is .CloseRequest { r.ask_close(mut host) }
-    if r.confirm is .Some(_) && is_input(e) {
+    if (r.confirm is .Some(_) || r.erase_ask is .Some(_)) && is_input(e) {
         r.confirm_event(mut host, e)
         return r.settle(mut host)
     }
@@ -21,8 +21,15 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.card_event(mut host, e)
         return r.settle(mut host)
     }
-    // The dialog of the system is closed once the window hears a press again.
-    if e is .PointerDown { .. } || e is .KeyDown { .. } { r.inserting = false }
+    // A file chosen in the dialog of the system comes right after the window has
+    // the keys again, so anything that follows says that none was chosen.
+    if e is .Focus(true) {
+        r.insert_back = r.inserting
+    } else if e is .PointerDown { .. } || e is .KeyDown { .. } || r.insert_back && (e is .PointerMove { .. } || e is .Focus(false)) {
+        r.inserting = false
+        r.insert_back = false
+    }
+    if e is .Wheel { .. } || e is .KeyDown { .. } || e is .PointerLeave { r.over_link = "" }
     if r.dialog is .Some(_) && is_input(e) {
         r.dialog_event(mut host, e)
         return r.settle(mut host)
@@ -52,6 +59,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
                 if r.word_at(host.tree, over) is .Some(k) && k != i { r.open_menu(mut host, k) }
             }
             r.hover(mut host, over)
+            r.hover_link(host, over, x, y)
             if r.is_page(host.tree, over) && r.field_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
             if r.is_page(host.tree, over) && r.content_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
         }

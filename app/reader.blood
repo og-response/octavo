@@ -39,6 +39,8 @@ enum Wish {
     ReadPicture(str)
     /// List the text blocks, or the links, of a page.
     Blocks(u64)
+    /// The answer about the signature, for the save that follows.
+    Erase(bool)
     Links(u64)
     /// Ask for a PDF whose pages are to be put in, which comes as a `File` event.
     ChooseInsert
@@ -153,6 +155,13 @@ struct Reader {
     stamp: u64
     /// The question before changes are lost, and what waits for its answer or for a save.
     confirm: Option<After>
+    /// The path of a save that waits to hear what may break the signature, and
+    /// whether it must be a new file.
+    erase_ask: Option<(str, bool)> = .None
+    /// Where the link under the pointer leads, empty over none.
+    over_link: str = ""
+    /// The window has had the keys again since the dialog for a file to insert.
+    insert_back: bool = false
     after: Option<After>
     /// Pages that are marked in the panel, in order.
     marks: Vec<u64>
@@ -423,6 +432,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.saving = false
     r.stamp = 0
     r.confirm = .None
+    r.erase_ask = .None
+    r.over_link = ""
     r.after = .None
     r.marks.clear()
     r.page_drag = .None
@@ -548,10 +559,12 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.proceed(mut host)
         }
         .Refused(reason) => {
+            let typed: Option<Change> = if r.changing { r.flying.clone() } else { .None }
             r.changing = false
             r.after = .None
             r.save_again = false
             r.say(.Bad, reason, .None)
+            r.type_again(mut host, typed)
             r.drain()
         }
         .Saved(path) => {
@@ -561,6 +574,18 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Picture(result) => r.hear_picture(mut host, result)
         .Blocks { page, stamp, list } => r.hear_blocks(page, stamp, move list)
         .Links { page, stamp, list } => r.hear_links(page, stamp, move list)
+        .SavedWithRemains { path, why } => {
+            r.hear_saved(path)
+            if why.is_empty() {
+                r.say(.Done, "Saved ${r.name}; removed content is still in the file", folder_of(path))
+            } else {
+                // It is not to be missed: a window that waits to close stays.
+                r.after = .None
+                r.say(.Bad, "Saved, but removed content is still in the file: $why", .None)
+            }
+            r.proceed(mut host)
+        }
+        .AskErase { path, fresh } => r.ask_erase(mut host, path, fresh)
         .NotSaved(reason) => {
             r.saving = false
             r.after = .None

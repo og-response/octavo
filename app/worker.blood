@@ -31,6 +31,8 @@ enum Ask {
     Change(Change)
     Undo
     Redo
+    /// Whether a signed file may lose its signature to the next save.
+    Erase(bool)
     Save { path: str, fresh: bool, flatten: bool }
     Extract { path: str, pages: Vec<u64>, fresh: bool, source: str }
     Picture(str)
@@ -55,6 +57,11 @@ enum Told {
     Changed(Changed)
     /// A change that could not be made.
     Refused(str)
+    /// The file is written, and what was removed is still in it: as the user
+    /// chose when `why` is empty.
+    SavedWithRemains { path: str, why: str }
+    /// Nothing is written yet: erasing what was removed breaks the signature.
+    AskErase { path: str, fresh: bool }
     Saved(str)
     NotSaved(str)
     Picture(Result<Vec<u8>, str>)
@@ -99,6 +106,8 @@ struct Worker {
     source: Vec<u8>
     session: Option<Session>
     stamp: u64
+    /// The answer to `AskErase`, for the next save.
+    erase: Option<bool> = .None
     /// Pages of which text blocks or links are to be listed.
     wanted: Vec<Listed>
 }
@@ -137,6 +146,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.session = .None
             w.source.clear()
             w.stamp = 0
+            w.erase = .None
             w.wanted.clear()
             w.document = .None
             .Some(w.open(path))
@@ -178,6 +188,10 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Undo => w.step(true)
         .Redo => w.step(false)
         .Save { path, fresh, flatten } => .Some(w.save(path, SaveHow { fresh, flatten }))
+        .Erase(erase) => {
+            w.erase = .Some(erase)
+            .None
+        }
         .Extract { path, pages, fresh, source } => .Some(w.extract(path, pages, ExtractHow { fresh, source }))
         .Blocks(page) => {
             w.wanted.push(Listed { page, links: false })

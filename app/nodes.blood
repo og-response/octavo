@@ -80,6 +80,10 @@ struct Nodes {
     undo: Key
     redo: Key
     ask: Ask3
+    /// The question whether a signed file may lose its signature.
+    erase: Ask3
+    address_back: u32
+    address: u32
     drop_line: u32
     /// The sides of the frame around a picked item.
     frame: Vec<u32>
@@ -205,7 +209,12 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let org = org_nodes(mut t, theme)
     let dialog = dialog_nodes(mut t, theme)
     let sign = sign_nodes(mut t, theme)
-    let ask = confirm_nodes(mut t, theme)
+    let address_back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
+    t.set_radius(address_back, theme.radius)
+    let address = note(mut t, theme.text)
+    for id in [address_back, address] { t.set_visible(id, false) }
+    let ask = confirm_nodes(mut t, theme, ["Save", "Don't save", "Cancel"], [42.0, 60.0, 48.0])
+    let erase = confirm_nodes(mut t, theme, ["Erase it", "Keep it", "Cancel"], [50.0, 48.0, 48.0])
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let card = card_nodes(mut t, theme)
     let tops = top_menus(mut t, theme, words)
@@ -216,7 +225,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     toc.list.add_touch(t, mut touch)
     for id in [tools.toggle.node, tools.back.node, tools.shut.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
-    for id in [notice.show, notice.shut.node, store.node, undo.node, redo.node, ask.save, ask.drop, ask.cancel] { touch.add(t, id) }
+    for id in [notice.show, notice.shut.node, store.node, undo.node, redo.node, ask.save, ask.drop, ask.cancel, erase.save, erase.drop, erase.cancel] { touch.add(t, id) }
     for id in sign.buttons() { touch.add(t, id) }
     for (word, _) in words { touch.add(t, word) }
     for c in strip.chips {
@@ -232,5 +241,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, dialog, view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice, store, undo, redo, ask, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
+    Nodes { parts, dialog, view, slots, marks, thumb, shade, bar, line, open, title, back, forward, field, count, smaller, zoom, larger, search, light, panel_shade, panel_edge, panel, query, says, hit_before, hit_after, close, say, why, choose, menu, tip, ring, touch, find_word, rail, rail_line, bookmarks, thumbnails, fit, side_back, side_line, heading, shut, grid, toc, toc_note, tools, notice, store, undo, redo, ask, erase, address_back, address, drop_line, frame, writer, sign, form, strip, tops, card, palette, style, org }
 }

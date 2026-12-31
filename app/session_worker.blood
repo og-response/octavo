@@ -127,35 +127,63 @@ struct SaveHow {
 
 /// Write the document as it shows, whole or not at all.
 fn Worker.save(mut w: Worker, path: str, how: SaveHow) -> Told needs { octavo.SystemFonts, std.sys.Fs } {
+    let choice = std.mem.replace(mut w.erase, .None)
     let s = w.session()
-    let result: Result<bool, str> = if how.fresh && exists(path) {
-        .Err("${name_of(path)} is there already. Choose another name.")
+    let told: Told = if how.fresh && exists(path) {
+        .NotSaved("${name_of(path)} is there already. Choose another name.")
     } else {
         try {
-            let (bytes, _) = s.display()?
-            if how.flatten || s.removed() {
-                let e = octavo.Editor.open(move bytes)?
-                if how.flatten { e.flatten()? }
-                std.sys.Fs.write_atomic(path, e.save_compact()?)?
-            } else {
-                std.sys.Fs.write_atomic(path, bytes)?
-            }
-            .Ok(true)
+            write_shown(mut s, path, how, choice)?
         } catch {
-            std.sys.IoError { kind, .. } => .Err("It could not be saved: $kind")
-            octavo.Unreadable { reason } => .Err("It could not be saved: $reason")
-            octavo.EditError { reason } => .Err("It could not be saved: $reason")
+            std.sys.IoError { kind, .. } => .NotSaved("It could not be saved: $kind")
+            octavo.Unreadable { reason } => .NotSaved("It could not be saved: $reason")
+            octavo.EditError { reason } => .NotSaved("It could not be saved: $reason")
         }
     }
-    let told: Told = match result {
-        .Ok(_) => {
-            s.keep_saved()
-            .Saved(path.clone())
-        }
-        .Err(reason) => .NotSaved(reason)
-    }
+    if told is .Saved(_) | .SavedWithRemains { .. } { s.keep_saved() }
     w.session = .Some(s)
     told
+}
+
+/// What was taken out leaves the file only when the whole of it is written
+/// anew, which a signature does not survive and a damaged file may not allow.
+fn write_shown(mut s: Session, path: str, how: SaveHow, choice: Option<bool>) -> Told needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError } {
+    let (bytes, _) = s.display()?
+    let removed = s.removed()
+    if removed && choice is .None {
+        let e = octavo.Editor.open(bytes.clone())?
+        if e.is_signed() { return .AskErase { path: path.clone(), fresh: how.fresh } }
+    }
+    let keep = removed && choice == .Some(false)
+    if !how.flatten && (!removed || keep) {
+        std.sys.Fs.write_atomic(path, bytes)?
+        return if keep { .SavedWithRemains { path: path.clone(), why: "" } } else { .Saved(path.clone()) }
+    }
+    let why = ""
+    if !keep {
+        let e = octavo.Editor.open(bytes.clone())?
+        if how.flatten { e.flatten()? }
+        let compact: Option<Vec<u8>> = try {
+            .Some(e.save_compact()?)
+        } catch {
+            octavo.EditError { reason } => {
+                why = reason.clone()
+                .None
+            }
+        }
+        if compact is .Some(out) {
+            std.sys.Fs.write_atomic(path, out)?
+            return .Saved(path.clone())
+        }
+    }
+    if how.flatten {
+        let e = octavo.Editor.open(move bytes)?
+        e.flatten()?
+        std.sys.Fs.write_atomic(path, e.save()?)?
+    } else {
+        std.sys.Fs.write_atomic(path, bytes)?
+    }
+    if removed { .SavedWithRemains { path: path.clone(), why } } else { .Saved(path.clone()) }
 }
 
 struct ExtractHow {

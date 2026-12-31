@@ -78,6 +78,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Quit | .PickTab(_) | .CloseTab(_) | .NewTab | .Exit => {}
                 .Forget => { let _ = asks.send(Job { tab, ask: .None }) }
                 .Change(c) => { let _ = asks.send(Job { tab, ask: .Some(.Change(c.clone())) }) }
+                .Erase(erase) => { let _ = asks.send(Job { tab, ask: .Some(.Erase(erase)) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
                 .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }
                 .Save { path, fresh, flatten } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten }) }) }

@@ -104,6 +104,24 @@ fn Reader.focus_field(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     let _ = r.n.dialog.fields[i].on_key(mut host.tree, id, SELECT_ALL, ovel.input.MOD_CTRL)
 }
 
+/// The keys go round the chips, the fields and the buttons.
+fn Reader.tab_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
+    let stops: Vec<u32> = []
+    if r.dialog is .Some(.Running { .. }) {
+        stops.push(r.n.dialog.top)
+        stops.push(r.n.dialog.bottom)
+    }
+    let first = stops.len()
+    for i in 0..r.dialog_count() { stops.push(r.n.dialog.fields[i].box_id) }
+    stops.push(r.n.dialog.apply)
+    stops.push(r.n.dialog.cancel)
+    let at = first
+    for k in 0..stops.len() { if stops[k] == host.input.focused { at = k } }
+    let next = (at + if back { stops.len() - 1 } else { 1 }) % stops.len()
+    if next >= first && next < first + r.dialog_count() { return r.focus_field(mut host, next - first) }
+    host.input.focus(stops[next])
+}
+
 fn Reader.choose_insert(mut r: Reader) {
     if !r.has_pages() { return }
     r.inserting = true
@@ -208,14 +226,17 @@ fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
         .ImeCommit(t) => { if at is .Some(i) { let _ = r.n.dialog.fields[i].on_text(mut host.tree, focused, t) } }
         .KeyDown { key, mods, .. } => {
             if key == ovel.input.KEY_ESCAPE { return r.close_dialog(mut host) }
+            // Header or footer is picked like any button.
+            let chip = r.dialog is .Some(.Running { .. }) && (focused == r.n.dialog.top || focused == r.n.dialog.bottom)
+            if chip && (key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE) {
+                r.dialog = .Some(.Running { footer: focused == r.n.dialog.bottom })
+                return
+            }
             if key == ovel.input.KEY_ENTER {
                 if focused == r.n.dialog.cancel { return r.close_dialog(mut host) }
                 return r.apply_dialog(mut host)
             }
-            if key == ovel.input.KEY_TAB && count > 0 {
-                let step = if (mods & ovel.input.MOD_SHIFT) != 0 { count - 1 } else { 1 }
-                return r.focus_field(mut host, if at is .Some(i) { (i + step) % count } else { 0 })
-            }
+            if key == ovel.input.KEY_TAB && count > 0 { return r.tab_dialog(mut host, (mods & ovel.input.MOD_SHIFT) != 0) }
             if at is .Some(i) { let _ = r.answer(r.n.dialog.fields[i].on_key(mut host.tree, focused, key, mods)) }
         }
         _ => {}
