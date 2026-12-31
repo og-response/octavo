@@ -318,3 +318,29 @@ test "an export says when it leaves pictures out" {
         assert export(mut d, .Html, "many.html", .{})?.pictures_left_out
     }
 }
+
+test "words cut at the end of a line are whole in other alphabets too" {
+    let cases: [(str, str, str); 9] = [
+        ("кото-", "ром", "котором"),
+        ("Größ-", "ere", "Größere"),
+        ("zmę-", "łość", "zmęłość"),
+        ("λέ-", "ξη", "λέξη"),
+        ("sœ-", "ur", "sœur"),
+        // Compounds keep their hyphen: before a capital, and the Russian
+        // words that are written with one.
+        ("Санкт-", "Петербург", "Санкт- Петербург"),
+        ("кто-", "нибудь", "кто-нибудь"),
+        ("что-", "то новое", "что-то новое"),
+        ("из-", "за угла", "из-за угла"),
+    ]
+    for (before, after, both) in cases {
+        let text = before.clone()
+        join_words(mut text, after)
+        text.push(after)
+        assert text == both
+    }
+    // What only looks like such a word is one.
+    let text = "ле-"
+    join_words(mut text, "то")
+    assert text == "ле"
+}
