@@ -16,12 +16,15 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
     let page = if pages.is_empty() { 0 } else { pages[0] }
     let count = r.sheets.sizes.len()
     let rows: Vec<Entry> = [
+        head("History"),
         keyed(.Undo, .Undo, "Undo", "Ctrl+Z", r.can_undo),
         keyed(.Redo, .Redo, "Redo", "Ctrl+Y", r.can_redo),
         gap(),
+        head("Add content"),
         putting(r, .Text, .Words, "Add text"),
         putting(r, .Image, .Picture, "Add image"),
         gap(),
+        head("Pages"),
         keyed(.Turn(false), .TurnLeft, "Rotate left", "", true),
         keyed(.Turn(true), .TurnRight, "Rotate right", "", true),
         keyed(.Remove, .Remove, "Delete $one", "", pages.len() < count),
@@ -30,6 +33,7 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
         keyed(.Shift(false), .Up, "Move page up", "", !many && page > 0),
         keyed(.Shift(true), .Down, "Move page down", "", !many && page + 1 < count),
         gap(),
+        head("File"),
         keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
         keyed(.SaveAs, .Save, "Save as…", "", true),
     ]

@@ -36,12 +36,15 @@ fn export_ending(x: Export) -> str {
 
 fn export_rows(busy: bool) -> Vec<Entry> {
     let rows = [
+        head("Office"),
         entry(.Export(.Word), .Document, "Word"),
         entry(.Export(.Slides), .Slides, "PowerPoint"),
         gap(),
+        head("Pictures"),
         entry(.Export(.Page), .Picture, "PNG of this page"),
         entry(.Export(.Pages), .Pictures, "All pages as PNG"),
         gap(),
+        head("Text and web"),
         entry(.Export(.Web), .Web, "HTML"),
         entry(.Export(.Rich), .Lines, "RTF"),
         entry(.Export(.Plain), .Lines, "Plain text"),

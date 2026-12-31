@@ -11,7 +11,9 @@ const LEAST_SIDE: f32 = 80.0
 const TOOL_ROW: f32 = 17.0
 const TOOL_GAP: f32 = 5.0
 /// More rows than any tool has.
-const TOOL_ROWS: u64 = 24
+const TOOL_ROWS: u64 = 40
+/// A window at least this wide opens its tools with a file.
+const WIDE: f32 = 500.0
 
 @derive(Copy, Eq, Show)
 enum Tool {
@@ -26,6 +28,8 @@ enum Tool {
 enum Deed {
     /// A line between groups.
     Gap
+    /// The name of the group that follows.
+    Head
     Show(Tool)
     Export(Export)
     Undo
@@ -46,6 +50,7 @@ enum Deed {
     Grow(bool)
     Erase
     NextField
+    Find
 }
 
 /// A row as it is now.
@@ -63,6 +68,27 @@ struct Entry {
 fn entry(deed: Deed, sign: Sign, label: str) -> Entry { Entry { deed, sign, label: label.clone(), tail: "", enabled: true, lit: false } }
 
 fn gap() -> Entry { entry(.Gap, .Blank, "") }
+
+fn head(label: str) -> Entry {
+    let e = entry(.Head, .Blank, label)
+    e.enabled = false
+    e
+}
+
+/// The color of the sign of a row, so that each tool is known by sight.
+fn sign_color(s: Sign, dark: bool) -> u32 {
+    let (night, day): (u32, u32) = match s {
+        .Export | .Document | .TurnLeft | .TurnRight => (0x5AA9FFFF, 0x1D6FD6FF)
+        .Sign | .Signing => (0xB794F6FF, 0x7C4DCCFF)
+        .Edit | .Words => (0xFF7DB0FF, 0xC8306FFF)
+        .Slides | .CrossMark | .Remove => (0xFF8A7AFF, 0xC93F33FF)
+        .Picture | .Pictures | .Tick | .Sheet => (0x4FD1A1FF, 0x12805CFF)
+        .Web | .Lines | .Calendar | .Round | .Rule => (0x56D4DDFF, 0x0E7C86FF)
+        .Up | .Down | .Undo | .Redo | .Save => (0xF5B84BFF, 0x9A6200FF)
+        .Blank => (0, 0)
+    }
+    if dark { night } else { day }
+}
 
 /// The pictures of the rows, drawn on a square of 24.
 @derive(Copy, Eq, Show)
@@ -201,6 +227,7 @@ fn Reader.show_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Optio
     if !r.has_pages() { return }
     let was = r.n.tools.open
     r.n.tools.open = tool
+    r.tools_off = tool is .None
     if tool != was { r.n.tools.scroll = 0.0 }
     if tool is .Some(_) && r.side && !r.room_for_both(host) { r.toggle_side(mut host) }
     if (was is .None) != (tool is .None) { r.refit(host) }
@@ -226,6 +253,11 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             entry(.Show(.Export), .Export, "Export PDF"),
             entry(.Show(.Fill), .Sign, "Fill and sign"),
             entry(.Show(.Edit), .Edit, "Edit PDF"),
+            gap(),
+            head("Document"),
+            keyed(.Find, .Lines, "Find text", "Ctrl+F", true),
+            keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
+            keyed(.SaveAs, .Document, "Save as…", "", true),
         ]
         .Export => export_rows(r.exporting)
         .Fill => r.fill_rows()
@@ -275,8 +307,10 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.move_to(icon, 7.0, y + (TOOL_ROW - ICON) / 2.0)
         let enabled = r.n.tools.entries[i].enabled
         let lit = r.n.tools.entries[i].lit
-        let ink = if !enabled { (theme.text & 0xFFFFFF00) | 0x50 } else if lit { theme.accent } else { theme.text }
-        host.tree.set_fg(icon, ink)
+        let heads = r.n.tools.entries[i].deed is .Head
+        let ink = if heads { theme.text_muted } else if !enabled { (theme.text & 0xFFFFFF00) | 0x50 } else if lit { theme.accent } else { theme.text }
+        let color = sign_color(item, r.dark)
+        host.tree.set_fg(icon, if !enabled { (color & 0xFFFFFF00) | 0x50 } else { color })
         host.tree.set_fg(label, ink)
         host.tree.set_bg(row, if lit { theme.surface_alt } else { 0 })
         host.tree.set_focusable(row, enabled)
@@ -285,7 +319,8 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let keys_w = if keys.is_empty() { 0.0 } else { ovel.widgets.text_width(host.tree, keys) }
         host.tree.set_text(tail, keys)
         let _ = host.tree.set_rect(tail, wide - 7.0 - keys_w, line_y, keys_w, line)
-        let _ = write_note(mut host.tree, label, r.n.tools.entries[i].label, 10.0 + ICON, line_y, (wide - 17.0 - ICON - keys_w - if keys.is_empty() { 0.0 } else { 3.0 }).max(1.0))
+        let from = if heads { 7.0 } else { 10.0 + ICON }
+        let _ = write_note(mut host.tree, label, r.n.tools.entries[i].label, from, line_y, (wide - 17.0 - ICON - keys_w - if keys.is_empty() { 0.0 } else { 3.0 }).max(1.0))
         y += TOOL_ROW
     }
 }
@@ -317,7 +352,8 @@ fn Reader.run_row(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
 
 fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) {
     match deed {
-        .Gap => {}
+        .Gap | .Head => {}
+        .Find => r.open_find(mut host)
         .Show(tool) => r.show_tool(mut host, .Some(tool))
         .Export(x) => r.start_export(host, x)
         .Undo => r.undo()

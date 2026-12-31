@@ -46,7 +46,7 @@ The rail at the right edge has the page number, the arrows, the zoom and the fit
 
 ## The tools
 
-The button beside the folder in the top bar opens the tools:
+A wide window opens the tools with a file, and the button beside the folder in the top bar shows or hides them. They stay open beside the panel of pages or bookmarks:
 
 - **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.

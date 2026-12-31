@@ -190,6 +190,8 @@ struct Reader {
     tab_at: u64
     /// The card of Help that shows.
     card: Option<u8>
+    /// The user closed the tools, so no file opens them.
+    tools_off: bool
 }
 
 fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
@@ -269,6 +271,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         labels: []
         tab_at: 0
         card: .None
+        tools_off: false
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -428,6 +431,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.x = 0.0
             r.y = 0.0
             r.at = 0
+            let (window_w, _) = host.size()
+            if !r.tools_off && window_w >= WIDE { r.n.tools.open = .Some(.Menu) }
             if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
             r.refit(host)
             // The middle of the document in the middle of the view, though a

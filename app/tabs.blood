@@ -122,6 +122,7 @@ fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
     host.fb = ovel.render.FrameBuffer.new(screen.spec.width, screen.spec.height, screen.spec.clear_rgba)
     if ovel.font.Font.from_ttf(t.face.clone(), FONT_PX) is .Some(ui) { host.tree.set_fonts(move ui, ovel.font.Font.bitmap()) }
     let reader = Reader.new(mut host, t.dark)
+    reader.tools_off = t.list[t.at].reader.tools_off
     let id = t.next
     t.next += 1
     t.list.push(Tab { id, reader, host, title: "Octavo" })
