@@ -142,10 +142,3 @@ fn push_char(mut out: str, code: u32) {
 pub fn File.is_name(f: File, id: pdf.ObjId, name: [u8]) -> bool {
     pdf.obj_is_name(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), id, name)
 }
-
-/// The decoded bytes of a stream.
-pub fn File.stream(f: File, id: pdf.ObjId) -> Option<Vec<u8>> {
-    let .Stream { dict, data_start, data_len, .. } = f.value(id) else { return .None }
-    let raw = f.data.view_of()[data_start..(data_start + data_len)]
-    (try pdf.decode_stream_with_dict(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)).ok()
-}

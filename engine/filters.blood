@@ -1,0 +1,343 @@
+/// The filters that pack the bytes of a stream. Damaged data gives what can
+/// be read of it, as most readers do, and not an empty page.
+namespace octavo
+
+/// What a stream is after the filters for any data: ready, or a picture in a
+/// format of its own.
+@derive(Copy, Eq, Show)
+pub enum Coding {
+    Plain
+    Jpeg
+    Jpeg2000
+    Fax
+    Jbig2
+}
+
+pub struct Decoded {
+    pub bytes: Vec<u8>
+    pub coding: Coding
+    /// The parameters of the last filter.
+    pub params: Option<pdf.ObjId>
+}
+
+@derive(Copy, Eq, Show)
+enum Filter {
+    Flate
+    Lzw
+    Ascii85
+    AsciiHex
+    RunLength
+    Nothing
+    Picture(Coding)
+}
+
+/// How the rows of a packed stream differ from the ones before them.
+@derive(Copy, Eq, Show)
+struct Predictor {
+    kind: u64
+    colors: u64
+    bits: u64
+    columns: u64
+    /// Codes of LZW grow one code early.
+    early: bool
+}
+
+const NO_PREDICTOR: Predictor = Predictor { kind: 1, colors: 1, bits: 8, columns: 1, early: true }
+
+const MAX_FILTERS: u64 = 8
+
+/// The filter with a name, long or short, `.None` for an unknown one.
+fn filter_named(name: [u8]) -> Option<Filter> {
+    let known: [(str, str, Filter); 11] = [
+        ("FlateDecode", "Fl", .Flate), ("LZWDecode", "LZW", .Lzw),
+        ("ASCII85Decode", "A85", .Ascii85), ("ASCIIHexDecode", "AHx", .AsciiHex),
+        ("RunLengthDecode", "RL", .RunLength), ("Crypt", "Crypt", .Nothing),
+        ("DCTDecode", "DCT", .Picture(.Jpeg)), ("JPXDecode", "JPX", .Picture(.Jpeg2000)),
+        ("CCITTFaxDecode", "CCF", .Picture(.Fax)), ("JBIG2Decode", "JBIG2", .Picture(.Jbig2)),
+        ("", "", .Nothing),
+    ]
+    for (long, short, filter) in known {
+        if name.eq(long) || name.eq(short) { return .Some(filter) }
+    }
+    .None
+}
+
+/// The stream `id` without its filters.
+pub fn File.decode(mut f: File, id: pdf.ObjId) -> Option<Decoded> {
+    let .Stream { data_src, data_start, data_len, .. } = f.value(id) else { return .None }
+    let filters: Vec<Filter> = []
+    let predictors: Vec<Predictor> = []
+    let params: Option<pdf.ObjId> = .None
+    if f.get(id, "Filter") is .Some(list) {
+        let parms = f.get(id, "DecodeParms")
+        let many = f.value(list) is .Array { .. }
+        for i in 0..(if many { std.num.min(f.array_len(list), MAX_FILTERS) } else { 1 }) {
+            let name = if many { f.item(list, i) } else { Option.Some(list) }
+            let .Some(n) = name else { return .None }
+            let .Name(s) = f.value(n) else { return .None }
+            let .Some(filter) = filter_named(f.bytes(s)) else { return .None }
+            params = .None
+            if parms is .Some(p) { params = if f.value(p) is .Array { .. } { f.item(p, i) } else { .Some(p) } }
+            filters.push(filter)
+            predictors.push(f.predictor(params))
+        }
+    }
+    let raw = f.bytes(pdf.ByteSpan { src: data_src, start: data_start, len: data_len })
+    let (bytes, coding) = undo_filters(raw, filters, predictors)
+    .Some(Decoded { bytes, coding, params })
+}
+
+/// The bytes of a stream that holds no picture.
+pub fn File.stream(mut f: File, id: pdf.ObjId) -> Option<Vec<u8>> {
+    let .Some(d) = f.decode(id) else { return .None }
+    if d.coding is .Plain { .Some(d.bytes) } else { .None }
+}
+
+fn File.predictor(mut f: File, params: Option<pdf.ObjId>) -> Predictor {
+    let .Some(p) = params else { return NO_PREDICTOR }
+    let v = [1.0f64, 1.0, 8.0, 1.0, 1.0]
+    let keys = ["Predictor", "Colors", "BitsPerComponent", "Columns", "EarlyChange"]
+    for i in 0..v.len() { v[i] = f.get_number(p, keys[i]) ?? v[i] }
+    Predictor { kind: whole(v[0]), colors: whole(v[1]), bits: whole(v[2]), columns: whole(v[3]), early: v[4] != 0.0 }
+}
+
+fn undo_filters(raw: [u8], filters: [Filter], predictors: [Predictor]) -> (Vec<u8>, Coding) {
+    let bytes: Vec<u8> = []
+    let coding = Coding.Plain
+    for i in 0..filters.len() {
+        let input: [u8] = if i == 0 { raw } else { bytes }
+        let out: Vec<u8> = []
+        match filters[i] {
+            .Flate => {
+                inflate(input, mut out)
+                undo_predictor(predictors[i], mut out)
+            }
+            .Lzw => {
+                undo_lzw(input, predictors[i].early, mut out)
+                undo_predictor(predictors[i], mut out)
+            }
+            .Ascii85 => undo_ascii85(input, mut out)
+            .AsciiHex => push_string(input, .Hex { start: 0, end: input.find_byte(0, input.len(), '>') }, mut out)
+            .RunLength => undo_run_length(input, mut out)
+            .Nothing => out.push_bytes(input)
+            .Picture(c) => {
+                out.push_bytes(input)
+                coding = c
+            }
+        }
+        bytes = out
+        if !(coding is .Plain) { return (bytes, coding) }
+    }
+    if filters.is_empty() { bytes.push_bytes(raw) }
+    (bytes, coding)
+}
+
+/// Unpack zlib data. The checksum at its end is often wrong or missing, and
+/// data that breaks off gives its first part.
+fn inflate(input: [u8], mut out: Vec<u8>) {
+    // Without the two bytes of the header it is bare deflate.
+    let header = input.len() >= 2 && input[0] & 0x0F == 8 && (input[0].to_u32() * 256 + input[1].to_u32()) % 31 == 0
+    let body = if header { input[2..] } else { input }
+    if inflate_part(body, mut out) { return }
+    // Broken in the middle: look for the longest part that still unpacks.
+    let good: u64 = 0
+    let bad = body.len()
+    while bad - good > 1 {
+        let mid = (good + bad) / 2
+        out.clear()
+        if inflate_part(body[..mid], mut out) { good = mid } else { bad = mid }
+    }
+    out.clear()
+    let _ = inflate_part(body[..good], mut out)
+}
+
+/// False when the data is broken, and not only too short.
+fn inflate_part(body: [u8], mut out: Vec<u8>) -> bool {
+    let options = std.compress.deflate.Options { max_out: pdf.MAX_STREAM_DECODE, size_hint: body.len() * 4 }
+    let done = try std.compress.deflate.inflate_prefix_into(body, options, std.compress.deflate.WINDOW, mut out)
+    done.is_ok()
+}
+
+/// Undo the packing of LZW, whose codes grow from 9 to 12 bits.
+fn undo_lzw(input: [u8], early: bool, mut out: Vec<u8>) {
+    // Each code stands for a part of the output: where it starts and its size.
+    let starts: Vec<u32> = Vec.filled(4096, 0)
+    let sizes: Vec<u32> = Vec.filled(4096, 0)
+    let next: u64 = 258
+    let bits: u64 = 0
+    let held: u64 = 0
+    let width: u64 = 9
+    let last: Option<(u64, u64)> = .None
+    let lead: u64 = if early { 1 } else { 0 }
+    for b in input {
+        bits = (bits << 8 | b.to_u64()) & 0xFFFF_FFFF
+        held += 8
+        if held < width { continue }
+        held -= width
+        let code = bits >> held & ((1u64 << width) - 1)
+        if code == 257 || out.len() >= pdf.MAX_STREAM_DECODE { return }
+        if code == 256 {
+            next = 258
+            width = 9
+            last = .None
+            continue
+        }
+        let at = out.len()
+        if code < 256 {
+            out.push(code.to_u8())
+        } else if code < next {
+            copy_back(mut out, starts[code].to_u64(), sizes[code].to_u64())
+        } else if code == next && last is .Some((start, size)) {
+            copy_back(mut out, start, size)
+            out.push(out[at])
+        } else {
+            return
+        }
+        // The new code is the last part and one byte more, which follows it.
+        if last is .Some((start, size)) && next < 4096 {
+            starts[next] = start.to_u32()
+            sizes[next] = (size + 1).to_u32()
+            next += 1
+        }
+        last = .Some((at, out.len() - at))
+        width = if next + lead >= 2048 { 12 } else if next + lead >= 1024 { 11 } else if next + lead >= 512 { 10 } else { 9 }
+    }
+}
+
+fn copy_back(mut out: Vec<u8>, start: u64, size: u64) {
+    for i in start..start + size {
+        let b = out[i]
+        out.push(b)
+    }
+}
+
+fn undo_ascii85(input: [u8], mut out: Vec<u8>) {
+    let word: u64 = 0
+    let count: u64 = 0
+    for b in input {
+        if b == '~' { break }
+        if b == 'z' && count == 0 {
+            for _ in 0..4 { out.push(0) }
+            continue
+        }
+        if b < '!' || b > 'u' { continue }
+        word = word * 85 + (b - '!').to_u64()
+        count += 1
+        if count == 5 {
+            for i in 0..4u64 { out.push((word >> (24 - 8 * i) & 0xFF).to_u8()) }
+            word = 0
+            count = 0
+        }
+    }
+    if count < 2 { return }
+    for _ in count..5 { word = word * 85 + 84 }
+    for i in 0..count - 1 { out.push((word >> (24 - 8 * i) & 0xFF).to_u8()) }
+}
+
+fn undo_run_length(input: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0
+    while i < input.len() && input[i] != 128 && out.len() < pdf.MAX_STREAM_DECODE {
+        let n = input[i].to_u64()
+        i += 1
+        if n < 128 {
+            let end = std.num.min(i + n + 1, input.len())
+            out.push_bytes(input[i..end])
+            i = end
+        } else if i < input.len() {
+            out.resize_u8(out.len() + 257 - n, input[i])
+            i += 1
+        }
+    }
+}
+
+/// Add back what the packer took away from each row.
+fn undo_predictor(p: Predictor, mut data: Vec<u8>) {
+    if p.kind < 2 || p.colors == 0 || p.colors > 64 || p.columns == 0 || !(p.bits == 1 || p.bits == 2 || p.bits == 4 || p.bits == 8 || p.bits == 16) { return }
+    let row = (p.columns * p.colors * p.bits + 7) / 8
+    let pixel = std.num.max(p.colors * p.bits / 8, 1)
+    if p.kind == 2 {
+        undo_tiff(p, row, pixel, mut data)
+        return
+    }
+    // Each row has a byte before it that says what was taken away.
+    let to: u64 = 0
+    let from: u64 = 0
+    while from + 1 < data.len() {
+        let kind = data[from]
+        let n = std.num.min(row, data.len() - from - 1)
+        data.copy_within(to, from + 1, n)
+        undo_png_row(kind, mut data, to, n, row, pixel)
+        to += n
+        from += n + 1
+    }
+    data.truncate(to)
+}
+
+@overflow(wrap)
+fn undo_png_row(kind: u8, mut data: Vec<u8>, at: u64, n: u64, row: u64, pixel: u64) {
+    match kind {
+        1 => { for i in at + std.num.min(pixel, n)..at + n { data[i] += data[i - pixel] } }
+        2 => { if at >= row { for i in at..at + n { data[i] += data[i - row] } } }
+        3 | 4 => {
+            for i in 0..n {
+                let left = if i >= pixel { data[at + i - pixel].to_i32() } else { 0 }
+                let up = if at >= row { data[at + i - row].to_i32() } else { 0 }
+                let guess = if kind == 3 {
+                    (left + up) / 2
+                } else {
+                    let corner = if i >= pixel && at >= row { data[at + i - row - pixel].to_i32() } else { 0 }
+                    paeth(left, up, corner)
+                }
+                data[at + i] += guess.to_u8()
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The neighbour that is closest to `left + up - corner`.
+@inline(always)
+fn paeth(left: i32, up: i32, corner: i32) -> i32 {
+    let a = (up - corner).abs()
+    let b = (left - corner).abs()
+    let c = (left + up - 2 * corner).abs()
+    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+}
+
+/// Each sample is the difference to the one of the pixel before it.
+@overflow(wrap)
+fn undo_tiff(p: Predictor, row: u64, pixel: u64, mut data: Vec<u8>) {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + row, data.len())
+        if p.bits == 8 {
+            for i in std.num.min(at + pixel, end)..end { data[i] += data[i - pixel] }
+        } else if p.bits == 16 {
+            let i = at + pixel
+            while i + 1 < end {
+                let sum = std.bytes.load_u16_be(data, i) + std.bytes.load_u16_be(data, i - pixel)
+                data[i] = (sum >> 8).to_u8()
+                data[i + 1] = (sum & 0xFF).to_u8()
+                i += 2
+            }
+        } else {
+            undo_tiff_bits(p, mut data, at, end)
+        }
+        at = end
+    }
+}
+
+/// The same for samples that are smaller than a byte.
+@overflow(wrap)
+fn undo_tiff_bits(p: Predictor, mut data: Vec<u8>, at: u64, end: u64) {
+    let mask = (1u32 << p.bits.to_u32()) - 1
+    let before: Vec<u32> = Vec.filled(p.colors, 0)
+    for i in 0..(end - at) * 8 / p.bits {
+        let byte = at + i * p.bits / 8
+        let shift = (8 - p.bits - i * p.bits % 8).to_u32()
+        let color = i % p.colors
+        let v = (data[byte].to_u32() >> shift) + before[color] & mask
+        before[color] = v
+        data[byte] = (data[byte].to_u32() & ~(mask << shift) | v << shift).to_u8()
+    }
+}
