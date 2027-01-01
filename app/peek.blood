@@ -1,0 +1,118 @@
+/// What Home shows of a recent file, read from the file when it is needed and
+/// kept only while the program runs. A locked file shows nothing of what is in
+/// it.
+namespace octavo_app
+
+/// A file larger than this is not read for its row.
+const PEEK_BYTES: u64 = 67_108_864
+/// The small picture of a row, and the one of the place to drop a file.
+const ROW_PICTURE: (f64, f64) = (32.0, 44.0)
+const FAN_PICTURE: (f64, f64) = (104.0, 146.0)
+/// Sections that the strip can ever show.
+const MOST_SECTIONS: u64 = 200
+
+@derive(Copy, Eq, Show)
+enum Seen1 {
+    Ready
+    Locked
+    Gone
+    /// It is there and shows nothing: damaged, too large, or far away.
+    Unread
+}
+
+/// A section of the outline that begins on a page of its own.
+@derive(Eq, Show)
+struct Section {
+    name: str
+    page: u64
+}
+
+struct Look {
+    path: str
+    state: Seen1
+    title: str = ""
+    /// The top entries of the outline that go to a page, in the order of their
+    /// pages.
+    sections: Vec<Section> = []
+    signed: bool = false
+    /// Fields of the form that hold something, and how many there are.
+    filled: u64 = 0
+    fields: u64 = 0
+    small: Option<octavo.Bitmap> = .None
+    large: Option<octavo.Bitmap> = .None
+    /// Tells a newer look at a file from an older one.
+    stamp: u64 = 0
+}
+
+fn copied(b: Option<octavo.Bitmap>) -> Option<octavo.Bitmap> {
+    let .Some(picture) = b else { return .None }
+    .Some(octavo.Bitmap { width: picture.width, height: picture.height, pixels: [p for p in picture.pixels] })
+}
+
+fn Look.duplicate(l: Look) -> Look {
+    Look { path: l.path.clone(), state: l.state, title: l.title.clone(), sections: [s.clone() for s in l.sections], signed: l.signed, filled: l.filled, fields: l.fields, small: copied(l.small), large: copied(l.large), stamp: l.stamp }
+}
+
+/// Whether the file is signed, and how much of its form is filled in. A file
+/// that can't be changed has no form to speak of.
+fn form_of(mut look: Look, move data: Vec<u8>) {
+    try {
+        let editor = octavo.Editor.open(data)?
+        look.signed = editor.is_signed()
+        for f in editor.fields() {
+            if f.kind == .Button || f.kind == .Signature || f.kind == .Unknown || f.read_only { continue }
+            look.fields += 1
+            if !f.value.is_empty() || !f.values.is_empty() { look.filled += 1 }
+        }
+    } catch {
+        // The row says nothing of a form then.
+        octavo.Unreadable { .. } => { look.signed = false }
+    }
+}
+
+/// A path to another computer. Looking at one would call it over the network
+/// without being asked.
+fn is_far(path: str) -> bool { path.starts_with("\\\\") || path.starts_with("//") }
+
+fn bare(path: str, state: Seen1) -> Look { Look { path: path.clone(), state } }
+
+/// Read what Home shows of the file at `path`, with pictures for `percent`
+/// of a 100 % screen.
+fn peek(path: str, percent: u32) -> Look needs { octavo.SystemFonts, std.sys.Fs } {
+        if is_far(path) { return bare(path, .Unread) }
+    try {
+        if !std.sys.Fs.exists(path)? { return bare(path, .Gone) }
+        let bytes = std.sys.Fs.read_regular_bounded(path, PEEK_BYTES)?
+        let ready = octavo.ready(bytes.into_vec(), "")?
+        // A file that is encrypted keeps to itself, also when no password is asked.
+        if ready.lock is .Some(_) { return bare(path, .Locked) }
+        let document = octavo.Document.open(ready.data.clone())?
+        let count = document.page_count()
+        if count == 0 { return bare(path, .Unread) }
+        let look = bare(path, .Ready)
+        look.title = document.title() ?? ""
+        let last: u64 = 0
+        for e in document.outline() {
+            if e.depth != 0 || look.sections.len() >= MOST_SECTIONS { continue }
+            let .Some(page) = e.page else { continue }
+            if page >= count || !look.sections.is_empty() && page < last { continue }
+            last = page
+            look.sections.push(Section { name: e.title.clone(), page })
+        }
+        let size = document.page_size(0)
+        let px = percent.to_f64() / 100.0
+        for i in 0..2u64 {
+            let (w, h) = if i == 0 { ROW_PICTURE } else { FAN_PICTURE }
+            let scale = (w / size.width).min(h / size.height) * px
+            let picture = document.render_part(0, scale, size.whole(scale))
+            if i == 0 { look.small = .Some(picture) } else { look.large = .Some(picture) }
+        }
+        form_of(mut look, ready.data.clone())
+        look
+    } catch {
+        std.sys.IoError { .. } => bare(path, .Unread)
+        octavo.Unreadable { .. } => bare(path, .Unread)
+        octavo.NotReady.Unreadable { .. } => bare(path, .Unread)
+        octavo.NotReady.Locked { .. } => bare(path, .Locked)
+    }
+}

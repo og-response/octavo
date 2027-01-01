@@ -1,0 +1,214 @@
+/// The list of the files that were open lately, as Home shows it. It is kept in
+/// one small text file in the user's data folder, on this computer only.
+///
+/// An entry has no more than the row needs: the path of the file, how many
+/// pages it has, the page where one was, when, and whether it is locked. No
+/// password, no title, no text and no picture is ever written. Of a locked
+/// file not even the page is kept.
+namespace octavo_app
+
+/// Entries that are kept at most.
+const MOST_RECENT: u64 = 20
+/// A path longer than this is not kept.
+const MOST_PATH: u64 = 4096
+/// A file larger than this is not one that Octavo wrote.
+const MOST_LIST_BYTES: u64 = 131_072
+const MOST_PAGES: u64 = 10_000_000
+const LIST_HEAD: str = "octavo-recent 1"
+
+@derive(Eq, Show)
+struct Recent {
+    path: str
+    /// Counted from 0.
+    page: u64
+    pages: u64
+    /// Seconds since 1970.
+    opened: i64
+    /// The file is locked with a password.
+    locked: bool
+}
+
+/// A change of the list.
+@derive(Eq, Show)
+enum RecentOp {
+    /// This file was used just now, and goes to the front.
+    Note(Recent)
+    Forget(str)
+    Clear
+}
+
+/// Whether a path may stand in the list: one line of it, with no tabs.
+fn keepable(path: str) -> bool {
+    if path.is_empty() || path.len() > MOST_PATH { return false }
+    for b in std.bytes.of_str(path) { if b < 32 || b == 127 { return false } }
+    true
+}
+
+fn apply_recent(mut list: Vec<Recent>, op: RecentOp) {
+    match op {
+        .Note(entry) => {
+            if !keepable(entry.path) { return }
+            let out: Vec<Recent> = [entry.clone()]
+            for e in list { if !same_name(e.path, entry.path) && out.len() < MOST_RECENT { out.push(e.clone()) } }
+            list = out
+        }
+        .Forget(path) => list = [e.clone() for e in list if !same_name(e.path, path)]
+        .Clear => list.clear()
+    }
+}
+
+fn encode_recent(list: [Recent]) -> str {
+    let out = "$LIST_HEAD\n"
+    for e in list {
+        if !keepable(e.path) { continue }
+        out.push("${e.opened}\t${e.page}\t${e.pages}\t${if e.locked { "1" } else { "0" }}\t${e.path}\n")
+    }
+    out
+}
+
+/// What can be read of a list. A line that does not read is left out, and so
+/// is all of a file of another kind.
+fn decode_recent(text: str) -> Vec<Recent> {
+    let out: Vec<Recent> = []
+    let head = true
+    for line in text.split("\n") {
+        if head {
+            head = false
+            if line.trim() != LIST_HEAD { return out }
+            continue
+        }
+        if out.len() == MOST_RECENT { break }
+        if decode_line(line) is .Some(e) {
+            let known = false
+            for o in out { if same_name(o.path, e.path) { known = true } }
+            if !known { out.push(e) }
+        }
+    }
+    out
+}
+
+fn decode_line(line: str) -> Option<Recent> {
+    // An editor of Windows may have ended the line with two bytes.
+    let text = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+    let parts = text.split("\t")
+    if parts.len() != 5 || !keepable(parts[4]) { return .None }
+    let opened: Option<i64> = try std.num.parse_i64(parts[0])
+    let page: Option<u64> = try std.num.parse_u64(parts[1])
+    let pages: Option<u64> = try std.num.parse_u64(parts[2])
+    let (.Some(opened), .Some(page), .Some(pages)) = (opened, page, pages) else { return .None }
+    if opened < 0 || pages == 0 || pages > MOST_PAGES || page >= pages { return .None }
+    let locked = match parts[3] { "0" => false, "1" => true, _ => return .None }
+    .Some(Recent { path: parts[4].clone(), page: if locked { 0 } else { page }, pages, opened, locked })
+}
+
+fn recent_path(folder: str) -> str { "$folder/recent" }
+
+/// The kept list. Nothing when there is none, or it does not read.
+fn load_recent(folder: str) -> Vec<Recent> needs { std.sys.Fs } {
+    try {
+        let path = recent_path(folder)
+        if !std.sys.Fs.exists(path)? { return [] }
+        let bytes = std.sys.Fs.read_regular_bounded(path, MOST_LIST_BYTES)?
+        decode_recent(bytes.to_str()?)
+    } catch {
+        std.sys.IoError { .. } => []
+        std.Malformed { .. } => []
+    }
+}
+
+/// Write the list whole or not at all. An empty one leaves no file.
+fn keep_recent(folder: str, list: [Recent]) -> bool needs { std.sys.Fs } {
+    try {
+        let path = recent_path(folder)
+        if !list.is_empty() {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(encode_recent(list)))?
+        } else if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Make the changes to the kept list, as it is now: another window of the
+/// program may have written it since.
+fn change_recent(folder: str, ops: [RecentOp]) -> bool needs { std.sys.Fs } {
+    let list = load_recent(folder)
+    for op in ops { apply_recent(mut list, op) }
+    keep_recent(folder, list)
+}
+
+const DAY_S: i64 = 86400
+
+/// When `then` was, as it is said at `now`. Both are seconds since 1970, and
+/// `offset` is what the clock here is ahead of them.
+fn when_words(then: i64, now: i64, offset: i64) -> str {
+    let past = now - then
+    if past < 60 { return "Just now" }
+    if past < 3600 { return counted(past / 60, "minute") }
+    let (day, today) = ((then + offset) / DAY_S, (now + offset) / DAY_S)
+    if day == today { return counted(past / 3600, "hour") }
+    if day == today - 1 { return "Yesterday" }
+    let date = std.time.civil_from_days(std.num.max(std.num.min(day, 2_932_896), 0))
+    let year = std.time.civil_from_days(std.num.max(std.num.min(today, 2_932_896), 0)).year
+    let said = "${date.day.to_u64()} ${std.time.month_long(date.month)}"
+    if date.year == year { said } else { "$said ${date.year}" }
+}
+
+fn counted(n: i64, what: str) -> str { if n == 1 { "1 $what ago" } else { "$n ${what}s ago" } }
+
+test "the list reads back, newest first, one entry a file, and bounded" {
+    let list: Vec<Recent> = []
+    for i in 0..30u64 { apply_recent(mut list, .Note(Recent { path: "C:\\docs\\f$i.pdf", page: 1, pages: 3, opened: 100 + i.to_i64(), locked: false })) }
+    assert list.len() == MOST_RECENT && list[0].path.eq("C:\\docs\\f29.pdf")
+    apply_recent(mut list, .Note(Recent { path: "c:/docs/F20.pdf", page: 2, pages: 3, opened: 500, locked: false }))
+    assert list.len() == MOST_RECENT && list[0].page == 2 && [e.page for e in list if same_name(e.path, "c:/docs/f20.pdf")].len() == 1
+    assert decode_recent(encode_recent(list)) == list
+    apply_recent(mut list, .Forget("C:\\docs\\f20.pdf"))
+    assert list.len() == MOST_RECENT - 1
+    apply_recent(mut list, .Clear)
+    assert list.is_empty()
+}
+
+test "a damaged or edited list gives what still reads, and never stops the program" {
+    let text = "$LIST_HEAD\n5\t0\t3\t0\ta.pdf\r\nrubbish\n5\t3\t3\t0\tpast.pdf\n-1\t0\t3\t0\tneg.pdf\n5\t0\t0\t0\tnone.pdf\n99999999999999999999\t0\t3\t0\tbig.pdf\n5\t0\t3\t7\tflag.pdf\n5\t2\t3\t1\tlocked.pdf\n5\t0\t3\t0\ta.pdf\n5\t0\t3\t0\t\n"
+    let list = decode_recent(text)
+    assert [e.path.clone() for e in list] == ["a.pdf", "locked.pdf"]
+    // Of a locked file no page is kept.
+    assert list[1].locked && list[1].page == 0
+    assert decode_recent("other 2\n5\t0\t3\t0\ta.pdf\n").is_empty()
+    assert decode_recent("").is_empty()
+    assert !keepable("a\tb.pdf") && !keepable("a\nb.pdf") && !keepable("x".repeat(5000))
+}
+
+test "the list is kept in the data folder, and clearing it leaves no file" {
+    provide { std.sys.MemFs } {
+        assert load_recent("data").is_empty()
+        let e = Recent { path: "a.pdf", page: 2, pages: 9, opened: 7, locked: false }
+        assert change_recent("data", [.Note(e.clone())])
+        assert load_recent("data") == [e.clone()]
+        assert std.sys.Fs.read_text("data/recent")?.eq("$LIST_HEAD\n7\t2\t9\t0\ta.pdf\n")
+        // What is no text, or far too long, reads as nothing.
+        std.sys.Fs.write("data/recent", [255u8, 254, 0])?
+        assert load_recent("data").is_empty()
+        std.sys.Fs.write("data/recent", Vec.filled(200_000, 'a'))?
+        assert load_recent("data").is_empty()
+        assert change_recent("data", [.Note(e.clone())]) && load_recent("data").len() == 1
+        assert change_recent("data", [.Clear]) && !std.sys.Fs.exists("data/recent")?
+    }
+}
+
+test "when a file was open is said in words" {
+    let now = 20_000 * DAY_S + 12 * 3600
+    assert when_words(now - 5, now, 0).eq("Just now")
+    assert when_words(now - 60, now, 0).eq("1 minute ago")
+    assert when_words(now - 12 * 60, now, 0).eq("12 minutes ago")
+    assert when_words(now - 3600, now, 0).eq("1 hour ago")
+    assert when_words(now - DAY_S, now, 0).eq("Yesterday")
+    // The day is the one of the clock here.
+    assert when_words(now - 13 * 3600, now, 2 * 3600).eq("13 hours ago")
+    assert when_words(0, now, 0).eq("1 January 1970")
+    assert when_words(now + 500, now, 0).eq("Just now")
+}

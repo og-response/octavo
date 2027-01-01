@@ -36,6 +36,22 @@ struct Tabs {
     /// The bold one, for headings.
     strong: Vec<u8>
     title_face: Vec<u8>
+    /// The files that were open lately, newest first.
+    recent: Vec<Recent> = []
+    /// The changes of the list that are not written yet.
+    ops: Vec<RecentOp> = []
+    /// What was seen of files, the ones whose look still holds, and the one
+    /// that is being looked at.
+    looks: Vec<Look> = []
+    fresh: Vec<str> = []
+    peeking: Option<str> = .None
+    /// Rises when the list or a look changes, for the tab that shows.
+    told: u64 = 1
+    /// Seconds since 1970, and what the clock here is ahead of them.
+    now: i64 = 0
+    offset: i64 = 0
+    /// The mode to be in once the file of the open dialog is there.
+    then_mode: Option<u64> = .None
 }
 
 /// Give a tree the bold font of the headings.
@@ -72,6 +88,95 @@ fn Tabs.furnish(mut t: Tabs) {
     }
 }
 
+fn Tabs.change_list(mut t: Tabs, op: RecentOp) {
+    apply_recent(mut t.recent, op)
+    t.ops.push(op.clone())
+    t.told += 1
+}
+
+/// Put the file of tab `i` at the front of the list, with the page where one is.
+fn Tabs.note(mut t: Tabs, i: u64) {
+    let r: view Reader = t.list[i].reader
+    // A tab on Home was noted when it went there.
+    if !r.has_pages() || r.path.is_empty() || r.unlisted || r.home { return }
+    let entry = Recent { path: r.path.clone(), page: if r.locked { 0 } else { r.at }, pages: r.sheets.sizes.len(), opened: t.now, locked: r.locked }
+    t.change_list(.Note(entry))
+}
+
+/// Give the tab that shows the list and what was seen of its files.
+fn Tabs.share(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
+    let at = t.at
+    t.list[at].reader.now = t.now
+    t.list[at].reader.offset = t.offset
+    if t.list[at].reader.told_recent == t.told { return }
+    t.list[at].reader.told_recent = t.told
+    t.list[at].reader.recent = [e.clone() for e in t.recent]
+    t.list[at].reader.looks = [l.duplicate() for l in t.looks]
+    t.list[at].reader.settle(mut screen)
+}
+
+/// Home shows again: what is on the disk may have changed since.
+fn Tabs.look_again(mut t: Tabs) {
+    t.fresh.clear()
+}
+
+/// The next file of the list that shows and has not been looked at.
+fn Tabs.next_peek(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Option<Wish> {
+    if t.peeking is .Some(_) { return .None }
+    let at = t.at
+    if !t.list[at].reader.home_shows() { return .None }
+    let rows = std.num.max(t.list[at].reader.hv.rows, 1)
+    for i in 0..std.num.min(rows, t.recent.len()) {
+        let path = t.recent[i].path.clone()
+        if t.fresh.contains(path) { continue }
+        t.peeking = .Some(path.clone())
+        let percent = (screen.tree.scale * screen.tree.zoom * 100.0).round().to_u32()
+        return .Some(.Peek { path, percent: std.num.max(std.num.min(percent, 300), 100) })
+    }
+    .None
+}
+
+fn Tabs.peeked(mut t: Tabs, mut screen: ovel.host.HeadlessHost, move look: Look) {
+    t.peeking = .None
+    t.fresh.push(look.path.clone())
+    t.told += 1
+    look.stamp = t.told
+    let kept: Vec<Look> = [move look]
+    for l in t.looks {
+        if !same_name(l.path, kept[0].path) && (t.recent.any { e => same_name(e.path, l.path) }) { kept.push(l.duplicate()) }
+    }
+    t.looks = kept
+    t.share(mut screen)
+}
+
+/// Show a file of the list.
+fn Tabs.open_recent(mut t: Tabs, mut screen: ovel.host.HeadlessHost, path: str, page: u64, jump: bool, mode: Option<u64>) {
+    let open = t.holding(path, 0) is .Some(_)
+    t.open(mut screen, path)
+    let at = t.at
+    if open {
+        t.list[at].reader.leave_home(mut screen)
+        if jump { t.list[at].reader.go_to(screen, page) }
+        if mode is .Some(m) { t.list[at].reader.be_in_mode(mut screen, m) }
+    } else {
+        t.list[at].reader.resume = .Some(page)
+        t.list[at].reader.then_mode = mode
+    }
+    t.list[at].reader.settle(mut screen)
+}
+
+/// Go on with the last file in `mode`.
+fn Tabs.resume(mut t: Tabs, mut screen: ovel.host.HeadlessHost, mode: u64) {
+    let at = t.at
+    // The document behind Home is the last one, unless it was taken off the list.
+    if t.list[at].reader.has_pages() && (t.recent.is_empty() || same_name(t.list[at].reader.path, t.recent[0].path) || t.list[at].reader.unlisted) {
+        t.list[at].reader.be_in_mode(mut screen, mode)
+    } else if !t.recent.is_empty() {
+        let e = t.recent[0].clone()
+        t.open_recent(mut screen, e.path, e.page, false, .Some(mode))
+    }
+}
+
 fn Tabs.index_of(t: Tabs, id: u64) -> Option<u64> {
     for i in 0..t.list.len() { if t.list[i].id == id { return .Some(i) } }
     .None
@@ -103,6 +208,8 @@ fn Reader.is_blank(r: Reader) -> bool { r.state is .Empty || r.state is .Failed(
 fn Tabs.select(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
     if i >= t.list.len() || i == t.at { return }
     let was = t.at
+    // While the window closes the list stays as it was when that was asked.
+    if !t.closing { t.note(was) }
     t.list[was].reader.leave_screen(mut screen)
     let (wide, high, scale) = (screen.spec.width, screen.spec.height, screen.tree.scale)
     std.mem.swap(mut screen, mut t.list[was].host)
@@ -122,6 +229,11 @@ fn Tabs.arrive(mut t: Tabs, mut screen: ovel.host.HeadlessHost, wide: u32, high:
     t.list[at].reader.set_dark(mut screen, dark)
     if grown { t.list[at].reader.refit(screen) }
     t.label()
+    t.list[at].reader.told_recent = 0
+    t.share(mut screen)
+    t.note(at)
+    t.share(mut screen)
+    t.look_again()
     t.list[at].reader.settle(mut screen)
     let title = t.list[at].title.clone()
     t.list[at].reader.wishes.push(.Title(title))
@@ -149,6 +261,7 @@ fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
         set_headings(mut host.tree, t.strong.clone(), t.title_face.clone())
     }
     let reader = Reader.new(mut host, t.dark)
+    reader.recent = [e.clone() for e in t.recent]
     reader.side_off = t.list[t.at].reader.side_off
     let id = t.next
     t.next += 1
@@ -161,7 +274,11 @@ fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
 /// Show the file at `path`: in its own tab when it has one, else in a new
 /// one, or in this one while it has nothing.
 fn Tabs.open(mut t: Tabs, mut screen: ovel.host.HeadlessHost, path: str) {
-    if t.holding(path, 0) is .Some(i) { return t.select(mut screen, i) }
+    if t.holding(path, 0) is .Some(i) {
+        t.select(mut screen, i)
+        let now = t.at
+        return t.list[now].reader.leave_home(mut screen)
+    }
     if !t.list[t.at].reader.is_blank() { t.add(mut screen) }
     let at = t.at
     t.list[at].reader.open(mut screen, path)
@@ -172,6 +289,9 @@ fn Tabs.open(mut t: Tabs, mut screen: ovel.host.HeadlessHost, path: str) {
 /// Take tab `i` away. The last one leaves an empty tab behind.
 fn Tabs.remove(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
     if i >= t.list.len() { return }
+    if !t.closing { t.note(i) }
+    // It is noted here, and not again when the next one shows.
+    t.list[i].reader.unlisted = true
     if t.list.len() == 1 {
         t.add(mut screen)
     } else if i == t.at {
@@ -187,6 +307,8 @@ fn Tabs.remove(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
     if at > i { t.at = at - 1 }
     t.label()
     let now = t.at
+    t.list[now].reader.told_recent = 0
+    t.share(mut screen)
     t.list[now].reader.settle(mut screen)
 }
 
@@ -196,6 +318,8 @@ fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.E
         return t.close_next(mut screen)
     }
     if e is .Theme { dark } { t.dark = dark }
+    // No file was chosen in the dialog: what comes later is another matter.
+    if e is .PointerDown { .. } || e is .KeyDown { .. } { t.then_mode = .None }
     if e is .Maximized(full) {
         t.maximized = full
         t.furnish()
@@ -218,7 +342,15 @@ fn Tabs.on_event(mut t: Tabs, mut screen: ovel.host.HeadlessHost, e: ovel.host.E
                 return
             }
         }
-        if !asks && t.list[at].reader.signing is .None && t.list[at].reader.dialog is .None { t.open(mut screen, path) }
+        if !asks && t.list[at].reader.signing is .None && t.list[at].reader.dialog is .None {
+            let mode = std.mem.replace(mut t.then_mode, .None)
+            let open = t.holding(path, 0) is .Some(_)
+            t.open(mut screen, path)
+            let now = t.at
+            if mode is .Some(m) {
+                if open { t.list[now].reader.be_in_mode(mut screen, m) } else { t.list[now].reader.then_mode = .Some(m) }
+            }
+        }
         return
     }
     if e is .SavePath(path) {
@@ -260,14 +392,25 @@ fn Reader.holds_work(r: Reader) -> bool { r.unsaved() || r.saving || r.exporting
 /// Take what the worker tells tab `id`. Its own window is drawn in while
 /// another tab shows.
 fn Tabs.hear(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move told: Told) {
+    if told is .Peeked(look) { return t.peeked(mut screen, look.duplicate()) }
     let .Some(i) = t.index_of(id) else { return }
+    // A file that opens, or that is written under a name, goes on the list.
+    let opened = told is .Opened { .. }
+    let lists = opened || told is .Saved(_) || told is .SavedWithRemains { .. }
     if i == t.at {
         t.list[i].reader.hear(mut screen, move told)
     } else {
         t.list[i].reader.hear(mut t.list[i].host, move told)
     }
+    if lists && t.list[i].reader.has_pages() {
+        // What was seen of the file may not hold any more.
+        t.fresh = [p.clone() for p in t.fresh if !same_name(p, t.list[i].reader.path)]
+        if opened { t.list[i].reader.unlisted = false }
+        t.note(i)
+    }
     t.label()
     let at = t.at
+    t.share(mut screen)
     t.list[at].reader.settle(mut screen)
 }
 
@@ -284,6 +427,10 @@ fn Tabs.take(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Vec<Sent> {
         if found.is_empty() { break }
         for s in found { t.route(mut screen, s.tab, s.wish.clone(), mut out) }
     }
+    // Home asks for one file at a time, and only for those that it shows.
+    t.share(mut screen)
+    let at = t.at
+    if t.next_peek(mut screen) is .Some(wish) { out.push(Sent { tab: t.list[at].id, wish: wish.clone() }) }
     // A question that was called off keeps the window open.
     // Another tab may show meanwhile: it is the one that was asked that counts.
     if t.closing && t.index_of(t.waiting) is .Some(k) && t.list[k].reader.confirm is .None && t.list[k].reader.after != .Some(.Quit) { t.closing = false }
@@ -294,6 +441,33 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
     let .Some(i) = t.index_of(id) else { return }
     match wish {
         .PickTab(k) => t.select(mut screen, k)
+        .AtHome => {
+            // It is on Home already, and its page is wanted as it was left.
+            t.list[i].reader.home = false
+            t.note(i)
+            t.list[i].reader.home = true
+            t.look_again()
+            t.list[i].reader.told_recent = 0
+            t.share(mut screen)
+        }
+        .Resume(mode) => t.resume(mut screen, mode)
+        .OpenRecent { path, page, jump } => t.open_recent(mut screen, path, page, jump, .None)
+        .ForgetRecent(path) => {
+            for k in 0..t.list.len() { if same_name(t.list[k].reader.path, path) { t.list[k].reader.unlisted = true } }
+            t.change_list(.Forget(path.clone()))
+            t.share(mut screen)
+        }
+        .ClearRecent => {
+            for k in 0..t.list.len() { t.list[k].reader.unlisted = true }
+            t.looks.clear()
+            t.fresh.clear()
+            t.change_list(.Clear)
+            t.share(mut screen)
+        }
+        .ChooseFor(mode) => {
+            t.then_mode = .Some(mode)
+            out.push(Sent { tab: id, wish: .Choose })
+        }
         .CloseTab(k) => {
             if k >= t.list.len() { return }
             t.closing = false
@@ -303,6 +477,10 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             t.list[at].reader.settle(mut screen)
         }
         .Exit => {
+            // The one that shows was used last, so it is noted last.
+            let at = t.at
+            for k in 0..t.list.len() { if k != at { t.note(k) } }
+            t.note(at)
             t.closing = true
             t.close_next(mut screen)
         }
@@ -314,7 +492,10 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             // With nothing else to lose the window goes, and takes the tab along.
             let more = false
             for k in 0..t.list.len() { if k != i && t.list[k].reader.holds_work() { more = true } }
-            if blank || closing && !more { return out.push(Sent { tab: id, wish: .Quit }) }
+            if blank || closing && !more {
+                if !closing { t.note(i) }
+                return out.push(Sent { tab: id, wish: .Quit })
+            }
             t.remove(mut screen, i)
             if closing { t.close_next(mut screen) }
         }

@@ -39,6 +39,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_foot(mut host)
     r.place_organize(mut host)
     r.place_export(mut host)
+    r.place_home(mut host)
     r.place_signing(mut host)
     r.place_dialog(mut host)
     r.place_card(mut host)
@@ -226,12 +227,12 @@ fn move_field(f: ovel.controls.TextInput, mut t: ovel.core.Tree, x: f32, y: f32)
 }
 
 fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let (say, why, button) = match r.state {
+    let (say, why, button) = if r.home_shows() { ("", "", "") } else { match r.state {
         .Empty => ("Drop a PDF here", "or", "Open a PDF")
         .Failed(reason) => ("Octavo can't open ${r.name}", reason.clone(), "Open another PDF")
         .Opening => ("", if r.opening >= SLOW_S { "Opening…" } else { "" }, "")
         .Pages => ("", "", "")
-    }
+    } }
     host.tree.set_visible(r.n.say, !say.is_empty())
     host.tree.set_visible(r.n.why, !why.is_empty())
     host.tree.set_visible(r.n.choose, !button.is_empty())
@@ -394,9 +395,9 @@ const GLOW_H: f32 = 340.0
 /// it was written as another kind of file. The picture of it is made only
 /// when it changes.
 fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let on = r.has_pages()
+    let on = r.has_pages() || r.on_home()
     host.tree.set_visible(r.n.glow, on)
-    if on { r.place_light(mut host, r.n.glow, GLOW_H) }
+    if on { r.place_light(mut host, r.n.glow, if r.on_home() { home_glow(host.size().1) } else { GLOW_H }) }
 }
 
 /// The light from above, in node `id`, fading out `high` units down.
@@ -411,7 +412,7 @@ fn Reader.place_light(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32, 
 /// The picture of the light as it is now.
 fn Reader.light(mut r: Reader, mut host: ovel.host.HeadlessHost) -> u32 {
     let theme = theme_of(r.dark)
-    let (glow, amount) = if r.exported { (0x5ACD8CFFu32, 0.42f32) } else { (0xAAAAC8FFu32, 0.2f32) }
+    let (glow, amount): (u32, f32) = if r.on_home() { (theme.accent, if r.dark { 0.24f32 } else { 0.26 }) } else if r.exported { (0x5ACD8CFFu32, 0.42) } else { (0xAAAAC8FFu32, 0.2) }
     let key = (theme.bg.to_u64() << 32) | glow.to_u64()
     if r.glow_of != key {
         if r.glow_of != 0 { let _ = host.draw_list.images.remove(r.glow_image) }

@@ -90,6 +90,7 @@ fn ring_round(mut t: ovel.core.Tree, ring: u32, id: u32) {
 fn faded(color: u32, a: u32) -> u32 { (color & 0xFFFFFF00) | a }
 
 /// The strokes of the icons, on a square of 24.
+const I_HOME: str = "M4 11 L12 4 L20 11 M6 10 V20 H18 V10"
 const I_BOOK: str = "M12 6 C10 4 6 4 3 5 V19 C6 18 10 18 12 20 C14 18 18 18 21 19 V5 C18 4 14 4 12 6 Z M12 6 V20"
 const I_PENCIL: str = "M4 20 L5 15 L16 4 L20 8 L9 19 Z"
 const I_SIGN: str = "M3 17 C6 10 9 5 11 7 C13 9 8 18 10 18 C12 18 13 13 15 13 C16.5 13 15.5 17 17.5 17 C19 17 20 15.5 21 14.5 M4 21 H20"

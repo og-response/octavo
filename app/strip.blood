@@ -169,4 +169,6 @@ fn Reader.leave_screen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.blur_head()
     let _ = r.n.head.point(.None)
     r.head_hot = .None
+    r.blur_home()
+    r.home = false
 }

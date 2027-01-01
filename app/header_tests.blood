@@ -53,7 +53,7 @@ test "the smallest window keeps one button for the modes, and undo in the menu" 
     r.settle(mut h)
     assert !r.head_has(.Mode(0)) && r.head_has(.Modes) && r.head_has(.Save) && !r.head_has(.Undo)
     assert r.click_head(mut h, .Modes) && r.open_menu_at() == .Some(MODES_MENU)
-    assert [i.name.clone() for i in menu_items(MODES_MENU)].len() == 5
+    assert [i.name.clone() for i in menu_items(MODES_MENU)].len() == 6
     let names: Vec<str> = [i.name.clone() for i in menu_items(EDIT_MENU)]
     assert names.contains("Undo") && names.contains("Redo")
 }

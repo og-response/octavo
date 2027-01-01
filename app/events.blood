@@ -47,6 +47,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         return r.settle(mut host)
     }
     if is_input(e) && r.header_event(mut host, e) { return r.settle(mut host) }
+    if r.home_shows() && is_input(e) && r.home_event(mut host, e) { return r.settle(mut host) }
     if r.organizing && is_input(e) && r.organize_event(mut host, e) { return r.settle(mut host) }
     if r.export_shows() && is_input(e) && r.export_event(mut host, e) { return r.settle(mut host) }
     match e {
@@ -508,6 +509,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     let focused = host.input.focused
     if r.writing is .Some(_) && focused == r.n.writer.box_id && r.writer_key(mut host, key, mods) { return }
     if r.head_key(mut host, key, mods) { return }
+    if r.home_shows() && r.home_key(mut host, key, mods) { return }
     if r.export_shows() && r.export_key(mut host, key, mods) { return }
     if focused == NONE && !r.head_keys && r.form_key(mut host, key, mods) { return }
     if key == ovel.input.KEY_TAB {

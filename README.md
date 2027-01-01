@@ -14,6 +14,7 @@
 
 Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF engine is its own: no browser inside, and no PDF library underneath.
 
+- **Start** on Home: the last file with the page where you stopped, its sections, and the recent files.
 - **Read** with tabs, search, selection, bookmarks and small pages in groups of eight.
 - **Edit** the text that a page already has, add text, pictures, links, watermarks, headers and footers.
 - **Fill and sign** forms, place check marks, dates and a signature.
@@ -63,6 +64,16 @@ blood test engine export app cli
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
+
+## Home and what is kept
+
+Octavo opens on Home when it is started without a file, and closing the last tab leads back to it. Continue opens the last file at the page where you left it; the strip below it leads to the sections that its bookmarks name.
+
+Home needs a list of recent files. It is one text file, `recent`, in the user's data folder, next to the kept signature and initials: `%APPDATA%\Octavo` on Windows, `$XDG_DATA_HOME/octavo`, `~/Library/Application Support/Octavo` or `~/.local/share/octavo` elsewhere. For each of at most 20 files it holds the path, the number of pages, the page where you were, the time, and whether the file is locked. It holds no password, title, text or picture, and of a locked file not even the page. Nothing of it is sent anywhere.
+
+The titles, sections and small pictures on Home are read from the files each time, and are gone when the program ends. A locked file shows none of them, and a file on another computer (a `\\server` path) is not read until you open it.
+
+**Clear list** on Home, or **Clear recent files** in the menu of the logo, empties the list and removes the file. A file that is gone has a **Remove** button, or press Del.
 
 ## Keys
 
