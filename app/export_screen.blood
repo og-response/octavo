@@ -104,7 +104,7 @@ fn Reader.export_plan(r: Reader, host: ovel.host.HeadlessHost) -> ExportPlan {
     let low_switch = formats.w < switch_w + 190.0
     let cols = grid_cols(formats.w - 32.0)
     let rows = (r.sheets.sizes.len() + cols - 1) / cols
-    let pages = ovel.pen.rect(12.0, formats.y + formats.h + 12.0, w - 24.0, grid_drop(low_switch) + rows.to_f32() * PAGE_PITCH + 8.0)
+    let pages = ovel.pen.rect(r.rail + 12.0, formats.y + formats.h + 12.0, w - 24.0, grid_drop(low_switch) + rows.to_f32() * PAGE_PITCH + 8.0)
     ExportPlan {
         one_column: true
         above: top + 18.0
@@ -173,11 +173,12 @@ fn Reader.export_line(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.c
     let a: ovel.pen.Type = ovel.calm.strong(k.ink)
     let b: ovel.pen.Type = ovel.calm.plain(k.quiet)
     let tail = if first.is_empty() || rest.is_empty() { rest.clone() } else { " · $rest" }
-    let room = (w - 32.0).max(1.0)
+    // Beside the modes, as the words over it are.
+    let room = (w - r.rail - 32.0).max(1.0)
     let m = ovel.pen.width(host.tree, tail, b).min(room * 0.6)
     let name = middle_name(host.tree, first, a, room - m)
     let n = ovel.pen.width(host.tree, name, a)
-    let at = (w - n - m) / 2.0
+    let at = r.rail + (w - r.rail - n - m) / 2.0
     let _ = r.n.out.text(mut host.tree, at, y, name, a)
     let _ = r.n.out.text(mut host.tree, at + n, y, tail, ovel.pen.Type { room: m + 1.0, ..b })
 }
