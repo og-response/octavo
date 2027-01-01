@@ -98,6 +98,7 @@ fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
 fn Reader.export_to(mut r: Reader, path: str, x: Export, page: u64) {
     let (target, added) = with_ending(path, export_ending(x))
     r.exporting = true
+    r.exported = false
     r.say(.Busy, "Exporting…", .None)
     let from = if x == .Page { page } else { 0u64 }
     let to = if x == .Page { page + 1 } else { r.sheets.sizes.len() }

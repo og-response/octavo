@@ -38,14 +38,14 @@ fn palette_name(h: Hold1) -> str {
 }
 
 fn palette_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Palette {
-    let track = plate(mut t, theme.bg, 8.0)
-    t.set_edge(track, theme.border)
-    let pill = plate(mut t, chosen_tint(theme), 6.0)
-    t.set_edge(pill, faded(theme.accent, 0x70))
+    let dark = theme.bg == 0x000000FF
+    let track = plate(mut t, if dark { 0x3A3A42FF } else { theme.surface_alt }, SEG_H / 2.0)
+    let pill = plate(mut t, thumb_fill(theme), SEG_H / 2.0 - 3.0)
+    if !dark { t.set_edge(pill, 0x14122814) }
     let ids: Vec<u32> = []
     for _ in 0..2 {
         let b = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, SEG_W - 4.0, SEG_H - 4.0, 0, theme.text)
-        t.set_radius(b, 6.0)
+        t.set_radius(b, SEG_H / 2.0 - 2.0)
         ids.push(b)
     }
     let select_word = words_node(mut t, ids[0], 0, theme.text, ovel.core.FONT_UI, LITTLE)

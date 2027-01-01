@@ -49,12 +49,15 @@ test "a menu over the grid can be clicked" {
     r.settle(mut h)
     r.wishes.clear()
     assert r.dark
-    let word = r.n.tops[2].word.to_u64()
-    let (x, from) = (h.tree.x[word] + 40.0, h.tree.y[word] + h.tree.h[word])
+    r.open_menu(mut h, VIEW_MENU)
+    r.settle(mut h)
+    // The menu beside the one of the logo, which lies over the grid.
+    let panel = r.drop_panels[1]
+    let (x, from) = (panel.x + 40.0, panel.y)
     // Down the rows of View until the one that turns the light theme on.
     let y = from
-    while r.dark && y < from + 600.0 {
-        r.open_menu(mut h, 2)
+    while r.dark && y < from + panel.h {
+        r.open_menu(mut h, VIEW_MENU)
         r.settle(mut h)
         r.on_event(mut h, .PointerMove { x, y })
         r.press_at(mut h, x, y)
@@ -84,4 +87,129 @@ test "in the grid the page deeds are for the picked pages only" {
     r.insert_blank()
     r.rotate_pages(true)
     assert moves(r.wishes).is_empty()
+}
+
+test "the bar of the grid is there for picked pages, and its buttons work them" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    let (left, delete) = (r.n.org.keys[0].node, r.n.org.keys[4])
+    assert h.tree.shown(left) && h.tree.text(delete.word).eq("Delete page")
+    r.wishes.clear()
+    r.click_on(mut h, left)
+    assert moves(r.wishes) == [.Rotate { pages: [0], degrees: -90 }]
+    r.changing = false
+    // No page picked, no bar.
+    r.org_pick(0, ovel.input.MOD_CTRL)
+    r.settle(mut h)
+    assert !h.tree.shown(left) && !h.tree.shown(delete.node) && h.tree.shown(r.n.org.insert.node)
+    // All pages cannot be deleted.
+    r.press_key(mut h, 'a', ovel.input.MOD_CTRL)
+    r.settle(mut h)
+    assert h.tree.text(delete.word).eq("Delete 9 pages") && !h.tree.can_focus(delete.node)
+    r.wishes.clear()
+    r.click_on(mut h, r.n.org.insert.node)
+    assert r.wishes.contains(.ChooseInsert)
+    assert h.tree.shown(r.n.org.back)
+}
+
+test "Alt and an arrow move the page that the keys are on" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.wishes.clear()
+    r.press_key(mut h, ovel.input.KEY_RIGHT, ovel.input.MOD_ALT)
+    assert moves(r.wishes) == [.Move { from: 0, to: 1 }] && r.org_at == 1
+    r.changing = false
+    r.wishes.clear()
+    let cols = r.org_shape(h).cols
+    r.press_key(mut h, ovel.input.KEY_DOWN, ovel.input.MOD_ALT)
+    assert moves(r.wishes) == [.Move { from: 1, to: 1 + cols }]
+    r.changing = false
+    r.wishes.clear()
+    r.press_key(mut h, ovel.input.KEY_UP, ovel.input.MOD_ALT)
+    r.changing = false
+    r.press_key(mut h, ovel.input.KEY_UP, ovel.input.MOD_ALT)
+    // There is no row above the first.
+    assert moves(r.wishes).len() == 1
+}
+
+test "a double click on a page of the grid opens it" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    let i = r.n.org.cells[2].paper.to_u64()
+    let (x, y) = (h.tree.x[i] + 20.0, h.tree.y[i] + 20.0)
+    for _ in 0..2 {
+        r.press_at(mut h, x, y)
+        r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+    }
+    assert !r.organizing && r.page(h) == 2
+}
+
+test "the grid rests with a thousand pages" {
+    let h = small_window()
+    let r = reading(mut h, 1000)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.press_key(mut h, ovel.input.KEY_END, 0)
+    r.serve(mut h)
+    for _ in 0..40 {
+        r.settle(mut h)
+        let _ = h.step_frame(0.1)
+    }
+    let idle = h.step_frame(0.0)
+    assert idle.damage_px == 0 && idle.encoded_cmds == 0
+    assert r.marks == [999]
+}
+
+test "a narrow grid has Undo and Redo of its own" {
+    for (wide, high) in [(480u32, 420u32), (800u32, 600u32)] {
+        let h = small_window()
+        h.resize(wide, high)
+        let r = reading(mut h, 9)
+        r.on_event(mut h, .Resize { width: wide.to_f32(), height: high.to_f32() })
+        r.organize(mut h)
+        r.can_undo = true
+        r.settle(mut h)
+        let narrow = wide == 480
+        assert h.tree.shown(r.n.org.steps[0].node) == narrow
+        if !narrow { continue }
+        r.wishes.clear()
+        r.click_on(mut h, r.n.org.steps[0].node)
+        assert r.wishes.contains(.Undo)
+    }
+}
+
+test "Tab reaches the buttons of the grid, Enter works them and Esc gives the keys back" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.settle(mut h)
+    r.wishes.clear()
+    for _ in 0..40 {
+        if h.input.focused == r.n.org.keys[1].node { break }
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    }
+    assert h.input.focused == r.n.org.keys[1].node
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert moves(r.wishes) == [.Rotate { pages: [0], degrees: 90 }]
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.organizing && h.input.focused == ovel.core.NO_NODE
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert !r.organizing
+}
+
+test "a notice stands over the bar of the grid" {
+    let h = small_window()
+    let r = reading(mut h, 9)
+    r.organize(mut h)
+    r.say(.Done, "Extracted.", .None)
+    r.settle(mut h)
+    let .Some((bar, _)) = r.org_bar(h) else { assert false; return }
+    let i = r.n.notice.back.to_u64()
+    assert h.tree.y[i] + h.tree.h[i] <= bar.y
 }

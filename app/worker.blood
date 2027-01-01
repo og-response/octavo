@@ -36,6 +36,8 @@ enum Ask {
     Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
     Extract { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed = Allowed {} }
     Picture(str)
+    /// Draw the picture of a signature in one of the inks.
+    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u8 }
     /// The blocks of text, or the links, of these pages.
     Blocks(u64)
     Links(u64)
@@ -75,6 +77,7 @@ enum Told {
     AskReadOnly { path: str, fresh: bool, flatten: bool, allow: Allowed }
     NotSaved(str)
     Picture(Result<Vec<u8>, str>)
+    Sample { initials: bool, key: str, picture: octavo.Bitmap }
     Blocks { page: u64, stamp: u64, list: Result<Vec<Block>, str> }
     Links { page: u64, stamp: u64, list: Vec<octavo.Link> }
 }
@@ -188,6 +191,9 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
                 std.sys.IoError { kind, .. } => .Err("The picture can't be read: $kind")
             }
             .Some(.Picture(read))
+        }
+        .Sample { initials, key, bytes, color } => {
+            if sample_picture(bytes, color) is .Some(picture) { .Some(.Sample { initials, key: key.clone(), picture }) } else { .None }
         }
         .Undo => w.step(true)
         .Redo => w.step(false)

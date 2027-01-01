@@ -10,19 +10,11 @@ const FONT_PX: f32 = 13.0
 /// The size of the headings of panels and messages.
 const TITLE_PX: f32 = 22.0
 
-/// The one row of menus and tabs, with the line under it.
-const BAR: f32 = 49.0
-/// Where the row begins: under the title bar of the system.
-const BAR_TOP: f32 = 0.0
+/// The header of the window.
+const BAR: f32 = 64.0
 const BUTTON: f32 = 32.0
-/// The box of the search, with its word and its keys.
-const FIND_W: f32 = 110.0
 const ICON: f32 = 16.0
-/// The rail of modes at the left, with its line.
-const RAIL: f32 = 73.0
-/// The bar of pages and zoom under the page, with its line.
-const DOCK: f32 = 49.0
-/// A window narrower than this has one row of keys and no rail.
+/// A window narrower than this has fewer keys in its header.
 const SMALL: f32 = 600.0
 
 /// The sizes of text, as parts of the size of the font.
@@ -32,27 +24,30 @@ const HEADING: f32 = 1.077
 const CARD_HEAD: f32 = 1.154
 
 /// Where the outlines of blocks and links stand on a page, and on a locked one.
-const BLOCK_INK: u32 = 0xDC1F3AFF
+const BLOCK_INK: u32 = 0xD91B3CFF
 /// Grey for a block that takes no typing: orange would say that something failed.
 const LOCKED_INK: u32 = 0x8A8A8AFF
 
-/// Black or white surfaces and one red, which marks the main action and what
-/// is selected; what failed or destroys is orange and has a sign.
+/// A quiet ground with white or near black cards. One color means one thing:
+/// crimson is where one is and what is chosen, black (white in the dark) the
+/// one main action, orange what deletes, green what is done.
 fn theme_of(dark: bool) -> ovel.visual.Theme {
     let t = if dark { ovel.visual.Theme.graphite() } else { ovel.visual.Theme.porcelain() }
-    t.bg = if dark { 0x0A0A0AFF } else { 0xEFEFEFFF }
-    t.surface = if dark { 0x0E0E0EFF } else { 0xFCFCFCFF }
-    t.surface_alt = if dark { 0x1F1F1FFF } else { 0xE4E4E4FF }
-    t.border = if dark { 0xFFFFFF22 } else { 0x14141422 }
-    t.text = if dark { 0xF2F2F2FF } else { 0x141414FF }
-    t.text_muted = if dark { 0xA0A0A0FF } else { 0x555555FF }
-    t.accent = 0xDC1F3AFF
-    t.accent_2 = 0xDC1F3AFF
-    t.ok = if dark { 0x63C08FFF } else { 0x1F7A50FF }
+    t.bg = if dark { 0x000000FF } else { 0xF1F0F5FF }
+    t.surface = if dark { 0x17171AFF } else { 0xFFFFFFFF }
+    t.surface_alt = if dark { 0x2A2A30FF } else { 0xE9E8EEFF }
+    t.border = if dark { 0x26262BFF } else { 0xECEBF0FF }
+    t.text = if dark { 0xF7F7FAFF } else { 0x0B0B10FF }
+    t.text_muted = if dark { 0x9C9CA8FF } else { 0x686874FF }
+    t.accent = if dark { 0xFF4A66FF } else { 0xD91B3CFF }
+    t.accent_2 = t.accent
+    t.ok = if dark { 0x4CC77AFF } else { 0x17803FFF }
     t.warn = if dark { 0xE8C547FF } else { 0x6E5A00FF }
-    t.danger = if dark { 0xFF9442FF } else { 0x9C4A00FF }
-    t.on_accent = 0xFFFFFFFF
-    t.shadow = if dark { 0x00000090 } else { 0x1C24301F }
+    t.danger = if dark { 0xFF9442FF } else { 0xB4500BFF }
+    t.on_accent = if dark { 0x0B0B10FF } else { 0xFFFFFFFF }
+    t.action = t.text
+    t.on_action = if dark { 0x0B0B10FF } else { 0xFFFFFFFF }
+    t.shadow = if dark { 0x00000090 } else { 0x1428121F }
     t.radius = 2.0 * t.radius
     t.glass_tint = (t.surface & 0xFFFFFF00) | if dark { 0x8C } else { 0x99 }
     t
@@ -72,9 +67,8 @@ fn kit_ceil(v: f32) -> f32 { (v / KIT).ceil() * KIT }
 /// The light red under what is selected.
 fn chosen_tint(t: ovel.visual.Theme) -> u32 { ovel.render.lerp_rgba(t.surface, t.accent, 40) }
 
-/// The red as the ink of small text: lighter on black, where the fill's red
-/// would be too faint to read.
-fn red_ink(t: ovel.visual.Theme) -> u32 { if t.bg == theme_of(true).bg { 0xFF5C70FF } else { t.accent } }
+/// The red as the ink of small text.
+fn red_ink(t: ovel.visual.Theme) -> u32 { t.accent }
 
 /// A button that destroys something: orange words, which start with a cross,
 /// inside an orange line. `ring` is a plate made before the button.
@@ -305,7 +299,7 @@ fn Sheet1.place(s: Sheet1, mut t: ovel.core.Tree, on: bool, x: f32, y: f32, w: f
     let _ = t.set_rect(s.back, x, y, w, h)
 }
 
-/// A button of a card: in the accent when `main`, else raised.
+/// A button of a card: the main action of it when `main`, else raised.
 fn flat_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, main: bool) -> u32 {
     let id = ovel.widgets.button(mut t, NONE, 0, theme, text, 80.0, 34.0).node_id
     t.set_face(id, ovel.core.FONT_STRONG)
@@ -314,8 +308,8 @@ fn flat_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, main:
 }
 
 fn dress(mut t: ovel.core.Tree, theme: ovel.visual.Theme, id: u32, main: bool) {
-    t.set_bg(id, if main { theme.accent } else { theme.surface_alt })
-    t.set_fg(id, if main { theme.accent_ink() } else { theme.text })
+    t.set_bg(id, if main { theme.main_fill() } else { theme.surface_alt })
+    t.set_fg(id, if main { theme.main_ink() } else { theme.text })
     t.set_radius(id, 8.0)
     t.set_sheen(id, theme.sheen)
 }

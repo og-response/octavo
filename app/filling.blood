@@ -61,33 +61,45 @@ const TEXT_SIZE: f64 = 12.0
 const DATE_SIZE: f64 = 11.0
 const WRITER_W: f32 = 260.0
 
+/// The rows of Fill and sign: how far the form is, the marks, the signature
+/// and initials as pictures, and whether it all becomes part of the page.
 fn Reader.fill_rows(r: Reader) -> Vec<Entry> {
-    let rows: Vec<Entry> = [
-        head("Fill in"),
-        putting(r, .Text, .Words, "Add text"),
-        putting(r, .Check, .Tick, "Check mark"),
-        putting(r, .Cross, .CrossMark, "Cross"),
-        putting(r, .Dot, .Round, "Dot"),
-        putting(r, .Line, .Rule, "Line"),
-        putting(r, .Draw, .Pen, "Draw freehand"),
-        putting(r, .Date, .Calendar, "Today's date"),
-        gap(),
-        head("Sign"),
-        putting(r, .Signature, .Signing, "Signature"),
-        keyed(.NewSignature(false), .Sheet, if r.signature is .Some(_) { "New signature…" } else { "Create signature…" }, "", true),
-        putting(r, .Initials, .Signing, "Initials"),
-        keyed(.NewSignature(true), .Sheet, if r.initials is .Some(_) { "New initials…" } else { "Create initials…" }, "", true),
-    ]
-    let saved = r.signature is .Some(_) || r.initials is .Some(_)
-    rows.push(keyed(.Forget, .Remove, "Forget the saved ones", if saved { "" } else { "None" }, saved))
+    let rows: Vec<Entry> = []
+    let (filled, boxes) = r.boxes_filled()
+    if boxes > 0 {
+        let far = head("$filled of $boxes boxes filled")
+        far.part = filled.to_f32() / boxes.to_f32()
+        rows.push(shaped(far, .Boxes, ""))
+        rows.push(shaped(keyed(.NextField, .Lines, "Next empty box", "", filled < boxes), .Wide, ""))
+    }
+    rows.push(head("Put on the page"))
+    rows.push(mark_tile(r, .Text, .Words, "Add text", "Text"))
+    rows.push(mark_tile(r, .Check, .Tick, "Check mark", "Check"))
+    rows.push(mark_tile(r, .Cross, .CrossMark, "Cross", "Cross"))
+    rows.push(mark_tile(r, .Dot, .Round, "Dot", "Dot"))
+    rows.push(mark_tile(r, .Line, .Rule, "Line", "Line"))
+    rows.push(mark_tile(r, .Draw, .Pen, "Draw freehand", "Draw"))
+    rows.push(mark_tile(r, .Date, .Calendar, "Today's date", "Date"))
     r.item_rows(mut rows)
     rows.push(gap())
-    rows.push(head("Finish"))
-    if !r.slots().is_empty() { rows.push(keyed(.NextField, .Lines, "Fill the form", "Tab", true)) }
-    let flat = keyed(.Flatten, if r.flatten { Sign.Tick } else { Sign.Round }, "Fix into page on save", if r.flatten { "On" } else { "Off" }, true)
+    for initials in [false, true] {
+        let name = if initials { "Initials" } else { "Signature" }
+        let there = if initials { r.initials is .Some(_) } else { r.signature is .Some(_) }
+        rows.push(shaped(keyed(.NewSignature(initials), .Blank, name, if there { "New…" } else { "Create…" }, true), .Link, ""))
+        rows.push(shaped(putting(r, if initials { Put.Initials } else { Put.Signature }, .Signing, name), .Picture, if initials { "No initials yet" } else { "No signature yet" }))
+    }
+    let saved = r.signature is .Some(_) || r.initials is .Some(_)
+    rows.push(keyed(.Forget, .Remove, "Forget the saved ones", if saved { "" } else { "None" }, saved))
+    rows.push(gap())
+    let flat = keyed(.Flatten, .Blank, "Fix into the page", "", true)
     flat.lit = r.flatten
-    rows.push(flat)
+    rows.push(shaped(flat, .Switch, "When the file is saved"))
     rows
+}
+
+/// The tile of a mark.
+fn mark_tile(r: Reader, put: Put, sign: Sign, label: str, short: str) -> Entry {
+    shaped(putting(r, put, sign, label), .Mark, short)
 }
 
 /// What can be done with the picked item.

@@ -49,6 +49,8 @@ enum Wish {
     ChooseInsert
     /// Open a web or mail address with the system.
     Follow(str)
+    /// Draw the picture of a kept signature, which `key` names.
+    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u8 }
     /// Keep a signature for the next run; no bytes forget it.
     Keep { initials: bool, bytes: Vec<u8> }
     /// Close the window: nothing would be lost.
@@ -194,6 +196,8 @@ struct Reader {
     signing: Option<Signing>
     signature: Option<Signature>
     initials: Option<Signature>
+    /// Their pictures in the card of Fill and sign.
+    samples: Vec<Sample>
     picture_for: Option<PictureFor>
     /// The picture that the next press puts down.
     picture: Option<Vec<u8>>
@@ -267,6 +271,25 @@ struct Reader {
     inserting: bool
     /// What was taken out leaves the file with the next save.
     removed: bool
+    /// What the header drew, whether the keys are in it, what it has under the
+    /// pointer, and whether that changed while it was drawn.
+    head: Drawn
+    head_keys: bool = false
+    head_hot: Option<Head> = .None
+    head_moved: bool = false
+    /// The first tab that shows.
+    tab_first: u64 = 0
+    /// The menu that is open, and what of it was drawn.
+    menu: Option<Drop> = .None
+    drop_rows: Vec<DropRow>
+    drop_panels: Vec<ovel.layout.Rect>
+    /// An export was written, and nothing changed since: the light is green.
+    exported: bool = false
+    /// The pictures on the faces of the tiles, from the first time one shows.
+    faces: Vec<u32> = []
+    /// The picture of the light, and what it is of.
+    glow_image: u32 = 0
+    glow_of: u64 = 0
 }
 
 @derive(Copy)
@@ -338,6 +361,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         signing: .None
         signature: .None
         initials: .None
+        samples: []
         picture_for: .None
         picture: .None
         fields: []
@@ -382,6 +406,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         new_link: .None
         inserting: false
         removed: false
+        head: Drawn { spots: [], names: [] }
+        drop_rows: []
+        drop_panels: []
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -432,7 +459,12 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     n.query.set_content(mut host.tree, r.n.query.content())
     n.tools.open = tool
     n.tools.scroll = tool_at
+    // Where the keys were in the header, to put them there again.
+    let kept: Option<Head> = .None
+    if r.head_keys { for s in r.head.spots { if r.n.head.is_focused(s.act) { kept = .Some(s.act) } } }
     r.n = n
+    r.head_keys = false
+    r.head_hot = .None
     r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
@@ -457,6 +489,14 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     r.settle(mut host)
     let _ = r.n.toc.scroll_to(mut host.tree, toc_at)
     r.n.toc.paint(mut host.tree)
+    r.draw_menu(mut host)
+    if kept is .Some(act) {
+        for _ in 0..r.head.spots.len() {
+            r.enter_head(false)
+            if r.n.head.is_focused(act) { break }
+        }
+        r.settle(mut host)
+    }
 }
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
@@ -497,6 +537,7 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.new_link = .None
     r.inserting = false
     r.removed = false
+    r.exported = false
     r.forget_lists()
     r.fields.clear()
     r.flatten = false
@@ -628,6 +669,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.proceed(mut host)
         }
         .Picture(result) => r.hear_picture(mut host, result)
+        .Sample { initials, key, picture } => r.show_sample(mut host, initials, key, move picture)
         .Blocks { page, stamp, list } => r.hear_blocks(page, stamp, move list)
         .Links { page, stamp, list } => r.hear_links(page, stamp, move list)
         .SavedWithRemains { path, why } => {

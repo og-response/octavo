@@ -154,7 +154,46 @@ fn Reader.next_field(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool
     for i in 0..n {
         if r.field_at == .Some(slots[i]) { next = (i + if back { n - 1 } else { 1 }) % n }
     }
-    let slot = slots[next]
+    r.go_to_box(mut host, slots[next])
+}
+
+/// Go to the first box after `field_at` that has nothing in it.
+fn Reader.next_empty(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let slots = r.slots()
+    let n = slots.len()
+    let from: u64 = 0
+    for i in 0..n { if r.field_at == .Some(slots[i]) { from = i + 1 } }
+    for i in 0..n {
+        let slot = slots[(from + i) % n]
+        if !r.is_empty_box(slot.field) { continue }
+        return r.go_to_box(mut host, slot)
+    }
+}
+
+/// Whether the field has nothing in it, as it will be.
+fn Reader.is_empty_box(r: Reader, field: u64) -> bool {
+    let f = r.fields[field].clone()
+    if f.kind is .List {
+        for v in r.chosen_values(f) { if !v.is_empty() { return false } }
+        return true
+    }
+    let value = r.pending_value(f.name) ?? f.value.clone()
+    value.is_empty() || value == "Off"
+}
+
+/// How many of the fields that can be filled are filled, and how many there are.
+fn Reader.boxes_filled(r: Reader) -> (u64, u64) {
+    let filled: u64 = 0
+    let all: u64 = 0
+    for i in 0..r.fields.len() {
+        if !fillable(r.fields[i]) { continue }
+        all += 1
+        if !r.is_empty_box(i) { filled += 1 }
+    }
+    (filled, all)
+}
+
+fn Reader.go_to_box(mut r: Reader, mut host: ovel.host.HeadlessHost, slot: BoxAt) {
     r.field_at = .Some(slot)
     let w = r.fields[slot.field].widgets[slot.widget]
     r.reveal(host, w.page, w.rect)
@@ -306,7 +345,7 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let wide = (bx - ax).max(180.0).min(ww - 8.0)
     let tall = shown.to_f32() * CHOICE_ROW + 8.0
     let x = ax.min(ww - wide - 4.0).max(4.0)
-    let y = if by + tall < wh { by + 2.0 } else { (ay - tall - 2.0).max(BAR) }
+    let y = if by + tall < r.view_bottom(host).min(wh) { by + 2.0 } else { (ay - tall - 2.0).max(BAR) }
     let theme = theme_of(r.dark)
     let _ = host.tree.set_rect(r.n.form.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
     let _ = host.tree.set_rect(r.n.form.back, x, y, wide, tall)

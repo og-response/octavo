@@ -1,0 +1,39 @@
+/// The five modes of the header: read, edit, sign, pages, export.
+namespace octavo_app
+
+const MODE_NAMES: [str; 5] = ["Read", "Edit", "Sign", "Pages", "Export"]
+const MODE_TIPS: [str; 5] = ["Read", "Edit PDF", "Fill and sign", "Organize pages", "Export PDF"]
+/// The one sign of the mode in a window too narrow for the names.
+const MODE_ICONS: [str; 5] = [I_BOOK, I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
+
+/// The mode that one is in.
+fn Reader.mode_at(r: Reader) -> u64 {
+    if r.organizing { return 3 }
+    match r.n.tools.open {
+        .Some(t) => match t {
+            .Edit => 1
+            .Fill => 2
+            .Export => 4
+            .Menu => 0
+        }
+        .None => 0
+    }
+}
+
+/// Go to mode `i`. The one that is lit goes back to reading.
+fn Reader.pick_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    if !r.has_pages() { return }
+    r.end_writing(mut host, true)
+    let was = r.mode_at()
+    if i == 3 { return if was == 3 { r.leave_organize(mut host, .None) } else { r.organize(mut host) } }
+    r.leave_organize(mut host, .None)
+    let tool: Option<Tool> = if i == was { .None } else {
+        match i {
+            1 => .Some(.Edit)
+            2 => .Some(.Fill)
+            4 => .Some(.Export)
+            _ => .None
+        }
+    }
+    r.show_tool(mut host, tool)
+}

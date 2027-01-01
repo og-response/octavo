@@ -40,7 +40,7 @@ fn Reader.come_nodes(r: Reader, group: u64) -> Vec<u32> {
         for a in [r.n.ask, r.n.erase] { for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel] { out.push(id) } }
     } else {
         let n = r.n.notice
-        for id in [n.edge, n.back, n.mark, n.text, n.show, n.shut.node, n.shut.icon] { out.push(id) }
+        for id in [n.frame.soft, n.frame.near.0, n.frame.near.1, n.back, n.mark, n.text, n.show, n.shut.node, n.shut.icon] { out.push(id) }
         for id in n.cells { out.push(id) }
     }
     out

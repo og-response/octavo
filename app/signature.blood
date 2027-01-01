@@ -160,7 +160,7 @@ fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
     let says = note(mut t, theme.text_muted)
     let warn = icon(mut t, NONE, 0, I_WARN, ICON, theme.danger)
     let use_it = ovel.widgets.button(mut t, NONE, 0, theme, "Use", 72.0, 34.0).node_id
-    t.set_fg(use_it, theme.accent_ink())
+    t.set_fg(use_it, theme.main_ink())
     let wipe = plain_button(mut t, theme, "Clear", 72.0)
     let cancel = plain_button(mut t, theme, "Cancel", 88.0)
     let n = SignNodes { dim, edge, back, head, track, base, tabs, pad, ink, name, choose, says, warn, use_it, wipe, cancel }

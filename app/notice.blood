@@ -22,7 +22,7 @@ struct Notice {
 }
 
 struct NoticeNodes {
-    edge: u32
+    frame: Float
     back: u32
     /// Eight pages that fill while something is written.
     cells: Vec<u32>
@@ -33,18 +33,18 @@ struct NoticeNodes {
 }
 
 fn notice_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> NoticeNodes {
-    let back = plate(mut t, theme.surface_alt, 0.0)
-    let edge = plate(mut t, theme.border, 0.0)
+    let frame = float_card(mut t, theme, bar_fill(theme), 16.0, true)
+    let back = frame.back
     let cells: Vec<u32> = []
     for _ in 0..8 { cells.push(plate(mut t, theme.text, 0.0)) }
     let mark = icon(mut t, NONE, 0, I_CHECK, ICON, theme.text)
     let text = note(mut t, theme.text)
     let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 104.0, 32.0).node_id
-    t.set_fg(show, theme.accent_ink())
+    t.set_fg(show, theme.main_ink())
     let shut = key(mut t, theme, I_CLOSE, "Dismiss")
-    for id in [edge, back, mark, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
+    for id in [mark, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
     for id in cells { t.set_visible(id, false) }
-    NoticeNodes { edge, back, cells, mark, text, show, shut }
+    NoticeNodes { frame, back, cells, mark, text, show, shut }
 }
 
 fn Reader.say(mut r: Reader, mood: Mood, text: str, move folder: Option<str>) {
@@ -55,27 +55,31 @@ fn Reader.say(mut r: Reader, mood: Mood, text: str, move folder: Option<str>) {
 fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let n = r.n.notice
     let on = r.notice is .Some(_)
-    for id in [n.edge, n.back, n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, on) }
+    if !on { n.frame.hide(mut host.tree) }
+    for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, on) }
     for id in n.cells { host.tree.set_visible(id, false) }
     let .Some(said) = r.notice else { return }
     // What the properties or the row of a block say already is not said twice.
     if (said.text == TEXT_HINT || said.text == LINKS_HINT) && (r.foot_tall(host) > 0.0 || r.block_row(host)) {
-        for id in [n.edge, n.back, n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
+        n.frame.hide(mut host.tree)
+        for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
         return
     }
     let folder = said.folder is .Some(_)
     host.tree.set_visible(n.show, folder)
     let (start, end) = (r.view_start(host), r.view_end(host))
     let theme = theme_of(r.dark)
-    let wide = (end - start).max(80.0)
+    let start = start + 12.0
+    let wide = (end - 12.0 - start).max(80.0)
+    let end = start + wide
     // The button goes under the words where they do not fit in one row.
     let words = text_box(host.tree, n.text, said.text).0
     let two = folder && 24.0 + words + 180.0 > wide
     let tall: f32 = if two { 88.0 } else { 48.0 }
-    let y = r.view_bottom(host) - tall
+    // It stands over the bar of the picked pages.
+    let y = if r.org_bar(host) is .Some((bar, _)) { bar.y - tall - 8.0 } else { r.view_bottom(host) - tall - 4.0 }
     let cy = y + 24.0
-    let _ = host.tree.set_rect(n.back, start, y, wide, tall)
-    let _ = host.tree.set_rect(n.edge, start, y, wide, 1.0)
+    n.frame.place(mut host.tree, start, y, wide, tall)
     let busy = said.mood == .Busy
     host.tree.set_visible(n.mark, !busy)
     if busy {
