@@ -1,0 +1,443 @@
+/// Reads a file that the library refuses, one that is locked or damaged, and
+/// writes it anew. The objects keep their numbers.
+namespace octavo
+
+/// Where a file keeps an object.
+@derive(Copy, Eq, Show)
+enum Place {
+    Free
+    /// Where it starts.
+    At(u64)
+    /// Inside another object, a stream, as its item `index`.
+    In { stream: u32, index: u64 }
+}
+
+/// What the cross-reference table of a file says.
+struct Table {
+    places: Map<u32, Place>
+    /// What the trailers say of the whole file, the newest first.
+    trailer: Vec<Entry>
+    /// Every section of it could be read.
+    whole: bool
+}
+
+/// The keys of a trailer that tell of the whole file.
+const FILE_KEYS: [str; 4] = ["Root", "Info", "ID", "Encrypt"]
+
+/// Sections of a table. Each save adds one or two.
+const MAX_SECTIONS: u64 = 20_000
+
+fn read_table(data: [u8]) -> Option<Table> {
+    let start = last_start(data)?
+    let t = Table { places: Map.new<u32, Place>(), trailer: [], whole: true }
+    let queue: Vec<u64> = [start]
+    let seen: Set<u64> = Set.new()
+    let i: u64 = 0
+    while i < queue.len() && i < MAX_SECTIONS {
+        let at = queue[i]
+        i += 1
+        if !seen.insert(at) { continue }
+        let .Some(dict) = t.section(data, at) else {
+            if i == 1 { return .None }
+            t.whole = false
+            continue
+        }
+        for key in ["XRefStm", "Prev"] {
+            if value_in(dict, key) is .Int(n) && n >= 0 { queue.push(n.to_u64()) }
+        }
+        for key in FILE_KEYS {
+            if has_key(dict, key) && !has_key(t.trailer, key) { t.trailer.push(entry_of(key, value_in(dict, key))) }
+        }
+    }
+    if has_key(t.trailer, "Root") { .Some(t) } else { .None }
+}
+
+/// The section of the table at `at`. What a newer one said stays.
+fn Table.section(mut t: Table, data: [u8], at: u64) -> Option<Vec<Entry>> {
+    if at >= data.len() { return .None }
+    let from = skip_blank(data, at)
+    if !data[from..].starts_with("xref") { return t.packed_section(data, at) }
+    let i = skip_blank(data, from + 4)
+    while digits(data, i) is .Some((first, a)) {
+        let (count, b) = digits(data, skip_blank(data, a))?
+        if first > pdf.MAX_XREF_SIZE || count > pdf.MAX_XREF_SIZE { return .None }
+        i = b
+        for k in 0..count {
+            let (offset, c) = digits(data, skip_blank(data, i))?
+            let (_, d) = digits(data, skip_blank(data, c))?
+            let kind = skip_blank(data, d)
+            if kind >= data.len() { return .None }
+            match data[kind] {
+                // Some writers mark a free number as an object at the start.
+                'n' => t.add(first + k, if offset == 0 { .Free } else { .At(offset) })
+                'f' => t.add(first + k, .Free)
+                _ => return .None
+            }
+            i = kind + 1
+        }
+        i = skip_blank(data, i)
+    }
+    if !data[i..].starts_with("trailer") { return .None }
+    let p = Parser { at: i + 7 }
+    if p.value(data, 0) is .Some(.Dict(d)) { .Some(d) } else { .None }
+}
+
+fn Table.add(mut t: Table, num: u64, place: Place) {
+    if num <= pdf.MAX_XREF_SIZE && !t.places.contains(num.to_u32()) { t.places.insert(num.to_u32(), place) }
+}
+
+/// A section that is a stream.
+fn Table.packed_section(mut t: Table, data: [u8], at: u64) -> Option<Vec<Entry>> {
+    let found = object_at(data, at, Map.new<u32, Place>())?
+    let .Stream(dict, raw) = found.value else { return .None }
+    if !is_name_value(value_in(dict, "Type"), "XRef") { return .None }
+    let rows = unpacked(dict, raw)?
+    let w: Vec<u64> = [small_int(v) for v in items_of(value_in(dict, "W"))]
+    if w.len() < 3 || w[0] > 8 || w[1] > 8 || w[2] > 8 || w[0] + w[1] + w[2] == 0 { return .None }
+    let index = [small_int(v) for v in items_of(value_in(dict, "Index"))]
+    if index.is_empty() { index = [0, small_int(value_in(dict, "Size"))] }
+    let i: u64 = 0
+    for part in 0..index.len() / 2 {
+        for k in 0..index[2 * part + 1] {
+            if i + w[0] + w[1] + w[2] > rows.len() { break }
+            let kind = if w[0] == 0 { 1 } else { big_end(rows, i, w[0]) }
+            let second = big_end(rows, i + w[0], w[1])
+            let third = big_end(rows, i + w[0] + w[1], w[2])
+            i += w[0] + w[1] + w[2]
+            let num = index[2 * part] + k
+            match kind {
+                1 => t.add(num, if second == 0 { .Free } else { .At(second) })
+                2 if second <= 0xFFFF_FFFF => t.add(num, .In { stream: second.to_u32(), index: third })
+                _ => t.add(num, .Free)
+            }
+        }
+    }
+    .Some(dict.clone())
+}
+
+/// A number that counts something, 0 for anything else.
+fn small_int(v: Value) -> u64 { if v is .Int(n) { std.num.min(std.num.max(n, 0), 0xFFFF_FFFF).to_u64() } else { 0 } }
+
+/// The number in `size` bytes from `at` on, the highest byte first.
+fn big_end(data: [u8], at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = (n << 8) | data[at + i].to_u64() }
+    n
+}
+
+/// The data of a stream without its filters, `.None` for a picture.
+fn unpacked(dict: [Entry], raw: [u8]) -> Option<Vec<u8>> {
+    let given = value_in(dict, "Filter")
+    let names: Vec<Value> = if given is .Name(_) { [given] } else { items_of(given) }
+    if names.len() > MAX_FILTERS { return .None }
+    let parms = value_in(dict, "DecodeParms")
+    let filters: Vec<Filter> = []
+    let predictors: Vec<Predictor> = []
+    for i in 0..names.len() {
+        let .Name(name) = names[i] else { return .None }
+        filters.push(filter_named(name)?)
+        let own = if parms is .Array(list) { if i < list.len() { entries_of(list[i]) } else { [] } } else { entries_of(parms) }
+        predictors.push(predictor_of(own))
+    }
+    let (bytes, coding) = undo_filters(raw, filters, predictors)
+    if coding is .Plain { .Some(bytes) } else { .None }
+}
+
+fn predictor_of(dict: [Entry]) -> Predictor {
+    let v = [1u64, 1, 8, 1, 1]
+    let keys = ["Predictor", "Colors", "BitsPerComponent", "Columns", "EarlyChange"]
+    for i in 0..v.len() { if has_key(dict, keys[i]) { v[i] = small_int(value_in(dict, keys[i])) } }
+    Predictor { kind: v[0], colors: v[1], bits: v[2], columns: v[3], early: v[4] != 0 }
+}
+
+/// An object that a search through the whole file met.
+@derive(Copy)
+struct Sight {
+    num: u32
+    at: u64
+    /// It holds other objects.
+    holds: bool
+}
+
+/// What is in a file, whatever its table says.
+struct Search {
+    sights: Vec<Sight>
+    places: Map<u32, Place>
+    trailer: Vec<Entry>
+}
+
+/// Where the header of the object starts whose word `obj` is at `word`.
+fn header_start(data: [u8], word: u64) -> Option<u64> {
+    let i = word
+    for _ in 0..2u64 {
+        let before = i
+        while i > 0 && is_space(data[i - 1]) { i -= 1 }
+        // The generation and the number have a space between them.
+        if before != word && before == i { return .None }
+        let end = i
+        while i > 0 && end - i < 10 && data[i - 1] >= '0' && data[i - 1] <= '9' { i -= 1 }
+        if i == end { return .None }
+    }
+    .Some(i)
+}
+
+/// Look through the whole file. A later object takes the place of an earlier
+/// one with its number, as the last save wrote it.
+fn search_file(data: [u8]) -> Search {
+    let n = data.len()
+    let f = Search { sights: [], places: Map.new<u32, Place>(), trailer: [] }
+    let stray: Option<Value> = .None
+    let i: u64 = 0
+    let object = std.bytes.find(data, 0, n, "obj")
+    let trailer = std.bytes.find(data, 0, n, "trailer")
+    // A file made to waste time may have values that all go on to its end.
+    let left = n * 16
+    while (object < n || trailer < n) && left > 0 {
+        if trailer < object {
+            let p = Parser { at: trailer + 7 }
+            if p.value(data, 0) is .Some(.Dict(d)) { f.take_trailer(d) }
+            i = std.num.max(p.at, trailer + 7)
+            left -= std.num.min(left, i - trailer)
+        } else {
+            i = object + 3
+            if header_start(data, object) is .Some(at) && object_at(data, at, f.places) is .Some(found) {
+                i = std.num.max(i, found.end)
+                left -= std.num.min(left, i - at)
+                let d = if found.value is .Stream(d, _) { d.clone() } else if found.value is .Dict(d) { d.clone() } else { [] }
+                let kind = value_in(d, "Type")
+                if is_name_value(kind, "XRef") {
+                    f.take_trailer(d)
+                } else if found.num.to_u64() <= pdf.MAX_XREF_SIZE {
+                    if is_name_value(value_in(d, "Filter"), "Standard") && has_key(d, "O") && has_key(d, "U") { stray = .Some(.Dict(d.clone())) }
+                    f.sights.push(Sight { num: found.num, at, holds: is_name_value(kind, "ObjStm") })
+                    f.places.insert(found.num, .At(at))
+                }
+            }
+        }
+        if object < i { object = std.bytes.find(data, i, n, "obj") }
+        if trailer < i { trailer = std.bytes.find(data, i, n, "trailer") }
+    }
+    // The trailer is gone, but not what tells that the file is locked.
+    if stray is .Some(v) && !has_key(f.trailer, "Encrypt") { f.trailer.push(entry_of("Encrypt", v.clone())) }
+    f
+}
+
+fn Search.take_trailer(mut f: Search, dict: [Entry]) {
+    for key in FILE_KEYS { if has_key(dict, key) { set_key(mut f.trailer, key, value_in(dict, key)) } }
+}
+
+struct Raw {
+    data: Vec<u8>
+    places: Map<u32, Place>
+    trailer: Vec<Entry>
+    /// The table of the file is as it must be.
+    sound: bool
+    /// What a search found when the table was of no use.
+    sights: Vec<Sight>
+    /// Objects that stand in place of those of the file.
+    over: Map<u32, Value>
+    /// Objects that are known of and cannot be read.
+    lost: u64
+}
+
+/// Objects whose place in the file holds something else.
+fn Table.misfits(t: Table, data: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for num in t.places.keys() {
+        let .Some(.At(at)) = t.places.lookup(num) else { continue }
+        let fits = if at < data.len() && header_at(data, at) is .Some((found, _, _)) { found == num } else { false }
+        if !fits { out.push(num) }
+    }
+    out
+}
+
+fn Raw.read(move data: Vec<u8>) -> Raw {
+    let table = read_table(data)
+    let header = std.bytes.find(data, 0, std.num.min(data.len(), 1024), "%PDF-")
+    if header > 0 && header < data.len() {
+        // The places may count from the header and not from the first byte.
+        let bad = if table is .Some(t) { t.misfits(data).len() } else { std.u64.MAX }
+        if bad > 0 {
+            let cut = data[header..].to_vec()
+            let other = read_table(cut)
+            if other is .Some(t) && t.misfits(cut).len() < bad {
+                table = other
+                data = cut
+            }
+        }
+    }
+    let over = Map.new<u32, Value>()
+    if table is .Some(t) && t.whole {
+        let bad = t.misfits(data)
+        if bad.is_empty() { return Raw { data, places: t.places, trailer: t.trailer, sound: true, sights: [], over, lost: 0 } }
+        let found = search_file(data)
+        let sound = true
+        for num in bad {
+            let place = found.places.lookup(num) ?? .Free
+            if place is .At(_) { sound = false }
+            t.places.insert(num, place)
+        }
+        return Raw { data, places: t.places, trailer: t.trailer, sound, sights: [], over, lost: 0 }
+    }
+    let Search { sights, places, trailer } = search_file(data)
+    Raw { data, places, trailer, sound: false, sights, over, lost: 0 }
+}
+
+/// The object `num` as the file has it, `.None` when it is not at a place of its own.
+fn Raw.found(r: Raw, num: u32) -> Option<Found> {
+    let .Some(.At(at)) = r.places.lookup(num) else { return .None }
+    let found = object_at(r.data, at, r.places)?
+    if found.num == num { .Some(found) } else { .None }
+}
+
+/// The object `num` of a file that is not locked.
+fn Raw.load(r: Raw, num: u32) -> Value {
+    if r.over.get_view(num) is .Some(v) { return v.to_owned() }
+    if r.found(num) is .Some(f) { f.value } else { .Null }
+}
+
+/// `v` with what its references stand for in their place.
+fn Raw.direct(r: Raw, v: Value, depth: u64) -> Value {
+    if depth > 8 { return .Null }
+    match v {
+        .Ref { num, .. } => r.direct(r.load(num), depth + 1)
+        .Array(items) => .Array([r.direct(item, depth + 1) for item in items])
+        .Dict(d) => .Dict([Entry { key: e.key.clone(), value: r.direct(e.value, depth + 1) } for e in d])
+        _ => v.clone()
+    }
+}
+
+/// An open stream of objects.
+struct Holder {
+    data: Vec<u8>
+    /// The number of each object, and where it starts.
+    items: Vec<(u32, u64)>
+}
+
+fn Raw.holder(r: Raw, t: AesTables, lock: Lock, num: u32) -> Option<Holder> {
+    let found = r.found(num)?
+    let .Stream(dict, body) = lock.turned(t, mut Turn { num, gen: found.gen, sealing: false }, found.value) else { return .None }
+    let data = unpacked(dict, body)?
+    let first = small_int(value_in(dict, "First"))
+    let items: Vec<(u32, u64)> = []
+    let i: u64 = 0
+    for _ in 0..small_int(value_in(dict, "N")) {
+        let .Some((own, a)) = digits(data, skip_blank(data, i)) else { break }
+        let .Some((at, b)) = digits(data, skip_blank(data, a)) else { break }
+        i = b
+        items.push((std.num.min(own, 0xFFFF_FFFF).to_u32(), std.num.min(first + at, data.len())))
+    }
+    .Some(Holder { data, items })
+}
+
+/// Add the objects inside streams to what a search found. The one that was
+/// written last counts.
+fn Raw.find_held(mut r: Raw, t: AesTables, lock: Lock) {
+    let sights = std.mem.take(mut r.sights)
+    let written: Map<u32, u64> = Map.new()
+    for s in sights { written.insert(s.num, s.at) }
+    for s in sights {
+        if !s.holds || written.lookup(s.num) != .Some(s.at) { continue }
+        let .Some(h) = r.holder(t, lock, s.num) else {
+            r.lost += 1
+            continue
+        }
+        for i in 0..h.items.len() {
+            let (num, _) = h.items[i]
+            if num.to_u64() > pdf.MAX_XREF_SIZE || (written.lookup(num) ?? 0) > s.at { continue }
+            written.insert(num, s.at)
+            r.places.insert(num, .In { stream: s.num, index: i })
+        }
+    }
+}
+
+/// The whole file written anew: `lock` taken off it, or put on it.
+fn Raw.written(mut r: Raw, t: AesTables, lock: Lock, sealing: bool) -> Vec<u8> fails { EditError } {
+    let out = std.bytes.Bytes.with_capacity(r.data.len() + r.data.len() / 8 + 4096)
+    let header = std.bytes.find(r.data, 0, std.num.min(r.data.len(), 1024), "%PDF-") + 5
+    let named = header + 3 <= r.data.len() && r.data[header] >= '1' && r.data[header] <= '9' && r.data[header + 1] == '.' && r.data[header + 2] >= '0' && r.data[header + 2] <= '9'
+    out.push_str("%PDF-")
+    if named { out.push_bytes(r.data[header..header + 3]) } else { out.push_str("1.7") }
+    out.push_bytes([0x0Au8, 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A])
+    // The lock itself is no part of the document.
+    let own = if value_in(r.trailer, "Encrypt") is .Ref { num, .. } { num } else { 0u32 }
+    let nums = r.places.keys()
+    for num in r.over.keys() { if !r.places.contains(num) { nums.push(num) } }
+    nums.sort()
+    let rows: Vec<Row> = []
+    let held: Map<u32, Vec<(u32, u64)>> = Map.new()
+    let left = r.data.len() * 16 + 1_000_000
+    for num in nums {
+        if num == 0 || num == own { continue }
+        if out.len() > pdf.MAX_FILE_SIZE || left == 0 { fail refused("the new file would be too large") }
+        let (gen, value): (u16, Value) = if r.over.get_view(num) is .Some(v) {
+            (0, v.to_owned())
+        } else if r.places.lookup(num) is .Some(.In { stream, index }) {
+            let list = held.remove(stream) ?? []
+            list.push((num, index))
+            held.insert(stream, list)
+            continue
+        } else if r.found(num) is .Some(f) {
+            left -= std.num.min(left, f.end - std.num.min(f.end, r.start_of(num)))
+            (f.gen, f.value)
+        } else {
+            continue
+        }
+        if value is .Stream(d, _) {
+            let kind = value_in(d, "Type")
+            if is_name_value(kind, "XRef") || is_name_value(kind, "ObjStm") { continue }
+        }
+        rows.push(Row { num, gen, at: out.len() })
+        push_object(mut out, num, gen, lock.turned(t, mut Turn { num, gen, sealing }, value))
+    }
+    let streams = held.keys()
+    streams.sort()
+    for stream in streams {
+        let list = held.remove(stream) ?? []
+        // The lock is on the stream as a whole.
+        let .Some(h) = r.holder(t, lock, stream) else {
+            r.lost += list.len()
+            continue
+        }
+        for (num, index) in list {
+            if out.len() > pdf.MAX_FILE_SIZE { fail refused("the new file would be too large") }
+            let at: Option<u64> = .None
+            if index < h.items.len() && h.items[index].0 == num {
+                at = .Some(h.items[index].1)
+            } else {
+                for (other, start) in h.items { if other == num { at = .Some(start) } }
+            }
+            let .Some(start) = at else {
+                r.lost += 1
+                continue
+            }
+            let p = Parser { at: start }
+            rows.push(Row { num, gen: 0, at: out.len() })
+            push_object(mut out, num, 0, p.value(h.data, 0) ?? .Null)
+        }
+    }
+    rows.sort_by { a, b => a.num.cmp(b.num) }
+    let size = if rows.is_empty() { 1u32 } else { rows[rows.len() - 1].num + 1 }
+    let trailer: Vec<Entry> = []
+    for key in ["Root", "Info", "ID"] { if has_key(r.trailer, key) { trailer.push(entry_of(key, value_in(r.trailer, key))) } }
+    if sealing {
+        rows.push(Row { num: size, gen: 0, at: out.len() })
+        push_object(mut out, size, 0, .Dict(lock.dict.clone()))
+        size += 1
+        trailer.push(entry_of("Encrypt", ref_value(size - 1)))
+        // A part of the key, which a new file would not have.
+        if !(lock.id is .Null) { set_key(mut trailer, "ID", lock.id.clone()) }
+    }
+    trailer.push(entry_of("Size", .Int(size.to_i64())))
+    let all: Vec<Row> = [Row { num: 0, gen: 65535, at: 0 }]
+    for row in rows { all.push(row) }
+    let table_at = out.len()
+    push_table(mut out, all)
+    out.push_str("trailer\n")
+    write_dict(mut out, trailer, .None)
+    out.push_byte('\n')
+    push_end(mut out, table_at)
+    out.into_vec()
+}
+
+fn Raw.start_of(r: Raw, num: u32) -> u64 { if r.places.lookup(num) is .Some(.At(at)) { at } else { 0 } }

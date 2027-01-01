@@ -1,0 +1,338 @@
+/// The lock that a password puts on a PDF: how its key is found, and how the
+/// strings and streams of the file are opened and locked again with it.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+enum Method {
+    Plain
+    Rc4
+    Aes
+}
+
+/// The key of a file with all that is needed to lock it the same way again.
+pub struct Lock {
+    priv key: Vec<u8>
+    /// The key is used as it is, and not mixed with the number of each object.
+    priv strong: bool
+    priv strings: Method
+    priv streams: Method
+    priv files: Method
+    /// Methods by the names that single streams call them.
+    priv named: Vec<(Vec<u8>, Method)>
+    /// What describes the document is locked too.
+    priv metadata: bool
+    /// The dictionary of the lock, as the file had it.
+    priv dict: Vec<Entry>
+    priv id: Value
+}
+
+/// Why a file is not open yet.
+@derive(Eq, Show)
+pub enum NotReady {
+    Unreadable { reason: str }
+    /// It needs a password, and `wrong` tells that another one was given.
+    Locked { wrong: bool }
+}
+
+/// The object that is opened or locked.
+@derive(Copy)
+struct Turn {
+    num: u32
+    gen: u16
+    sealing: bool
+    /// Strings and streams of it that are done.
+    count: u32 = 0
+}
+
+/// What makes a short password as long as the lock needs.
+const PADDING: [u8; 32] = [
+    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A
+]
+
+/// The longest password of the newest locks.
+const MAX_PASSWORD: u64 = 127
+
+/// No lock: everything stays as it is.
+fn Lock.none() -> Lock {
+    Lock { key: [], strong: false, strings: .Plain, streams: .Plain, files: .Plain, named: [], metadata: true, dict: [], id: .Null }
+}
+
+fn cannot_open(what: str) -> NotReady { NotReady.Unreadable { reason: "Octavo can't read this yet: it is locked $what" } }
+
+/// Find the key. An empty password is tried too: many files are locked so
+/// that anyone can read them, but not change them.
+fn Lock.open(t: AesTables, move dict: Vec<Entry>, move id: Value, password: str) -> Lock fails { NotReady } {
+    if !is_name_value(value_in(dict, "Filter"), "Standard") { fail cannot_open("with a certificate, and not with a password") }
+    let version = small_int(value_in(dict, "V"))
+    let revision = small_int(value_in(dict, "R"))
+    let known = (version == 1 || version == 2) && (revision == 2 || revision == 3) || version == 4 && revision == 4 || version == 5 && (revision == 5 || revision == 6)
+    if !known { fail cannot_open("in an unknown way (version $version, revision $revision)") }
+    let l = Lock { key: [], strong: version == 5, strings: .Rc4, streams: .Rc4, files: .Rc4, named: [], metadata: true, dict, id }
+    if version >= 4 {
+        l.metadata = !(value_in(l.dict, "EncryptMetadata") is .Bool(false))
+        for filter in entries_of(value_in(l.dict, "CF")) {
+            let way = value_in(entries_of(filter.value), "CFM")
+            let method = if is_name_value(way, "V2") { Method.Rc4 } else if is_name_value(way, "AESV2") || is_name_value(way, "AESV3") { Method.Aes } else if way is .Null || is_name_value(way, "None") { Method.Plain } else {
+                fail cannot_open("in an unknown way")
+            }
+            l.named.push((filter.key.clone(), method))
+        }
+        l.strings = l.method_named(value_in(l.dict, "StrF"))
+        l.streams = l.method_named(value_in(l.dict, "StmF"))
+        l.files = if has_key(l.dict, "EFF") { l.method_named(value_in(l.dict, "EFF")) } else { l.streams }
+    }
+    let (o, u) = (bytes_in(l.dict, "O"), bytes_in(l.dict, "U"))
+    let least: u64 = if l.strong { 48 } else { 32 }
+    if o.len() < least || u.len() < least { fail NotReady.Unreadable { reason: "It is damaged: its lock is not complete" } }
+    for given in spellings(password, l.strong) {
+        let key = if l.strong { l.new_key(t, given, o[..48], u[..48], revision) } else { l.old_key(given, o[..32], u[..32], version, revision) }
+        if key is .Some(k) {
+            l.key = k
+            return l
+        }
+    }
+    fail NotReady.Locked { wrong: !password.is_empty() }
+}
+
+fn bytes_in(dict: [Entry], key: str) -> Vec<u8> { if value_in(dict, key) is .Str(s) { s.clone() } else { [] } }
+
+fn Lock.method_named(l: Lock, name: Value) -> Method {
+    for (own, method) in l.named { if is_name_value(name, own) { return method } }
+    .Plain
+}
+
+/// The bytes that a password may stand for, the empty one last.
+fn spellings(password: str, strong: bool) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if !password.is_empty() {
+        let plain = std.bytes.of_str(password)
+        if strong {
+            out.push(plain[..std.num.min(plain.len(), MAX_PASSWORD)].to_vec())
+        } else {
+            // The old locks know only the encoding of text strings, but some programs use UTF-8.
+            if doc_bytes(password) is .Some(b) { out.push(move b) }
+            out.push(plain.clone())
+        }
+    }
+    out.push([])
+    out
+}
+
+/// `text` in the encoding of text strings, `.None` when that lacks a character.
+fn doc_bytes(text: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    for c in text.chars() {
+        let code: u32 = c
+        let found: Option<u8> = .None
+        for b in 0..256u32 { if doc_encoding(b.to_u8()) == code { found = .Some(b.to_u8()) } }
+        out.push(found?)
+    }
+    .Some(out)
+}
+
+fn padded(password: [u8]) -> Vec<u8> {
+    let out = password[..std.num.min(password.len(), 32)].to_vec()
+    out.push_bytes(PADDING[..32 - out.len()])
+    out
+}
+
+/// The key of a lock up to revision 4, when `password` is that of the user or
+/// that of the owner.
+fn Lock.old_key(l: Lock, password: [u8], o: [u8], u: [u8], version: u64, revision: u64) -> Option<Vec<u8>> {
+    let said = small_int(value_in(l.dict, "Length")) / 8
+    let sizes: Vec<u64> = []
+    if version == 1 { sizes.push(5) }
+    if version == 4 { sizes.push(16) }
+    if version != 1 { sizes.push(if said >= 5 && said <= 16 { said } else { 5 }) }
+    for size in sizes {
+        if l.user_key(padded(password), o, u, size, revision) is .Some(key) { return .Some(key) }
+        // The password of the owner opens that of the user.
+        let h = std.crypto.md5(padded(password)).to_vec()
+        if revision >= 3 { for _ in 0..50u64 { h = std.crypto.md5(h).to_vec() } }
+        let user = o.to_vec()
+        for i in 0..(if revision == 2 { 1u32 } else { 20 }) {
+            let step = if revision == 2 { 0u32 } else { 19 - i }
+            user = rc4([b ^ step.to_u8() for b in h[..size]], user)
+        }
+        if l.user_key(user, o, u, size, revision) is .Some(key) { return .Some(key) }
+    }
+    .None
+}
+
+fn Lock.user_key(l: Lock, password: [u8], o: [u8], u: [u8], size: u64, revision: u64) -> Option<Vec<u8>> {
+    let id = if l.id is .Array(items) && !items.is_empty() && items[0] is .Str(s) { s.clone() } else { [] }
+    let rights: i64 = if value_in(l.dict, "P") is .Int(n) { n } else { 0 }
+    let seed = password.to_vec()
+    seed.push_bytes(o)
+    seed.push_u32_le(rights.to_u32())
+    seed.push_bytes(id)
+    if revision >= 4 && !l.metadata { seed.push_bytes([0xFFu8, 0xFF, 0xFF, 0xFF]) }
+    let h = std.crypto.md5(seed).to_vec()
+    if revision >= 3 { for _ in 0..50u64 { h = std.crypto.md5(h[..size]).to_vec() } }
+    let key = h[..size].to_vec()
+    // The file holds what the right key makes of something known.
+    if revision == 2 { return if rc4(key, PADDING).view_of().eq(u) { .Some(key) } else { .None } }
+    let known = PADDING.to_vec()
+    known.push_bytes(id)
+    let mark = std.crypto.md5(known).to_vec()
+    for i in 0..20u32 { mark = rc4([b ^ i.to_u8() for b in key], mark) }
+    if mark.view_of().eq(u[..16]) { .Some(key) } else { .None }
+}
+
+/// The key of a lock of revision 5 or 6.
+fn Lock.new_key(l: Lock, t: AesTables, password: [u8], o: [u8], u: [u8], revision: u64) -> Option<Vec<u8>> {
+    let none: [u8] = o[..0]
+    for (mark, coded, more) in [(u, "UE", none), (o, "OE", u)] {
+        if !long_hash(t, password, mark[32..40], more, revision).view_of().eq(mark[..32]) { continue }
+        let held = bytes_in(l.dict, coded)
+        if held.len() < 32 { return .None }
+        let key = t.key(long_hash(t, password, mark[40..48], more, revision))
+        let start: [u8; 16] = [0; 16]
+        return .Some(t.decode(key, held[..32], start))
+    }
+    .None
+}
+
+fn long_hash(t: AesTables, password: [u8], salt: [u8], more: [u8], revision: u64) -> Vec<u8> {
+    let seed = password.to_vec()
+    seed.push_bytes(salt)
+    seed.push_bytes(more)
+    let k = std.crypto.sha256(seed).to_vec()
+    if revision == 5 { return k }
+    let i: u64 = 0
+    let last: u64 = 0
+    while i < 64 || last > i - 32 {
+        let round = password.to_vec()
+        round.push_bytes(k)
+        round.push_bytes(more)
+        let many = Vec.with_capacity<u8>(round.len() * 64)
+        for _ in 0..64u64 { many.push_bytes(round) }
+        let e = t.code(t.key(k[..16]), many, k[16..32])
+        let sum: u64 = 0
+        for b in e[..16] { sum += b.to_u64() }
+        k = match sum % 3 {
+            0 => std.crypto.sha256(e).to_vec()
+            1 => std.crypto.sha384(e).to_vec()
+            _ => std.crypto.sha512(e).to_vec()
+        }
+        last = e[e.len() - 1].to_u64()
+        i += 1
+    }
+    k.truncate(32)
+    k
+}
+
+/// The key of one object.
+fn Lock.object_key(l: Lock, turn: Turn, aes: bool) -> Vec<u8> {
+    if l.strong { return l.key.clone() }
+    let seed = l.key.clone()
+    for b in [turn.num.to_u8(), (turn.num >> 8).to_u8(), (turn.num >> 16).to_u8(), turn.gen.to_u8(), (turn.gen >> 8).to_u8()] { seed.push(b) }
+    if aes { seed.push_bytes("sAlT") }
+    let h = std.crypto.md5(seed).to_vec()
+    h.truncate(std.num.min(l.key.len() + 5, 16))
+    h
+}
+
+fn Lock.bytes(l: Lock, t: AesTables, mut turn: Turn, method: Method, data: [u8]) -> Vec<u8> {
+    turn.count += 1
+    if method is .Plain { return data.to_vec() }
+    let key = l.object_key(turn, method is .Aes)
+    if method is .Rc4 { return rc4(key, data) }
+    if !turn.sealing {
+        // The first block only starts the chain.
+        if data.len() < 32 { return [] }
+        let out = t.decode(t.key(key), data[16..], data[..16])
+        let extra = out[out.len() - 1].to_u64()
+        if extra >= 1 && extra <= 16 { out.truncate(out.len() - extra) }
+        return out
+    }
+    // The start must differ from that of any other data under this key, and is
+    // therefore made of the key, the place and the data.
+    let seed = Vec.with_capacity<u8>(data.len() + 48)
+    seed.push_bytes(l.key)
+    seed.push_u32_le(turn.num)
+    seed.push_u32_le(turn.gen.to_u32())
+    seed.push_u32_le(turn.count)
+    seed.push_bytes(data)
+    let start = std.crypto.sha256(seed)
+    let full = Vec.with_capacity<u8>(data.len() + 16)
+    full.push_bytes(data)
+    let extra = 16 - data.len() % 16
+    for _ in 0..extra { full.push(extra.to_u8()) }
+    let out = start[..16].to_vec()
+    out.push_bytes(t.code(t.key(key), full, start[..16]))
+    out
+}
+
+/// How the data of a stream is locked.
+fn Lock.method_of(l: Lock, dict: [Entry]) -> Method {
+    let kind = value_in(dict, "Type")
+    if is_name_value(kind, "XRef") || !l.metadata && is_name_value(kind, "Metadata") { return .Plain }
+    let filter = value_in(dict, "Filter")
+    let parms = value_in(dict, "DecodeParms")
+    if filter is .Array(names) && !names.is_empty() {
+        filter = names[0].clone()
+        if parms is .Array(list) { parms = if list.is_empty() { .Null } else { list[0].clone() } }
+    }
+    if l.strong || !l.named.is_empty() {
+        if is_name_value(filter, "Crypt") { return l.method_named(value_in(entries_of(parms), "Name")) }
+    }
+    if is_name_value(kind, "EmbeddedFile") { l.files } else { l.streams }
+}
+
+/// An object with its strings and streams opened, or locked.
+fn Lock.turned(l: Lock, t: AesTables, mut turn: Turn, v: Value) -> Value {
+    if l.key.is_empty() { return v.clone() }
+    match v {
+        .Str(s) => .Str(l.bytes(t, mut turn, l.strings, s))
+        .Array(items) => {
+            let out: Vec<Value> = []
+            for item in items { out.push(l.turned(t, mut turn, item)) }
+            .Array(out)
+        }
+        .Dict(d) => .Dict(l.turned_entries(t, mut turn, d))
+        .Stream(d, data) => {
+            let method = l.method_of(d)
+            if is_name_value(value_in(d, "Type"), "XRef") { return v.clone() }
+            let body = l.bytes(t, mut turn, method, data)
+            .Stream(l.turned_entries(t, mut turn, d), body)
+        }
+        _ => v.clone()
+    }
+}
+
+fn Lock.turned_entries(l: Lock, t: AesTables, mut turn: Turn, d: [Entry]) -> Vec<Entry> {
+    // A signature covers its own bytes as they stand in the file, so it is never locked.
+    let signature = has_key(d, "ByteRange")
+    let out: Vec<Entry> = []
+    for e in d {
+        let value = if signature && e.key.view_of().eq("Contents") { e.value.clone() } else { l.turned(t, mut turn, e.value) }
+        out.push(Entry { key: e.key.clone(), value })
+    }
+    out
+}
+
+/// Lock `plain` as the file was that the lock is from. Everything in it is
+/// written anew under the same numbers.
+pub fn Lock.seal(l: Lock, plain: [u8]) -> Vec<u8> fails { EditError } {
+    let t = AesTables.new()
+    let .Some(pages) = page_numbers(plain) else { fail refused("the changed file cannot be read, and is not locked again") }
+    let r = Raw.read(plain.to_vec())
+    if !r.sound { fail refused("the changed file is damaged, and is not locked again") }
+    let out = r.written(t, l, true)?
+    // A file that the password no longer opens must never take the place of a good one.
+    let back = Raw.read(out.clone())
+    let opened = back.written(t, l, false)?
+    if page_numbers(opened) != .Some(pages) || r.lost > 0 || back.lost > 0 { fail refused("the locked file would lose pages") }
+    out
+}
+
+/// The numbers of the pages as a reader finds them.
+fn page_numbers(data: [u8]) -> Option<Vec<u32>> {
+    let opened = try pdf.parse_doc(data)
+    let .Ok(doc) = opened else { return .None }
+    let listed = try pdf.collect_pages(data, mut doc)
+    let .Ok(pages) = listed else { return .None }
+    .Some([p.obj_num for p in pages])
+}

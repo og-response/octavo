@@ -1,0 +1,36 @@
+namespace octavo
+
+/// Bytes written as hexadecimal digits.
+fn unhex(digits: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_string(digits, .Hex { start: 0, end: digits.len() }, mut out)
+    out
+}
+
+test "RC4 gives the published results" {
+    assert rc4("Key", "Plaintext") == unhex("BBF316E8D940AF0AD3")
+    assert rc4("Wiki", "pedia") == unhex("1021BF0420")
+    assert rc4("Secret", rc4("Secret", "Attack at dawn")) == std.bytes.of_str("Attack at dawn")
+}
+
+test "AES gives the published results for one block" {
+    let t = AesTables.new()
+    let zero: [u8; 16] = [0; 16]
+    let plain = unhex("00112233445566778899aabbccddeeff")
+    let short = t.key(unhex("000102030405060708090a0b0c0d0e0f"))
+    let long = t.key(unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    assert t.code(short, plain, zero) == unhex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    assert t.code(long, plain, zero) == unhex("8ea2b7ca516745bfeafc49904b496089")
+    assert t.decode(short, unhex("69c4e0d86a7b0430d8cdb78070b4c55a"), zero) == plain
+    assert t.decode(long, unhex("8ea2b7ca516745bfeafc49904b496089"), zero) == plain
+}
+
+test "AES blocks hang together" {
+    let t = AesTables.new()
+    let k = t.key(unhex("2b7e151628aed2a6abf7158809cf4f3c"))
+    let start = unhex("000102030405060708090a0b0c0d0e0f")
+    let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+    let coded = t.code(k, plain, start)
+    assert coded == unhex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2")
+    assert t.decode(k, coded, start) == plain
+}

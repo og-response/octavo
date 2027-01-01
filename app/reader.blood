@@ -15,6 +15,8 @@ enum Wish {
     WindowMin
     WindowMax
     Open(str)
+    /// Open a locked file.
+    Unlock { path: str, password: str }
     /// These pictures. `taken` counts the ones it had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
     Read(Vec<u64>)
@@ -259,6 +261,8 @@ struct Reader {
     /// The dialog that is open, and a drawn link that waits for one.
     dialog: Option<Dialog>
     new_link: Option<NewLink>
+    /// The password that is typed. Its field has only dots.
+    secret: str = ""
     /// The dialog of the system was asked for a file to insert.
     inserting: bool
     /// What was taken out leaves the file with the next save.
@@ -489,6 +493,7 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.org_drag = .None
     r.mode = .Read
     r.dialog = .None
+    r.secret = ""
     r.new_link = .None
     r.inserting = false
     r.removed = false
@@ -552,11 +557,11 @@ fn Reader.free_slot(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
 /// Take what the worker tells.
 fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told) {
     if told is .Drawn { .. } { r.taken += 1 }
-    if told is .Opened { .. } || told is .Failed { .. } { r.waits -= 1 }
+    if told is .Opened { .. } || told is .Failed { .. } || told is .NeedsPassword { .. } { r.waits -= 1 }
     // Before the last file is open, all that comes is from the ones that were left.
     if r.waits > 0 { return }
     match told {
-        .Opened { sizes, title, fields, .. } => {
+        .Opened { sizes, title, fields, repaired, lost, .. } => {
             r.fields = fields.clone()
             r.sheets = Sheets.new(move sizes)
             r.state = .Pages
@@ -573,7 +578,13 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             // wide page further down makes the document wider than that.
             let (w, _) = r.view_size(host)
             r.scroll_to(host, (r.sheets.width() - w) / 2.0, 0.0)
+            if lost > 0 {
+                r.say(.Bad, "${r.name} is damaged, and parts of it could not be read", .None)
+            } else if repaired {
+                r.say(.Done, "${r.name} was damaged and is repaired here. Save as writes the repaired file", .None)
+            }
         }
+        .NeedsPassword { path, wrong } => r.ask_password(mut host, path, wrong)
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
         .Thumb { want, picture } => {

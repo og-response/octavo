@@ -29,6 +29,7 @@ fn pump(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Wish
         for wish in std.mem.take(mut r.wishes) {
             let ask: Option<Ask> = match wish {
                 .Open(path) => .Some(.Open(path.clone()))
+                .Unlock { path, password } => .Some(.Unlock { path: path.clone(), password: password.clone() })
                 .Blocks(page) => .Some(.Blocks(page))
                 .Links(page) => .Some(.Links(page))
                 .Change(c) => .Some(.Change(c.clone()))

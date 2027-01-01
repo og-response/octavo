@@ -1,0 +1,180 @@
+/// The ciphers of locked PDFs: RC4, and AES in blocks that hang together (CBC).
+namespace octavo
+
+/// RC4 turns data into its coded form and back alike.
+fn rc4(key: [u8], data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    if key.is_empty() { return data.to_vec() }
+    let s: [u32; 256] = [0; 256]
+    for i in 0..256u64 { s[i] = i.to_u32() }
+    let j: u32 = 0
+    for i in 0..256u64 {
+        j = (j + s[i] + key[i % key.len()].to_u32()) & 255
+        let held = s[i]
+        s[i] = s[j.to_u64()]
+        s[j.to_u64()] = held
+    }
+    let i: u32 = 0
+    j = 0
+    for b in data {
+        i = (i + 1) & 255
+        let a = s[i.to_u64()]
+        j = (j + a) & 255
+        let c = s[j.to_u64()]
+        s[i.to_u64()] = c
+        s[j.to_u64()] = a
+        out.push(b ^ s[((a + c) & 255).to_u64()].to_u8())
+    }
+    out
+}
+
+/// What every key of AES uses, worked out once.
+struct AesTables {
+    box: [u8; 256]
+    back: [u8; 256]
+    /// One byte through the box and the mixing of columns, and the way back.
+    mix: [u32; 256]
+    unmix: [u32; 256]
+}
+
+/// The keys of the rounds, for both ways.
+struct AesKey {
+    rounds: u64
+    coding: [u32; 60]
+    decoding: [u32; 60]
+}
+
+fn turned(x: u32, bits: u32) -> u32 { (x >> bits) | (x << (32 - bits)) }
+
+/// Twice `x` in the field of AES.
+fn doubled(x: u32) -> u32 { ((x << 1) ^ (if x & 0x80 != 0 { 0x1B } else { 0 })) & 0xFF }
+
+fn AesTables.new() -> AesTables {
+    let t = AesTables { box: [0; 256], back: [0; 256], mix: [0; 256], unmix: [0; 256] }
+    // `p` goes through every number but 0, and `q` is always 1 / p.
+    let p: u32 = 1
+    let q: u32 = 1
+    for _ in 0..255u64 {
+        p = p ^ doubled(p)
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        q &= 0xFF
+        if q & 0x80 != 0 { q ^= 0x09 }
+        let twice = q | (q << 8)
+        let s = (q ^ (twice >> 7) ^ (twice >> 6) ^ (twice >> 5) ^ (twice >> 4)) & 0xFF ^ 0x63
+        t.box[p.to_u64()] = s.to_u8()
+    }
+    t.box[0] = 0x63
+    for i in 0..256u64 {
+        let s = t.box[i].to_u32()
+        t.back[s.to_u64()] = i.to_u8()
+        let s2 = doubled(s)
+        t.mix[i] = (s2 << 24) | (s << 16) | (s << 8) | (s2 ^ s)
+        let x = i.to_u32()
+        let x2 = doubled(x)
+        let x4 = doubled(x2)
+        let x8 = doubled(x4)
+        t.unmix[s.to_u64()] = ((x8 ^ x4 ^ x2) << 24) | ((x8 ^ x) << 16) | ((x8 ^ x4 ^ x) << 8) | (x8 ^ x2 ^ x)
+    }
+    t
+}
+
+fn AesTables.boxed(t: AesTables, w: u32) -> u32 {
+    (t.box[(w >> 24).to_u64()].to_u32() << 24) | (t.box[((w >> 16) & 255).to_u64()].to_u32() << 16) | (t.box[((w >> 8) & 255).to_u64()].to_u32() << 8) | t.box[(w & 255).to_u64()].to_u32()
+}
+
+/// The keys of the rounds for a key of 16 or 32 bytes.
+fn AesTables.key(t: AesTables, key: [u8]) -> AesKey {
+    let n = key.len() / 4
+    let rounds = n + 6
+    let k = AesKey { rounds, coding: [0; 60], decoding: [0; 60] }
+    let total = 4 * (rounds + 1)
+    let round: u32 = 1
+    for i in 0..total {
+        if i < n {
+            k.coding[i] = std.bytes.load_u32_be(key, 4 * i)
+            continue
+        }
+        let w = k.coding[i - 1]
+        if i % n == 0 {
+            w = t.boxed(turned(w, 24)) ^ (round << 24)
+            round = doubled(round)
+        } else if n > 6 && i % n == 4 {
+            w = t.boxed(w)
+        }
+        k.coding[i] = k.coding[i - n] ^ w
+    }
+    for r in 0..=rounds {
+        for c in 0..4u64 {
+            let w = k.coding[4 * (rounds - r) + c]
+            k.decoding[4 * r + c] = if r == 0 || r == rounds { w } else {
+                t.unmix[t.box[(w >> 24).to_u64()].to_u64()] ^ turned(t.unmix[t.box[((w >> 16) & 255).to_u64()].to_u64()], 8) ^ turned(t.unmix[t.box[((w >> 8) & 255).to_u64()].to_u64()], 16) ^ turned(t.unmix[t.box[(w & 255).to_u64()].to_u64()], 24)
+            }
+        }
+    }
+    k
+}
+
+fn mixed(t: [u32; 256], a: u32, b: u32, c: u32, d: u32) -> u32 {
+    t[(a >> 24).to_u64()] ^ turned(t[((b >> 16) & 255).to_u64()], 8) ^ turned(t[((c >> 8) & 255).to_u64()], 16) ^ turned(t[(d & 255).to_u64()], 24)
+}
+
+fn joined(t: [u8; 256], a: u32, b: u32, c: u32, d: u32) -> u32 {
+    (t[(a >> 24).to_u64()].to_u32() << 24) | (t[((b >> 16) & 255).to_u64()].to_u32() << 16) | (t[((c >> 8) & 255).to_u64()].to_u32() << 8) | t[(d & 255).to_u64()].to_u32()
+}
+
+/// The whole blocks of `data`, coded. Each one depends on the one before, the
+/// first one on `start`.
+fn AesTables.code(t: AesTables, k: AesKey, data: [u8], start: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len() + 16)
+    let (a, b, c, d) = (std.bytes.load_u32_be(start, 0), std.bytes.load_u32_be(start, 4), std.bytes.load_u32_be(start, 8), std.bytes.load_u32_be(start, 12))
+    for block in 0..data.len() / 16 {
+        let at = block * 16
+        a ^= std.bytes.load_u32_be(data, at) ^ k.coding[0]
+        b ^= std.bytes.load_u32_be(data, at + 4) ^ k.coding[1]
+        c ^= std.bytes.load_u32_be(data, at + 8) ^ k.coding[2]
+        d ^= std.bytes.load_u32_be(data, at + 12) ^ k.coding[3]
+        for r in 1..k.rounds {
+            let (e, f, g, h) = (mixed(t.mix, a, b, c, d), mixed(t.mix, b, c, d, a), mixed(t.mix, c, d, a, b), mixed(t.mix, d, a, b, c))
+            a = e ^ k.coding[4 * r]
+            b = f ^ k.coding[4 * r + 1]
+            c = g ^ k.coding[4 * r + 2]
+            d = h ^ k.coding[4 * r + 3]
+        }
+        let (e, f, g, h) = (joined(t.box, a, b, c, d), joined(t.box, b, c, d, a), joined(t.box, c, d, a, b), joined(t.box, d, a, b, c))
+        let last = 4 * k.rounds
+        a = e ^ k.coding[last]
+        b = f ^ k.coding[last + 1]
+        c = g ^ k.coding[last + 2]
+        d = h ^ k.coding[last + 3]
+        for w in [a, b, c, d] { out.push_u32_be(w) }
+    }
+    out
+}
+
+/// What `code` was given.
+fn AesTables.decode(t: AesTables, k: AesKey, data: [u8], start: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    let before: [u32; 4] = [0; 4]
+    for i in 0..4u64 { before[i] = std.bytes.load_u32_be(start, 4 * i) }
+    for block in 0..data.len() / 16 {
+        let at = block * 16
+        let coded = [std.bytes.load_u32_be(data, at), std.bytes.load_u32_be(data, at + 4), std.bytes.load_u32_be(data, at + 8), std.bytes.load_u32_be(data, at + 12)]
+        let (a, b, c, d) = (coded[0] ^ k.decoding[0], coded[1] ^ k.decoding[1], coded[2] ^ k.decoding[2], coded[3] ^ k.decoding[3])
+        for r in 1..k.rounds {
+            let (e, f, g, h) = (mixed(t.unmix, a, d, c, b), mixed(t.unmix, b, a, d, c), mixed(t.unmix, c, b, a, d), mixed(t.unmix, d, c, b, a))
+            a = e ^ k.decoding[4 * r]
+            b = f ^ k.decoding[4 * r + 1]
+            c = g ^ k.decoding[4 * r + 2]
+            d = h ^ k.decoding[4 * r + 3]
+        }
+        let last = 4 * k.rounds
+        out.push_u32_be(joined(t.back, a, d, c, b) ^ k.decoding[last] ^ before[0])
+        out.push_u32_be(joined(t.back, b, a, d, c) ^ k.decoding[last + 1] ^ before[1])
+        out.push_u32_be(joined(t.back, c, b, a, d) ^ k.decoding[last + 2] ^ before[2])
+        out.push_u32_be(joined(t.back, d, c, b, a) ^ k.decoding[last + 3] ^ before[3])
+        before = coded
+    }
+    out
+}

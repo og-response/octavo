@@ -96,7 +96,7 @@ fn signed_file() -> Vec<u8> {
 fn run(args: [str]) -> bool needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } {
     let owned: Vec<str> = []
     for a in args { owned.push(a.clone()) }
-    let done: Option<()> = try edit(owned)
+    let done: Option<()> = try edit(owned, "")
     done is .Some(_)
 }
 
@@ -108,7 +108,7 @@ test "a command that breaks a signature is refused unless it is asked for" {
         let tried: [[str; 4]; 3] = [["compact", "a.pdf", "b.pdf", ""], ["flatten", "a.pdf", "b.pdf", ""], ["extract", "a.pdf", "b.pdf", "1"]]
         for k in 0..tried.len() {
             let args: Vec<str> = [w.clone() for w in tried[k] if !w.is_empty()]
-            let done: Option<()> = try edit(args)
+            let done: Option<()> = try edit(args, "")
             assert done is .None
             assert !std.sys.Fs.exists("b.pdf")?
         }
@@ -142,7 +142,7 @@ test "a picture of a page is not written over a signed file without asking" {
     provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
         std.sys.Fs.write("signed.pdf", signed_file())?
         std.sys.Fs.write("plain.pdf", check_box_file())?
-        let refused: Option<()> = try render(["render", "plain.pdf", "1", "signed.pdf"])
+        let refused: Option<()> = try render(["render", "plain.pdf", "1", "signed.pdf"], "")
         assert refused is .None
         assert size_of("signed.pdf")? == signed_file().len()
     }
@@ -174,5 +174,37 @@ test "a read-only file is not written over" {
         assert !run(["fill", path.clone(), path.clone(), "agree=yes", "--break-signature"])
         assert std.sys.Fs.read(path)? == check_box_file()
         std.sys.Fs.remove(path)?
+    }
+}
+
+test "a locked file is changed with its password and stays locked" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("a.pdf", octavo.locked_file())?
+        assert !run(["rotate", "a.pdf", "b.pdf", "1", "90"]) && !std.sys.Fs.exists("b.pdf")?
+        for command in ["rotate b.pdf 1 90", "extract c.pdf 2", "compact d.pdf"] {
+            let words = command.split(" ")
+            let args: Vec<str> = [words[0].clone(), "a.pdf"]
+            for i in 1..words.len() { args.push(words[i].clone()) }
+            edit(args, "user")?
+            let out = std.sys.Fs.read(words[1])?
+            assert (try octavo.ready(out.clone(), "")).is_err()
+            assert octavo.ready(out, "owner")?.lock is .Some(_)
+        }
+    }
+}
+
+test "the password stands before the command" {
+    let (args, password) = without_password(["--password", "a b", "info", "x.pdf"])
+    assert args == ["info", "x.pdf"] && password == "a b"
+    let (same, none) = without_password(["info", "--password"])
+    assert same == ["info", "--password"] && none.is_empty()
+}
+
+test "a damaged file is repaired before it is changed" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, std.sys.Stdio.Null } {
+        let data = check_box_file()
+        std.sys.Fs.write("a.pdf", data[..data.len() - 30].to_vec())?
+        assert run(["fill", "a.pdf", "b.pdf", "agree=yes"])
+        assert octavo.Document.open(std.sys.Fs.read("b.pdf")?)?.page_count() == 1
     }
 }

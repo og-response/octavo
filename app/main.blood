@@ -101,6 +101,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                     }
                 }
                 .Open(path) => { let _ = asks.send(Job { tab, ask: .Some(.Open(path.clone())) }) }
+                .Unlock { path, password } => { let _ = asks.send(Job { tab, ask: .Some(.Unlock { path: path.clone(), password: password.clone() }) }) }
                 .Draw { list, taken } => { let _ = asks.send(Job { tab, ask: .Some(.Draw { list: list.clone(), taken }) }) }
                 .Read(pages) => { let _ = asks.send(Job { tab, ask: .Some(.Read(pages.clone())) }) }
                 .Thumbs(list) => { let _ = asks.send(Job { tab, ask: .Some(.Thumbs(list.clone())) }) }

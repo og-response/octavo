@@ -1,0 +1,154 @@
+/// Makes a file ready to open: takes off its lock, and repairs what is damaged.
+namespace octavo
+
+/// A file as `Document.open` and `Editor.open` take it.
+pub struct Ready {
+    pub data: Vec<u8>
+    /// Locks the file again when it is saved.
+    pub lock: Option<Lock>
+    /// The file was damaged, and `data` is what could be saved of it.
+    pub repaired: bool
+    /// Objects that the file should have and that cannot be read.
+    pub lost: u64
+}
+
+/// Nodes above a page in the tree of pages.
+const MAX_TREE: u64 = 64
+
+/// Keys that a page takes from the nodes above it.
+const PASSED_DOWN: [str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"]
+
+/// Make the file in `data` ready. Without a lock or damage it stays as it is.
+pub fn ready(move data: Vec<u8>, password: str) -> Ready fails { NotReady } {
+    if std.bytes.find(data, 0, std.num.min(data.len(), 1024), "%PDF-") >= std.num.min(data.len(), 1024) { fail NotReady.Unreadable { reason: "It is not a PDF" } }
+    if data.len() > pdf.MAX_FILE_SIZE { fail NotReady.Unreadable { reason: "It is too large" } }
+    let why = trouble(data)
+    let r = Raw.read(data.clone())
+    let locked = has_key(r.trailer, "Encrypt")
+    // A table with a wrong place for an object opens, and the object is missing from it.
+    let helped = !r.sound && r.sights.is_empty() && !r.trailer.is_empty()
+    if !locked && why is .None && !helped { return Ready { data, lock: .None, repaired: false, lost: 0 } }
+    let t = AesTables.new()
+    let lock = Lock.none()
+    if locked {
+        let dict = entries_of(r.direct(value_in(r.trailer, "Encrypt"), 0))
+        lock = Lock.open(t, dict, r.direct(value_in(r.trailer, "ID"), 0), password)?
+    }
+    r.find_held(t, lock)
+    let plain = r.written(t, lock, false) catch { EditError { reason } => fail NotReady.Unreadable { reason: "It can't be read: $reason" } }
+    let lost = r.lost
+    let repaired = !r.sound
+    if trouble(plain) is .Some(still) {
+        let again = Raw.read(move plain)
+        if !again.mend() { fail NotReady.Unreadable { reason: if why is .Some(first) && !locked { first.clone() } else { still } } }
+        plain = again.written(t, Lock.none(), false) catch { EditError { reason } => fail NotReady.Unreadable { reason: "It can't be read: $reason" } }
+        repaired = true
+        if trouble(plain) is .Some(last) { fail NotReady.Unreadable { reason: last } }
+    }
+    Ready { data: plain, lock: if locked { .Some(lock) } else { .None }, repaired, lost }
+}
+
+/// Why no page of a file can be read, `.None` when its pages are found.
+fn trouble(data: [u8]) -> Option<str> {
+    try {
+        let doc = pdf.parse_doc(data)?
+        if pdf.collect_pages(data, mut doc)?.is_empty() { .Some("It has no pages") } else { .None }
+    } catch {
+        e => .Some(reason_of(e))
+    }
+}
+
+/// The pages on the way through a broken tree.
+struct Climb {
+    /// Each page with what it took from above.
+    pages: Vec<(u32, Vec<Entry>)>
+    seen: Set<u32>
+    /// Pages by the node that they say they are under.
+    under: Map<u32, Vec<u32>>
+}
+
+/// Put a new tree over the pages that are there. False when there are none.
+fn Raw.mend(mut r: Raw) -> bool {
+    let nums = r.places.keys()
+    nums.sort()
+    let w = Climb { pages: [], seen: Set.new<u32>(), under: Map.new<u32, Vec<u32>>() }
+    let all: Vec<u32> = []
+    let root: u32 = 0
+    for num in nums {
+        let d = entries_of(r.load(num))
+        let kind = value_in(d, "Type")
+        if is_name_value(kind, "Catalog") { root = num }
+        let .Ref { num: up, .. } = value_in(d, "Parent") else {
+            if is_name_value(kind, "Page") { all.push(num) }
+            continue
+        }
+        if is_name_value(kind, "Page") { all.push(num) }
+        if is_name_value(kind, "Page") || is_name_value(kind, "Pages") {
+            let list = w.under.remove(up) ?? []
+            list.push(num)
+            w.under.insert(up, list)
+        }
+    }
+    if value_in(r.trailer, "Root") is .Ref { num, .. } && has_key(entries_of(r.load(num)), "Pages") { root = num }
+    let catalog = entries_of(r.load(root))
+    if value_in(catalog, "Pages") is .Ref { num, .. } { r.visit(mut w, num, [], 0) }
+    // Nothing leads to a page: take every one there is.
+    if w.pages.is_empty() { for num in all { r.visit(mut w, num, [], 0) } }
+    if w.pages.is_empty() { return false }
+    let highest: u32 = 0
+    for num in nums { highest = std.num.max(highest, num) }
+    let top = highest + 1
+    if root == 0 { root = highest + 2 }
+    let kids: Vec<Value> = []
+    for (num, d) in w.pages {
+        let dict = d.clone()
+        r.add_from_above(mut dict)
+        set_key(mut dict, "Type", name_value("Page"))
+        set_key(mut dict, "Parent", ref_value(top))
+        kids.push(ref_value(num))
+        r.over.insert(num, .Dict(dict))
+    }
+    let count = kids.len().to_i64()
+    r.over.insert(top, .Dict([entry_of("Type", name_value("Pages")), entry_of("Kids", .Array(kids)), entry_of("Count", .Int(count))]))
+    set_key(mut catalog, "Type", name_value("Catalog"))
+    set_key(mut catalog, "Pages", ref_value(top))
+    r.over.insert(root, .Dict(catalog))
+    set_key(mut r.trailer, "Root", ref_value(root))
+    true
+}
+
+/// Find the pages under the node `num`, in their order. Where a node is
+/// missing stand those that say they were under it.
+fn Raw.visit(r: Raw, mut w: Climb, num: u32, above: [Entry], depth: u64) {
+    if depth > MAX_TREE || !w.seen.insert(num) { return }
+    let d = entries_of(r.load(num))
+    let kind = value_in(d, "Type")
+    let given: Vec<Entry> = []
+    for key in PASSED_DOWN {
+        if has_key(d, key) { given.push(entry_of(key, value_in(d, key))) } else if has_key(above, key) { given.push(entry_of(key, value_in(above, key))) }
+    }
+    if d.is_empty() || has_key(d, "Kids") || is_name_value(kind, "Pages") {
+        let kids: Vec<u32> = []
+        for kid in items_of(r.direct_list(value_in(d, "Kids"))) { if kid is .Ref { num: own, .. } { kids.push(own) } }
+        if kids.is_empty() { kids = w.under.lookup(num) ?? [] }
+        for own in kids { r.visit(mut w, own, given, depth + 1) }
+        return
+    }
+    if !is_name_value(kind, "Page") && !(kind is .Null && (has_key(d, "Contents") || has_key(d, "MediaBox"))) { return }
+    for e in given { if !has_key(d, e.key) { d.push(Entry { key: e.key.clone(), value: e.value.clone() }) } }
+    w.pages.push((num, d))
+}
+
+/// An array, or the one that a reference names, with its references as they are.
+fn Raw.direct_list(r: Raw, v: Value) -> Value { if v is .Ref { num, .. } { r.load(num) } else { v.clone() } }
+
+/// What a page lacks, from the nodes that it says it is under.
+fn Raw.add_from_above(r: Raw, mut page: Vec<Entry>) {
+    let up = value_in(page, "Parent")
+    for _ in 0..MAX_TREE {
+        let .Ref { num, .. } = up else { return }
+        let node = entries_of(r.load(num))
+        for key in PASSED_DOWN { if !has_key(page, key) && has_key(node, key) { page.push(entry_of(key, value_in(node, key))) } }
+        up = value_in(node, "Parent")
+    }
+}
