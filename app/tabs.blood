@@ -25,6 +25,8 @@ struct Tabs {
     asked_picture: u64
     asked_insert: u64
     dark: bool
+    /// Where the modes are, in every tab.
+    modes_at: u64 = UNDER_TABS
     /// The window has no title bar of the system, and whether it fills the screen.
     framed: bool
     maximized: bool
@@ -81,6 +83,7 @@ fn spare_host() -> ovel.host.HeadlessHost {
 fn Tabs.furnish(mut t: Tabs) {
     for i in 0..t.list.len() {
         t.list[i].reader.framed = t.framed
+        t.list[i].reader.modes_at = t.modes_at
         t.list[i].reader.maximized = t.maximized
         t.list[i].reader.today = t.today.clone()
         t.list[i].reader.signature = t.signature.clone()
@@ -227,7 +230,8 @@ fn Tabs.arrive(mut t: Tabs, mut screen: ovel.host.HeadlessHost, wide: u32, high:
     screen.full = true
     let dark = t.dark
     t.list[at].reader.set_dark(mut screen, dark)
-    if grown { t.list[at].reader.refit(screen) }
+    let moved = t.list[at].reader.shape_changed(screen)
+    if grown || moved { t.list[at].reader.refit(screen) }
     t.label()
     t.list[at].reader.told_recent = 0
     t.share(mut screen)
@@ -523,6 +527,11 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             t.initials = t.list[i].reader.initials.clone()
             t.furnish()
             out.push(Sent { tab: id, wish: .Keep { initials, bytes: bytes.clone() } })
+        }
+        .ModesAt(to) => {
+            t.modes_at = to
+            t.furnish()
+            out.push(Sent { tab: id, wish: .ModesAt(to) })
         }
         .OwnTheme { dark } => {
             t.dark = dark

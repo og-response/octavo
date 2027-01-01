@@ -9,9 +9,9 @@ fn Reader.frame_areas(r: Reader, host: ovel.host.HeadlessHost) -> Vec<ovel_windo
     let out: Vec<ovel_window.FrameArea> = []
     if !r.framed { return out }
     let (w, h) = host.size()
-    let open = r.menu is .Some(_) || r.n.menu.is_open()
+    let open = r.menu is .Some(_) || r.n.menu.is_open() || r.files is .Some(_)
     let over = r.card is .Some(_) || r.dialog is .Some(_) || r.signing is .Some(_) || r.asks_now()
-    out.push(ovel_window.FrameArea { part: .Drag, x: 0.0, y: 0.0, w, h: BAR })
+    out.push(ovel_window.FrameArea { part: .Drag, x: 0.0, y: 0.0, w, h: r.bar })
     if open || over { out.push(ovel_window.FrameArea { part: .Client, x: 0.0, y: 0.0, w, h }) }
     for s in r.head.spots {
         let part: ovel_window.FramePart = match s.act {

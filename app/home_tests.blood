@@ -187,7 +187,7 @@ fn the_keys_reach_everything() {
                 seen.push(a)
                 // It is in view.
                 let (_, y) = home_point(mut s.t.list[0].reader, w.to_f32(), a)
-                assert y > BAR && y < h.to_f32()
+                assert y > s.t.list[0].reader.bar && y < h.to_f32()
             }
         }
         assert seen.len() == stops.len()

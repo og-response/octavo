@@ -209,7 +209,7 @@ fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// way to the search.
 fn Reader.style_place(r: Reader, host: ovel.host.HeadlessHost, wide: f32, tall: f32) -> (f32, f32) {
     let (start, end) = (r.view_start(host) + 8.0, r.view_end(host) - 8.0)
-    let top = BAR + 12.0
+    let top = r.bar + 12.0
     let lowest = (r.view_bottom(host) - tall - 4.0).max(top)
     // The middle of what it is for, and its top and bottom on the window.
     let about: Option<(f32, f32, f32)> = if r.writing is .Some(_) {
@@ -368,7 +368,7 @@ fn Reader.place_handles(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let edge = r.n.style.handles[k]
         let on = k < places.len()
         let (x, y): (f32, f32) = if on { r.on_window(host, page, places[k].0, places[k].1) } else { (0.0, 0.0) }
-        let shows = on && x > from && x < to - HANDLE && y > BAR && y < h
+        let shows = on && x > from && x < to - HANDLE && y > r.bar && y < h
         host.tree.set_visible(edge, shows)
         host.tree.set_visible(edge + 1, shows)
         if !shows { continue }

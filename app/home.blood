@@ -173,13 +173,14 @@ const START_H: f32 = 302.0
 const DROP_H: f32 = 270.0
 
 fn Reader.home_plan(r: Reader, host: ovel.host.HeadlessHost, strip: bool) -> HomePlan {
-    let (w, h) = host.size()
+    let (full, h) = host.size()
+    let w = full - r.rail
     let list = r.recent.len()
     if w >= HOME_WIDE && h >= HOME_HIGH {
         let wide = (w - 48.0).min(HOME_MOST_W)
-        let x = ((w - wide) / 2.0).floor()
+        let x = r.rail + ((w - wide) / 2.0).floor()
         let roomy = h >= 730.0
-        let strip_y = BAR + if roomy { 228.0 } else { 204.0 }
+        let strip_y = r.bar + if roomy { 228.0 } else { 204.0 }
         let cards_y = if strip { strip_y + if roomy { 94.0 } else { 78.0 } } else { strip_y + 30.0 }
         let high = (h - 28.0 - cards_y).min(420.0)
         let inner = wide - 32.0
@@ -187,17 +188,17 @@ fn Reader.home_plan(r: Reader, host: ovel.host.HeadlessHost, strip: bool) -> Hom
         let b = (inner * 0.31).floor()
         return HomePlan {
             one_column: false
-            top: BAR
+            top: r.bar
             strip: ovel.pen.rect(x, strip_y, wide, 52.0)
             recent: ovel.pen.rect(x, cards_y, a, high)
             start: ovel.pen.rect(x + a + 16.0, cards_y, b, high)
             drop: ovel.pen.rect(x + a + b + 32.0, cards_y, inner - a - b, high)
-            tall: h - BAR
+            tall: h - r.bar
         }
     }
     let wide = (w - 24.0).min(560.0)
-    let x = ((w - wide) / 2.0).floor()
-    let top = BAR - r.hv.scroll
+    let x = r.rail + ((w - wide) / 2.0).floor()
+    let top = r.bar - r.hv.scroll
     let y = top + HERO_H
     let strip_r = ovel.pen.rect(x, y + 4.0, wide, 52.0)
     if strip { y += 72.0 }
@@ -265,7 +266,7 @@ fn Reader.draw_home(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     r.home_pictures(mut host)
     r.hv.stops.clear()
     r.n.home.begin()
-    let below = ovel.pen.rect(0.0, BAR, w.max(1.0), (h - BAR).max(1.0))
+    let below = ovel.pen.rect(r.rail, r.bar, (w - r.rail).max(1.0), (h - r.bar).max(1.0))
     r.n.home.clip_to(mut host.tree, below)
     r.n.home.fill(mut host.tree, below, .{ color: k.ground })
     r.n.home.picture(mut host.tree, ovel.pen.rect(0.0, 0.0, w, home_glow(h)), light, 0.0)
@@ -279,7 +280,7 @@ fn Reader.draw_home(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     let most = std.num.max(std.num.min(((across + 11.0) / 134.0).floor().to_u64(), 8), 1)
     let strip = r.strip_of(most)
     let plan = r.home_plan(host, !strip.names.is_empty())
-    let scrolls = (plan.tall - (h - BAR)).max(0.0)
+    let scrolls = (plan.tall - (h - r.bar)).max(0.0)
     if plan.one_column && r.hv.scroll > scrolls {
         r.hv.scroll = scrolls
         r.n.home.unclip()
@@ -292,9 +293,9 @@ fn Reader.draw_home(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     r.draw_start(mut host, k, plan.start)
     r.draw_drop(mut host, k, plan.drop)
     if plan.one_column && scrolls > 0.0 {
-        let high = h - BAR
+        let high = h - r.bar
         let thumb = (high * high / plan.tall).max(32.0)
-        r.n.home.fill(mut host.tree, ovel.pen.rect(w - 8.0, BAR + r.hv.scroll / scrolls * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+        r.n.home.fill(mut host.tree, ovel.pen.rect(w - 8.0, r.bar + r.hv.scroll / scrolls * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
     }
     r.n.home.unclip()
     r.n.home.end(mut host.tree)
@@ -458,9 +459,9 @@ fn Reader.draw_recent(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.c
 /// The whole list, which scrolls inside its card.
 fn Reader.draw_all(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look) {
     let (w, h) = host.size()
-    let wide = (w - 24.0).min(620.0)
+    let wide = (w - r.rail - 24.0).min(620.0)
     let all = ovel.calm.card_height(r.recent.len())
-    let card = ovel.pen.rect(((w - wide) / 2.0).floor(), BAR + 12.0, wide, all.min((h - BAR - 32.0).max(110.0)))
+    let card = ovel.pen.rect(r.rail + ((w - r.rail - wide) / 2.0).floor(), r.bar + 12.0, wide, all.min((h - r.bar - 32.0).max(110.0)))
     r.draw_list_head(mut host, k, card, true)
     let area = ovel.pen.rect(card.x, card.y + ovel.calm.CARD_TOP, card.w, (card.h - ovel.calm.CARD_TOP - 8.0).max(1.0))
     let most = (r.recent.len().to_f32() * ovel.calm.ROW_H - area.h).max(0.0)
@@ -587,7 +588,7 @@ fn Reader.walk_home(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool)
     let (w, h) = host.size()
     if r.hv.all || !(w >= HOME_WIDE && h >= HOME_HIGH) {
         let (_, top, foot) = r.hv.stops[to]
-        let above = if r.hv.all { BAR + 12.0 + ovel.calm.CARD_TOP } else { BAR + 8.0 }
+        let above = if r.hv.all { r.bar + 12.0 + ovel.calm.CARD_TOP } else { r.bar + 8.0 }
         let below = if r.hv.all { h - 28.0 } else { h - 12.0 }
         let head = r.hv.all && (r.hv.stops[to].0 == .All || r.hv.stops[to].0 == .Clear)
         if !head {
@@ -604,7 +605,7 @@ fn Reader.home_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.ho
     if r.open_menu_at() is .Some(_) { return false }
     match e {
         .PointerMove { x, y } => {
-            if y < BAR || r.on_notice(host, x, y) {
+            if y < r.bar || r.on_notice(host, x, y) {
                 let _ = r.n.home.point(.None)
                 return false
             }
@@ -619,7 +620,7 @@ fn Reader.home_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.ho
             false
         }
         .PointerDown { x, y, button, .. } => {
-            if y < BAR || r.on_notice(host, x, y) { return false }
+            if y < r.bar || r.on_notice(host, x, y) { return false }
             r.by_key = false
             r.blur_head()
             if button != .Left { return true }
@@ -629,14 +630,14 @@ fn Reader.home_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.ho
             true
         }
         .PointerUp { x, y, button, .. } => {
-            if y < BAR || r.on_notice(host, x, y) { return false }
+            if y < r.bar || r.on_notice(host, x, y) { return false }
             if button != .Left { return true }
             let _ = r.n.home.point(.Some((x, y)))
             if r.n.home.release() is .Some(act) { r.home_act(mut host, act) }
             true
         }
         .Wheel { y, dy, .. } => {
-            if y < BAR { return false }
+            if y < r.bar { return false }
             r.hv.scroll = (r.hv.scroll + dy).max(0.0)
             true
         }
@@ -689,8 +690,8 @@ fn Reader.home_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mo
     let step: f32 = match key {
         ovel.input.KEY_UP => -48.0
         ovel.input.KEY_DOWN => 48.0
-        ovel.input.KEY_PAGE_UP => -(h - BAR - 80.0)
-        ovel.input.KEY_PAGE_DOWN => h - BAR - 80.0
+        ovel.input.KEY_PAGE_UP => -(h - r.bar - 80.0)
+        ovel.input.KEY_PAGE_DOWN => h - r.bar - 80.0
         ovel.input.KEY_HOME => -1.0e9
         ovel.input.KEY_END => 1.0e9
         _ => 0.0

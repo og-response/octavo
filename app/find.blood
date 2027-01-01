@@ -132,7 +132,7 @@ fn Reader.search_rect(r: Reader, host: ovel.host.HeadlessHost) -> ovel.layout.Re
     let wide = SEARCH_W.min(room)
     let right = if r.side_shows() { 16.0f32 } else { EDGE }
     let x = (end - right - wide).max(start + EDGE_TIGHT).min(end - wide)
-    ovel.layout.Rect { x, y: BAR + 16.0, w: wide, h: if two { SEARCH_H + SEARCH_ROW } else { SEARCH_H } }
+    ovel.layout.Rect { x, y: r.bar + 16.0, w: wide, h: if two { SEARCH_H + SEARCH_ROW } else { SEARCH_H } }
 }
 
 fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {

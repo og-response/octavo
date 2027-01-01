@@ -284,7 +284,7 @@ fn Reader.point_of(r: Reader, host: ovel.host.HeadlessHost, page: u64, x: f32, y
     let px = host.tree.zoom.to_f64()
     let (left, top) = r.corner(host, page)
     let scale = r.sheets.scale() * px
-    (((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
+    (((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - r.bar).to_f64() * px - top) / scale)
 }
 
 /// The button came up: put down, or move.
@@ -493,7 +493,7 @@ fn Reader.on_window(r: Reader, host: ovel.host.HeadlessHost, page: u64, x: f64, 
     let px = host.tree.zoom.to_f64()
     let (left, top) = r.corner(host, page)
     let scale = r.sheets.scale() * px
-    (r.view_start(host) + ((left + x * scale) / px).to_f32(), BAR + ((top + y * scale) / px).to_f32())
+    (r.view_start(host) + ((left + x * scale) / px).to_f32(), r.bar + ((top + y * scale) / px).to_f32())
 }
 
 /// The field to type in stands where the text will be.
@@ -505,7 +505,7 @@ fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let .Some(w) = r.writing else { return }
     let (x, y) = r.on_window(host, w.page, w.x, w.y)
     let (_, h) = host.size()
-    let shows = y > BAR - 8.0 && y < h - 16.0
+    let shows = y > r.bar - 8.0 && y < h - 16.0
     for id in [r.n.writer.box_id, r.n.writer.text_id] { host.tree.set_visible(id, shows) }
     // No wider than the view, so that it lies on no panel.
     // As wide as the box of a field, but never too narrow to type in.
@@ -566,7 +566,7 @@ fn Reader.place_frame(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     for k in 0..4 {
         let (x, y, w, t) = sides[k]
-        let (left, top) = (x.max(from), y.max(BAR))
+        let (left, top) = (x.max(from), y.max(r.bar))
         let (right, bottom) = ((x + w).min(to), (y + t).min(h))
         let on = right > left && bottom > top
         host.tree.set_visible(r.n.frame[k], on)

@@ -8,6 +8,9 @@ const CHIPS: u64 = 16
 const CHIP_ON: f32 = 160.0
 const CHIP_MOST: f32 = 112.0
 const CHIP_LEAST: f32 = 88.0
+/// The same where the modes are not between the tabs and the window keys, so
+/// that more of each name shows.
+const CHIP_ROOMY: f32 = 124.0
 /// The narrowest that a lone tab gets in a narrow window.
 const CHIP_TIGHT: f32 = 44.0
 /// The room of the number of the tabs that do not show.
@@ -36,16 +39,18 @@ fn Reader.tab_labels(r: Reader) -> Vec<TabLabel> {
 
 /// The tabs in the header, from `from` to `to`.
 fn Reader.draw_tabs(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, mut d: Drawn, from: f32, to: f32) {
-    let mid = BAR / 2.0
+    let mid = if r.bar > BAR { TOP_MID } else { BAR / 2.0 }
     let labels = r.tab_labels()
+    let roomy = r.bar > BAR || r.rail > 0.0
+    let least = if roomy { CHIP_ROOMY } else { CHIP_LEAST }
     let alone = labels.len() == 1 && r.state is .Empty
     let room = (to - from - ROUND - 6.0).max(CHIP_TIGHT)
-    let fit = std.num.max(((room + 6.0) / (CHIP_LEAST + 6.0)).floor().to_u64(), 1)
+    let fit = std.num.max(((room + 6.0) / (least + 6.0)).floor().to_u64(), 1)
     // Where not all have room, the number of the others stands after them.
     let over = !alone && labels.len() > std.num.min(fit, CHIPS)
     if over {
         room = (room - MORE_W).max(CHIP_TIGHT)
-        fit = std.num.max(((room + 6.0) / (CHIP_LEAST + 6.0)).floor().to_u64(), 1)
+        fit = std.num.max(((room + 6.0) / (least + 6.0)).floor().to_u64(), 1)
     }
     let shown = if alone { 0 } else { std.num.min(labels.len(), std.num.min(fit, CHIPS)) }
     let at = std.num.min(r.tab_at, labels.len() - 1)
@@ -62,7 +67,7 @@ fn Reader.draw_tabs(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.cal
         let tab = first + i
         let lit = tab == at
         let name = ovel.pen.width(host.tree, tab_name(labels[tab]), tab_type(k, lit))
-        let w = (name + 25.0 + if lit { 19.0 } else { 0.0 }).ceil().max(56.0).min(if lit { CHIP_ON } else { CHIP_MOST })
+        let w = (name + 25.0 + if lit { 19.0 } else { 0.0 }).ceil().max(56.0).min(if lit || roomy { CHIP_ON } else { CHIP_MOST })
         wants.push(w)
         total += w + 6.0
     }
@@ -109,7 +114,12 @@ fn Reader.draw_tabs(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.cal
         x += wide + 6.0
     }
     if over {
-        let _ = r.n.head.text(mut host.tree, x + MORE_W / 2.0 - 3.0, mid, "+${labels.len() - shown}", .{ size: TEXT, color: k.quiet, side: .Center })
+        let more = ovel.pen.rect(x - 2.0, mid - 14.0, MORE_W, 28.0)
+        r.n.head.fill(mut host.tree, more, .{ color: if r.n.head.is_hot(.More) { k.hover } else { k.glass }, radius: 14.0 })
+        if r.n.head.is_ringed(.More) { head_ring<Head>(mut r.n.head, mut host.tree, more, 14.0, k.accent) }
+        let _ = r.n.head.text(mut host.tree, x - 2.0 + MORE_W / 2.0, mid, "+${labels.len() - shown}", .{ face: ovel.core.FONT_STRONG, size: TEXT, color: k.ink, side: .Center })
+        r.n.head.spot(more, .More, "All open files")
+        d.add(more, .More, "All open files", true)
         x += MORE_W
     }
     ovel.calm.round(mut r.n.head, mut host.tree, k, x.min(to - ROUND), mid, ROUND, I_PLUS, "", .Add, "Open another file (Ctrl+O)", .Link)

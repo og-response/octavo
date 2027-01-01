@@ -43,3 +43,18 @@ fn Reader.pick_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     }
     r.show_tool(mut host, tool)
 }
+
+/// Put the modes where the user chose, in this window and in those to come.
+fn Reader.put_modes(mut r: Reader, mut host: ovel.host.HeadlessHost, to: u64) {
+    if to == r.modes_at { return }
+    r.modes_at = to
+    if r.shape_changed(host) { r.refit(host) }
+    r.wishes.push(.ModesAt(to))
+}
+
+/// Take the shape that the window asks for now: whether it is another one.
+fn Reader.shape_changed(mut r: Reader, host: ovel.host.HeadlessHost) -> bool {
+    let (bar, rail) = (r.bar, r.rail)
+    r.shape(host)
+    r.bar != bar || r.rail != rail
+}

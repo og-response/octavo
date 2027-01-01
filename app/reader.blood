@@ -63,6 +63,8 @@ enum Wish {
     Reveal(str)
     /// Give the title bar the theme that the user chose.
     OwnTheme { dark: bool }
+    /// Keep where the user wants the modes.
+    ModesAt(u64)
     /// Let it follow the system again.
     SystemTheme
     /// Show another tab, close one, or open a file in a new one.
@@ -245,6 +247,13 @@ struct Reader {
     card: Option<u8>
     /// The user closed the column beside the pages, so no file opens it.
     side_off: bool
+    /// Where the user wants the modes, and what that makes of this window: how
+    /// high its header is and how much room the modes take at the side.
+    modes_at: u64
+    bar: f32
+    rail: f32
+    /// The list of all open files.
+    files: Option<FileList>
     /// How much of what is being written is done, in eighths.
     done_eighths: u64
     appear: Appear
@@ -418,6 +427,10 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         tab_at: 0
         card: .None
         side_off: false
+        modes_at: UNDER_TABS
+        bar: BAR
+        rail: 0.0
+        files: .None
         done_eighths: 0
         appear: Appear.new()
         framed: false
@@ -770,7 +783,7 @@ fn Reader.show_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, want: Wa
 
 /// The size of the view of the pages, in units.
 fn Reader.view_size(r: Reader, host: ovel.host.HeadlessHost) -> (f64, f64) {
-    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (r.view_bottom(host) - BAR).max(1.0).to_f64())
+    ((r.view_end(host) - r.view_start(host)).max(1.0).to_f64(), (r.view_bottom(host) - r.bar).max(1.0).to_f64())
 }
 
 fn Reader.has_pages(r: Reader) -> bool { r.state is .Pages }

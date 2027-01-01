@@ -26,7 +26,7 @@ fn Reader.serve_text(mut r: Reader, mut h: ovel.host.HeadlessHost) {
 fn Reader.spot(r: Reader, h: ovel.host.HeadlessHost, page: u64, x: f64, y: f64) -> (f32, f32) {
     let (left, top) = r.corner(h, page)
     let px = h.tree.zoom.to_f64()
-    (r.view_start(h) + (left / px + x * r.sheets.scale()).to_f32(), BAR + (top / px + y * r.sheets.scale()).to_f32())
+    (r.view_start(h) + (left / px + x * r.sheets.scale()).to_f32(), r.bar + (top / px + y * r.sheets.scale()).to_f32())
 }
 
 fn Reader.press_on(mut r: Reader, mut h: ovel.host.HeadlessHost, at: (f32, f32), mods: u8, time: u32) {

@@ -312,7 +312,7 @@ fn Reader.place_form(mut r: Reader, mut host: ovel.host.HeadlessHost) {
                 if w.page >= r.sheets.sizes.len() { continue }
                 let (ax, ay) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
                 let (bx, by) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
-                let (left, top) = (ax.max(from), ay.max(BAR))
+                let (left, top) = (ax.max(from), ay.max(r.bar))
                 let (right, bottom) = (bx.min(to), by.min(h))
                 if right <= left || bottom <= top { continue }
                 let id = r.n.form.tints[used]
@@ -345,7 +345,7 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let wide = (bx - ax).max(180.0).min(ww - 8.0)
     let tall = shown.to_f32() * CHOICE_ROW + 8.0
     let x = ax.min(ww - wide - 4.0).max(4.0)
-    let y = if by + tall < r.view_bottom(host).min(wh) { by + 2.0 } else { (ay - tall - 2.0).max(BAR) }
+    let y = if by + tall < r.view_bottom(host).min(wh) { by + 2.0 } else { (ay - tall - 2.0).max(r.bar) }
     let theme = theme_of(r.dark)
     let _ = host.tree.set_rect(r.n.form.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
     let _ = host.tree.set_rect(r.n.form.back, x, y, wide, tall)
