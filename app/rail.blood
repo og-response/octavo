@@ -14,16 +14,16 @@ const MODE_NAMES: [str; 5] = ["Read", "Edit", "Sign", "Pages", "Export"]
 const MODE_TIPS: [str; 5] = ["Read", "Edit PDF", "Fill and sign", "Organize pages", "Export PDF"]
 const MODE_ICONS: [str; 5] = [I_BOOK, I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
 /// From one item to the next.
-const MODE_STEP: f32 = 32.0
+const MODE_STEP: f32 = 64.0
 
 fn rail_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<ModeKey> {
     let out: Vec<ModeKey> = []
     for i in 0..5 {
-        let node = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 28.0, 28.0, 0, theme.text)
-        t.set_radius(node, 6.0)
-        let icon = icon(mut t, node, 0, MODE_ICONS[i], 11.0, theme.text_muted)
+        let node = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 56.0, 56.0, 0, theme.text)
+        t.set_radius(node, 12.0)
+        let icon = icon(mut t, node, 0, MODE_ICONS[i], 22.0, theme.text_muted)
         let label = words_node(mut t, node, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
-        let mark = plate(mut t, theme.accent, 0.75)
+        let mark = plate(mut t, theme.accent, 1.5)
         out.push(ModeKey { node, icon, label, mark })
     }
     out
@@ -60,25 +60,25 @@ fn Reader.place_modes(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !on { return }
     let (_, h) = host.size()
     let theme = theme_of(r.dark)
-    let _ = host.tree.set_rect(r.n.rail, 0.0, BAR, RAIL - 0.5, (h - BAR).max(1.0))
-    let _ = host.tree.set_rect(r.n.rail_line, RAIL - 0.5, BAR, 0.5, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.rail, 0.0, BAR, RAIL - 1.0, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.rail_line, RAIL - 1.0, BAR, 1.0, (h - BAR).max(1.0))
     let at = r.mode_at()
     // A low window has its items closer.
-    let step = ((h - BAR - 6.0) / 5.0).min(MODE_STEP)
+    let step = ((h - BAR - 12.0) / 5.0).min(MODE_STEP)
     for i in 0..5u64 {
         let m = r.n.modes[i]
         let lit = i == at
-        let y = BAR + 6.0 + i.to_f32() * step
-        let _ = host.tree.set_rect(m.node, 4.0, y, 28.0, step.min(28.0))
+        let y = BAR + 12.0 + i.to_f32() * step
+        let _ = host.tree.set_rect(m.node, 8.0, y, 56.0, step.min(56.0))
         host.tree.set_bg(m.node, if lit { theme.surface_alt } else { 0 })
         host.tree.set_sheen(m.node, if lit { theme.sheen } else { 0 })
-        host.tree.move_to(m.icon, 12.5, y + 4.0)
+        host.tree.move_to(m.icon, 25.0, y + 8.0)
         host.tree.set_fg(m.icon, if lit { theme.accent } else { theme.text_muted })
         host.tree.set_visible(m.mark, lit)
-        let _ = host.tree.set_rect(m.mark, 0.0, y + 7.0, 1.5, (step.min(28.0) - 14.0).max(4.0))
+        let _ = host.tree.set_rect(m.mark, 0.0, y + 14.0, 3.0, (step.min(56.0) - 28.0).max(8.0))
         host.tree.set_face(m.label, if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
         host.tree.set_fg(m.label, if lit { theme.text } else { theme.text_muted })
-        let _ = write_mid(mut host.tree, m.label, MODE_NAMES[i], 18.0, y + 21.5, 30.0)
+        let _ = write_mid(mut host.tree, m.label, MODE_NAMES[i], 36.0, y + 43.0, 60.0)
     }
 }
 

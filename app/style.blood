@@ -8,8 +8,8 @@ const INKS: [u32; 6] = [0x000000FF, 0x1F4FD8FF, 0xD32F2FFF, 0x1B8A4BFF, 0x7B3FC4
 const FACES: [str; 3] = ["Sans", "Serif", "Mono"]
 const LEAST_SIZE: f64 = 6.0
 const MOST_SIZE: f64 = 96.0
-const SWATCH: f32 = 9.0
-const HANDLE: f32 = 6.0
+const SWATCH: f32 = 18.0
+const HANDLE: f32 = 12.0
 /// Lines of the drawing that show while it is made.
 const STROKE_LINES: u64 = 300
 const PEN: f64 = 1.5
@@ -44,20 +44,20 @@ fn style_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> StyleNodes {
     let handles: Vec<u32> = []
     for _ in 0..4 {
         let edge = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, HANDLE, HANDLE, theme.accent, 0)
-        t.set_radius(edge, 1.5)
-        let _ = t.add_node(edge, ovel.core.KIND_BOX, 0, 0.0, 0.0, HANDLE - 2.0, HANDLE - 2.0, 0xFFFFFFFF, 0)
+        t.set_radius(edge, 3.0)
+        let _ = t.add_node(edge, ovel.core.KIND_BOX, 0, 0.0, 0.0, HANDLE - 4.0, HANDLE - 4.0, 0xFFFFFFFF, 0)
         handles.push(edge)
     }
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 3.5)
+    t.set_radius(edge, theme.radius + 7.0)
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 3.0)
-    let ring = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, SWATCH + 4.0, SWATCH + 4.0, theme.accent, 0)
-    t.set_radius(ring, (SWATCH + 4.0) / 2.0)
+    t.set_radius(back, theme.radius + 6.0)
+    let ring = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, SWATCH + 8.0, SWATCH + 8.0, theme.accent, 0)
+    t.set_radius(ring, (SWATCH + 8.0) / 2.0)
     let swatches: Vec<u32> = []
     for c in INKS {
-        let rim = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, SWATCH + 2.0, SWATCH + 2.0, theme.surface, 0)
-        t.set_radius(rim, (SWATCH + 2.0) / 2.0)
+        let rim = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, SWATCH + 4.0, SWATCH + 4.0, theme.surface, 0)
+        t.set_radius(rim, (SWATCH + 4.0) / 2.0)
         let dot = t.add_node(rim, ovel.core.KIND_BOX, 0, 0.0, 0.0, SWATCH, SWATCH, c, 0)
         t.set_radius(dot, SWATCH / 2.0)
         swatches.push(rim)
@@ -65,7 +65,7 @@ fn style_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> StyleNodes {
     let smaller = key(mut t, theme, I_MINUS, "Smaller")
     let size = note(mut t, theme.text)
     let larger = key(mut t, theme, I_PLUS, "Larger")
-    let face = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 30.0, BUTTON, theme.surface_alt, theme.text)
+    let face = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 60.0, BUTTON, theme.surface_alt, theme.text)
     t.set_radius(face, theme.radius)
     let face_word = t.add_node(face, ovel.core.KIND_TEXT, 0, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text)
     let erase = key(mut t, theme, I_CLOSE, "Delete item (Del)")
@@ -119,17 +119,17 @@ fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         .Some(i) => (if i.art is .Text { size, .. } { size } else { r.size }, i.face)
         .None => (r.size, r.face)
     }
-    let start = r.view_start(host) + 8.0
-    let room = (r.view_end(host) - start - 8.0).max(60.0)
+    let start = r.view_start(host) + 16.0
+    let room = (r.view_end(host) - start - 16.0).max(120.0)
     let line = ovel.widgets.text_height(host.tree, 1)
     // The parts in order, each with its width; a part that does not fit starts a new row.
     let parts: Vec<(u32, f32)> = []
-    for i in 0..6u64 { parts.push((r.n.style.swatches[i], SWATCH + 3.0)) }
+    for i in 0..6u64 { parts.push((r.n.style.swatches[i], SWATCH + 6.0)) }
     if texts {
         parts.push((r.n.style.smaller.node, BUTTON))
-        parts.push((r.n.style.size, 14.0))
+        parts.push((r.n.style.size, 28.0))
         parts.push((r.n.style.larger.node, BUTTON))
-        parts.push((r.n.style.face, 32.0))
+        parts.push((r.n.style.face, 64.0))
     }
     if picked is .Some(_) { parts.push((r.n.style.erase.node, BUTTON)) }
     let total = 0.0f32
@@ -145,12 +145,12 @@ fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         used += w
     }
     let x0 = start + ((room - wide) / 2.0).max(0.0)
-    let y0 = BAR + 6.0
+    let y0 = BAR + 12.0
     host.tree.set_visible(r.n.style.edge, true)
     host.tree.set_visible(r.n.style.back, true)
-    let _ = host.tree.set_rect(r.n.style.edge, x0 - 3.5, y0 - 0.5, wide + 7.0, rows * BUTTON + 5.0)
-    let _ = host.tree.set_rect(r.n.style.back, x0 - 3.0, y0, wide + 6.0, rows * BUTTON + 4.0)
-    let (x, y) = (x0, y0 + 2.0)
+    let _ = host.tree.set_rect(r.n.style.edge, x0 - 7.0, y0 - 1.0, wide + 14.0, rows * BUTTON + 10.0)
+    let _ = host.tree.set_rect(r.n.style.back, x0 - 6.0, y0, wide + 12.0, rows * BUTTON + 8.0)
+    let (x, y) = (x0, y0 + 4.0)
     for (node, w) in parts {
         if x - x0 + w > wide && x > x0 {
             x = x0
@@ -169,17 +169,17 @@ fn Reader.place_style(mut r: Reader, mut host: ovel.host.HeadlessHost) {
             let _ = write_note(mut host.tree, node, says, x + (w - kw) / 2.0, y + (BUTTON - line) / 2.0, w)
         } else if node == n.face {
             host.tree.set_visible(n.face_word, true)
-            let _ = host.tree.set_rect(node, x + 1.0, y + 1.0, w - 2.0, BUTTON - 2.0)
+            let _ = host.tree.set_rect(node, x + 2.0, y + 2.0, w - 4.0, BUTTON - 4.0)
             let says = FACES[std.num.min(face.to_u64(), 2)]
             let kw = ovel.widgets.text_width(host.tree, says)
-            let _ = write_note(mut host.tree, n.face_word, says, x + (w - kw) / 2.0, y + (BUTTON - line) / 2.0, w - 2.0)
+            let _ = write_note(mut host.tree, n.face_word, says, x + (w - kw) / 2.0, y + (BUTTON - line) / 2.0, w - 4.0)
         } else {
-            let ty = y + (BUTTON - SWATCH - 2.0) / 2.0
+            let ty = y + (BUTTON - SWATCH - 4.0) / 2.0
             host.tree.move_to(node, x, ty)
-            host.tree.move_to(node + 1, x + 1.0, ty + 1.0)
+            host.tree.move_to(node + 1, x + 2.0, ty + 2.0)
             if node == r.n.style.swatches[std.num.min(ink.to_u64(), 5)] {
                 host.tree.set_visible(r.n.style.ring, true)
-                host.tree.move_to(r.n.style.ring, x - 1.0, ty - 1.0)
+                host.tree.move_to(r.n.style.ring, x - 2.0, ty - 2.0)
             }
         }
         x += w
@@ -319,11 +319,11 @@ fn Reader.place_handles(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.set_visible(edge + 1, shows)
         if !shows { continue }
         // A handle stands a little out from its corner, so that small items stay readable.
-        let out: f32 = if places.len() == 4 { 3.5 } else { 0.0 }
+        let out: f32 = if places.len() == 4 { 7.0 } else { 0.0 }
         let hx = x - HANDLE / 2.0 + if k % 2 == 0 { -out } else { out }
         let hy = y - HANDLE / 2.0 + if k < 2 { -out } else { out }
         host.tree.move_to(edge, hx, hy)
-        host.tree.move_to(edge + 1, hx + 1.0, hy + 1.0)
+        host.tree.move_to(edge + 1, hx + 2.0, hy + 2.0)
     }
 }
 
@@ -349,7 +349,7 @@ fn Reader.place_stroke(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let count = if drawing is .Some(_) && r.pen.len() > 0 { r.pen.len() } else { 0 }
     let stride = count / STROKE_LINES + 1
     let ink = INKS[std.num.min(r.ink.to_u64(), 5)]
-    let thick = ((PEN * r.sheets.scale()).to_f32()).max(0.6).min(6.0)
+    let thick = ((PEN * r.sheets.scale()).to_f32()).max(1.2).min(12.0)
     let k: u64 = 0
     if drawing is .Some(page) {
         let at: u64 = 0

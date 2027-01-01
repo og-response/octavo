@@ -85,23 +85,23 @@ test "F4 and the rail open the panel, which takes its width from the pages" {
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = r.n.view.to_u64()
     assert !h.tree.shown(r.n.grid.view()) && !h.tree.shown(r.n.heading)
-    assert h.tree.x[r.n.rail.to_u64()] == 0.0 && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL
+    assert h.tree.x[r.n.rail.to_u64()] == 0.0 && h.tree.x[view] == RAIL && h.tree.w[view] == 800.0 - RAIL
     r.press_key(mut h, '2', ovel.input.MOD_CTRL)
     let wide = h.tree.w[paper]
     r.press_key(mut h, KEY_F4, 0)
-    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == RAIL && h.tree.w[view] == 400.0 - RAIL - SIDE
-    assert h.tree.x[r.n.side_back.to_u64()] == 400.0 - SIDE && h.tree.text(r.n.heading).eq("Pages")
+    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == RAIL && h.tree.w[view] == 800.0 - RAIL - SIDE
+    assert h.tree.x[r.n.side_back.to_u64()] == 800.0 - SIDE && h.tree.text(r.n.heading).eq("Pages")
     assert h.tree.w[paper] < wide && h.tree.x[paper] + h.tree.w[paper] <= h.tree.x[view] + h.tree.w[view]
     // The other button changes what the panel shows, the lit one closes it.
     r.click_on(mut h, r.n.bookmarks.node)
     assert h.tree.text(r.n.heading).eq("Bookmarks") && !h.tree.shown(r.n.grid.view())
     r.click_on(mut h, r.n.bookmarks.node)
-    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL && h.tree.w[paper] == wide
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0 - RAIL && h.tree.w[paper] == wide
     // F4 opens the last one, and its own half of the switch closes it.
     r.press_key(mut h, KEY_F4, 0)
     assert h.tree.text(r.n.heading).eq("Bookmarks")
     r.click_on(mut h, r.n.bookmarks.node)
-    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 400.0 - RAIL
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0 - RAIL
 }
 
 test "a page stands in the middle, also when a wide one makes the document wider" {
@@ -111,7 +111,7 @@ test "a page stands in the middle, also when a wide one makes the document wider
     r.hear(mut h, .Opened { path: "", title: .None, sizes: [A4, octavo.PageSize { width: 1400.0, height: 595.0 }], fields: [] })
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = h.tree.w[r.n.view.to_u64()]
-    assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - h.tree.x[r.n.view.to_u64()] - view / 2.0).abs() <= 1.0
+    assert (h.tree.x[paper] + h.tree.w[paper] / 2.0 - h.tree.x[r.n.view.to_u64()] - view / 2.0).abs() <= 2.0
 }
 
 test "the button of the fit goes from the width to the whole page and back" {
@@ -143,7 +143,7 @@ test "rows of the panel are made before the menu, so none lies over it" {
     r.click_on(mut h, r.n.bookmarks.node)
     r.hear(mut h, .Outline([contents_entry("One", 0, 3) for _ in 0..200u64]))
     h.resize(1600, 2000)
-    r.on_event(mut h, .Resize { width: 800.0, height: 1000.0 })
+    r.on_event(mut h, .Resize { width: 1600.0, height: 2000.0 })
     for row in r.n.toc.list.slots { assert row < r.n.menu.popup.rows[0] }
 }
 
@@ -155,7 +155,7 @@ test "the pictures of cells that went are dropped" {
     assert held > 0 && r.thumb_pages()[0] == 0
     let cells = r.n.grid.cells.len()
     for _ in 0..50 {
-        r.on_event(mut h, .Wheel { x: 320.0, y: 200.0, dx: 0.0, dy: 180.0, mods: 0 })
+        r.on_event(mut h, .Wheel { x: 640.0, y: 400.0, dx: 0.0, dy: 360.0, mods: 0 })
         r.serve_thumbs(mut h)
         assert r.thumbs.len() <= cells
     }
@@ -179,7 +179,7 @@ test "a click on a small page goes there, and the keys keep scrolling" {
     let h = small_window()
     let r = beside(mut h, 40)
     let top = r.n.grid.image_of(1).to_u64()
-    let (x, y) = (h.tree.x[top] + 2.0, h.tree.y[top] + 2.0)
+    let (x, y) = (h.tree.x[top] + 4.0, h.tree.y[top] + 4.0)
     r.press_at(mut h, x, y)
     r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
     assert r.page(h) == 1 && r.n.grid.chosen == 1 && h.input.focused == NONE
@@ -247,7 +247,7 @@ test "the outline is asked for when its tab shows, and an entry goes there" {
     while r.n.toc.list.slots[k] != first { k += 1 }
     assert h.tree.text(r.n.toc.pages[k]).eq("1")
     let right = h.tree.x[r.n.toc.pages[k].to_u64()] + h.tree.w[r.n.toc.pages[k].to_u64()]
-    assert right > h.tree.x[first.to_u64()] + h.tree.w[first.to_u64()] - 5.0 && r.y == 0.0
+    assert right > h.tree.x[first.to_u64()] + h.tree.w[first.to_u64()] - 10.0 && r.y == 0.0
     r.click_on(mut h, r.n.toc.folds[k])
     assert r.n.toc.shown == [0, 1] && r.y == 0.0
     r.click_on(mut h, r.n.toc.row(1))
@@ -287,7 +287,7 @@ test "another theme keeps the panel and its pictures" {
     r.hear(mut h, .Outline([contents_entry("One", 0, 0), contents_entry("Two", 1, 20)]))
     r.n.toc.set_open(mut h.tree, 0, true)
     r.click_on(mut h, r.n.thumbnails.node)
-    r.on_event(mut h, .Wheel { x: 320.0, y: 200.0, dx: 0.0, dy: 300.0, mods: 0 })
+    r.on_event(mut h, .Wheel { x: 640.0, y: 400.0, dx: 0.0, dy: 600.0, mods: 0 })
     r.serve_thumbs(mut h)
     let (pages, at) = (r.thumb_pages(), r.n.grid.bar.aim)
     r.wishes.clear()
@@ -302,8 +302,8 @@ test "letters are selected beside the panel as without it" {
     let h = small_window()
     let r = beside(mut h, 3)
     let (left, top) = r.corner(h, 0)
-    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / 2.0).to_f32() + 10.0, BAR + (top / 2.0).to_f32() + 5.0)
-    assert page == 0 && (across * r.sheets.scale() * 2.0 - 20.0).abs() < 1.0 && (down * r.sheets.scale() * 2.0 - 10.0).abs() < 1.0
+    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / ZOOM.to_f64()).to_f32() + 20.0, BAR + (top / ZOOM.to_f64()).to_f32() + 10.0)
+    assert page == 0 && (across * r.sheets.scale() * ZOOM.to_f64() - 20.0).abs() < 1.0 && (down * r.sheets.scale() * ZOOM.to_f64() - 10.0).abs() < 1.0
 }
 
 test "a window with the panel open comes to rest" {
@@ -314,7 +314,7 @@ test "a window with the panel open comes to rest" {
     r.press_key(mut h, KEY_F4, 0)
     r.serve_thumbs(mut h)
     r.serve(mut h)
-    r.on_event(mut h, .PointerMove { x: 320.0, y: 90.0 })
+    r.on_event(mut h, .PointerMove { x: 640.0, y: 180.0 })
     let turns: u64 = 0
     while r.tick(mut h, 0.05) && turns < 100 { turns += 1 }
     assert turns < 100 && !r.tick(mut h, 0.05)

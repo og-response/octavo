@@ -140,9 +140,9 @@ test "a signature that is not there yet is made first, then placed" {
     assert r.pick_row(mut h, "Signature")
     assert r.signing is .Some(_) && h.tree.shown(r.n.sign.back)
     let (x, y) = (h.tree.x[r.n.sign.pad.to_u64()], h.tree.y[r.n.sign.pad.to_u64()])
-    r.on_event(mut h, .PointerDown { x: x + 10.0, y: y + 10.0, button: .Left, mods: 0, time: 0 })
-    r.on_event(mut h, .PointerMove { x: x + 90.0, y: y + 40.0 })
-    r.on_event(mut h, .PointerUp { x: x + 90.0, y: y + 40.0, button: .Left, mods: 0 })
+    r.on_event(mut h, .PointerDown { x: x + 20.0, y: y + 20.0, button: .Left, mods: 0, time: 0 })
+    r.on_event(mut h, .PointerMove { x: x + 180.0, y: y + 80.0 })
+    r.on_event(mut h, .PointerUp { x: x + 180.0, y: y + 80.0, button: .Left, mods: 0 })
     r.wishes.clear()
     r.click_on(mut h, r.n.sign.use_it)
     assert r.signing is .None && r.placing == .Some(.Signature)
@@ -166,15 +166,15 @@ test "a handle in the gap between two pages changes the size by what it is dragg
         item.y1 = top + 40.0
         r.items = [item]
         r.picked = 7
-        r.scroll_to(h, 0.0, r.sheets.top(1) - 100.0)
+        r.scroll_to(h, 0.0, r.sheets.top(1) - 200.0)
         r.settle(mut h)
         let handle = r.n.style.handles[corner].to_u64()
         let (x, y) = (h.tree.x[handle] + h.tree.w[handle] / 2.0, h.tree.y[handle] + h.tree.h[handle] / 2.0)
         let (_, down) = r.point_of(h, page, x, y)
         assert down < 0.0 || down > 600.0
         r.press_at(mut h, x, y)
-        r.on_event(mut h, .PointerMove { x: x + 10.0, y })
-        r.on_event(mut h, .PointerUp { x: x + 10.0, y, button: .Left, mods: 0 })
+        r.on_event(mut h, .PointerMove { x: x + 20.0, y })
+        r.on_event(mut h, .PointerUp { x: x + 20.0, y, button: .Left, mods: 0 })
         let changes = r.changes()
         assert changes.len() == 1
         let .Update(to) = changes[0] else { assert false; return }

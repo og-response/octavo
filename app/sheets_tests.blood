@@ -11,22 +11,22 @@ fn some_sheets() -> Sheets {
 test "pages stand under each other with a gap before, between and after them" {
     let s = some_sheets()
     s.zoom = 1.5
-    assert s.scale() == 1.0
-    assert s.top(0) == 8.0 && s.top(1) == 816.0 && s.top(2) == 1424.0
-    assert s.height() == 1462.0 && s.width() == 816.0
+    assert s.scale() == 2.0
+    assert s.top(0) == 16.0 && s.top(1) == 1632.0 && s.top(2) == 2848.0
+    assert s.height() == 2924.0 && s.width() == 1632.0
 }
 
 test "a spot finds its page, and gaps belong to the page after them" {
     let s = some_sheets()
     s.zoom = 1.5
-    for (y, page) in [(-50.0f64, 0u64), (0.0f64, 0u64), (807.9f64, 0u64), (808.0f64, 1u64), (816.0f64, 1u64), (1423.0f64, 2u64), (9999.0f64, 2u64)] {
+    for (y, page) in [(-100.0f64, 0u64), (0.0f64, 0u64), (1615.8f64, 0u64), (1616.0f64, 1u64), (1632.0f64, 1u64), (2846.0f64, 2u64), (19998.0f64, 2u64)] {
         assert s.page_at(y) == page
     }
 }
 
 test "a spot stays where it is through any zoom" {
     let s = some_sheets()
-    for y in [-3.0f64, 0.0f64, 7.0f64, 300.0f64, 811.0f64, 1430.0f64, 1500.0f64] {
+    for y in [-6.0f64, 0.0f64, 14.0f64, 600.0f64, 1622.0f64, 2860.0f64, 3000.0f64] {
         s.zoom = 1.5
         let spot = s.spot(y)
         assert (s.y_of(spot) - y).abs() < 1e-9
@@ -39,11 +39,11 @@ test "a spot stays where it is through any zoom" {
 
 test "a page fits the view by its width, or whole" {
     let s = some_sheets()
-    s.zoom = s.zoom_to_fit(0, 416.0, .None)
-    assert (s.width() - 416.0).abs() < 1e-9
-    s.zoom = s.zoom_to_fit(0, 416.0, .Some(216.0))
-    assert (s.sizes[0].height * s.scale() - 200.0).abs() < 1e-9
-    assert s.zoom_to_fit(0, 1.0, .None) == MIN_ZOOM
+    s.zoom = s.zoom_to_fit(0, 832.0, .None)
+    assert (s.width() - 832.0).abs() < 1e-9
+    s.zoom = s.zoom_to_fit(0, 832.0, .Some(432.0))
+    assert (s.sizes[0].height * s.scale() - 400.0).abs() < 1e-9
+    assert s.zoom_to_fit(0, 2.0, .None) == MIN_ZOOM
 }
 
 test "zoom steps go up and down and stop at the ends" {

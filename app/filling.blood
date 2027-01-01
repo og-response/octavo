@@ -59,7 +59,7 @@ struct Writing {
 const MARK: f64 = 14.0
 const TEXT_SIZE: f64 = 12.0
 const DATE_SIZE: f64 = 11.0
-const WRITER_W: f32 = 130.0
+const WRITER_W: f32 = 260.0
 
 fn Reader.fill_rows(r: Reader) -> Vec<Entry> {
     let rows: Vec<Entry> = [
@@ -493,14 +493,14 @@ fn Reader.place_writer(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let .Some(w) = r.writing else { return }
     let (x, y) = r.on_window(host, w.page, w.x, w.y)
     let (_, h) = host.size()
-    let shows = y > BAR - 4.0 && y < h - 8.0
+    let shows = y > BAR - 8.0 && y < h - 16.0
     for id in [r.n.writer.box_id, r.n.writer.text_id] { host.tree.set_visible(id, shows) }
     // No wider than the view, so that it lies on no panel.
     // As wide as the box of a field, but never too narrow to type in.
-    let asked = if r.block_width(host) is .Some(box) { box.max(WRITER_W) } else if r.field_width(host, w.field) is .Some(box) { box.max(60.0) } else { WRITER_W }
-    let wide = asked.min(r.view_end(host) - r.view_start(host) - 4.0).max(20.0)
-    let x = x.min(r.view_end(host) - wide - 2.0).max(r.view_start(host) + 2.0)
-    move_field(r.n.writer, mut host.tree, x - 2.0, y - 2.0)
+    let asked = if r.block_width(host) is .Some(box) { box.max(WRITER_W) } else if r.field_width(host, w.field) is .Some(box) { box.max(120.0) } else { WRITER_W }
+    let wide = asked.min(r.view_end(host) - r.view_start(host) - 8.0).max(40.0)
+    let x = x.min(r.view_end(host) - wide - 4.0).max(r.view_start(host) + 4.0)
+    move_field(r.n.writer, mut host.tree, x - 4.0, y - 4.0)
     for id in [r.n.writer.box_id, r.n.writer.text_id] {
         let i = id.to_u64()
         let _ = host.tree.set_rect(id, host.tree.x[i], host.tree.y[i], wide, host.tree.h[i])
@@ -515,7 +515,7 @@ fn Reader.field_width(r: Reader, host: ovel.host.HeadlessHost, name: str) -> Opt
     let w = r.fields[at.field].widgets[at.widget]
     let (left, _) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
     let (right, _) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
-    .Some(right - left + 4.0)
+    .Some(right - left + 8.0)
 }
 
 /// The frame around the picked item, or around what a press is drawing.
@@ -546,9 +546,9 @@ fn Reader.place_frame(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let sides: [(f32, f32, f32, f32); 4] = if shows is .Some((page, f)) && page < r.sheets.sizes.len() {
         let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
         let (bx, by) = r.on_window(host, page, f.x1, f.y1)
-        let (x, y) = (ax - 2.0, ay - 2.0)
-        let (w, t) = (bx - ax + 4.0, by - ay + 4.0)
-        [(x, y, w, 1.0), (x, y + t - 1.0, w, 1.0), (x, y, 1.0, t), (x + w - 1.0, y, 1.0, t)]
+        let (x, y) = (ax - 4.0, ay - 4.0)
+        let (w, t) = (bx - ax + 8.0, by - ay + 8.0)
+        [(x, y, w, 2.0), (x, y + t - 2.0, w, 2.0), (x, y, 2.0, t), (x + w - 2.0, y, 2.0, t)]
     } else {
         [(0.0, 0.0, 0.0, 0.0); 4]
     }

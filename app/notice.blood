@@ -39,7 +39,7 @@ fn notice_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> NoticeNodes 
     for _ in 0..8 { cells.push(plate(mut t, theme.text, 0.0)) }
     let mark = icon(mut t, NONE, 0, I_CHECK, ICON, theme.text)
     let text = note(mut t, theme.text)
-    let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 52.0, 16.0).node_id
+    let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 104.0, 32.0).node_id
     t.set_fg(show, theme.accent_ink())
     let shut = key(mut t, theme, I_CLOSE, "Dismiss")
     for id in [edge, back, mark, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
@@ -67,15 +67,15 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(n.show, folder)
     let (start, end) = (r.view_start(host), r.view_end(host))
     let theme = theme_of(r.dark)
-    let wide = (end - start).max(40.0)
+    let wide = (end - start).max(80.0)
     // The button goes under the words where they do not fit in one row.
     let words = text_box(host.tree, n.text, said.text).0
-    let two = folder && 12.0 + words + 90.0 > wide
-    let tall: f32 = if two { 44.0 } else { 24.0 }
+    let two = folder && 24.0 + words + 180.0 > wide
+    let tall: f32 = if two { 88.0 } else { 48.0 }
     let y = r.view_bottom(host) - tall
-    let cy = y + 12.0
+    let cy = y + 24.0
     let _ = host.tree.set_rect(n.back, start, y, wide, tall)
-    let _ = host.tree.set_rect(n.edge, start, y, wide, 0.5)
+    let _ = host.tree.set_rect(n.edge, start, y, wide, 1.0)
     let busy = said.mood == .Busy
     host.tree.set_visible(n.mark, !busy)
     if busy {
@@ -84,19 +84,19 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
             let cell = n.cells[i]
             host.tree.set_visible(cell, true)
             host.tree.set_bg(cell, if i < r.done_eighths { theme.accent } else { dim })
-            let _ = host.tree.set_rect(cell, start + 6.0 + (i % 4).to_f32() * 4.0, cy - 5.0 + (i / 4).to_f32() * 5.5, 3.0, 4.5)
+            let _ = host.tree.set_rect(cell, start + 12.0 + (i % 4).to_f32() * 8.0, cy - 10.0 + (i / 4).to_f32() * 11.0, 6.0, 9.0)
         }
     } else {
         let bad = said.mood == .Bad
         host.tree.set_path(n.mark, icon_path(if bad { I_WARN } else { I_CHECK }, ICON))
         host.tree.set_fg(n.mark, if bad { theme.danger } else { theme.text })
-        host.tree.move_to(n.mark, start + 6.0, cy - ICON / 2.0)
+        host.tree.move_to(n.mark, start + 12.0, cy - ICON / 2.0)
     }
-    let taken: f32 = if folder && !two { 100.0 } else { 40.0 }
-    let _ = write_at(mut host.tree, n.text, said.text, start + 24.0, cy, (wide - taken).max(1.0))
-    n.shut.move_to(mut host.tree, end - 18.0 - BUTTON / 2.0, cy - BUTTON / 2.0)
+    let taken: f32 = if folder && !two { 200.0 } else { 80.0 }
+    let _ = write_at(mut host.tree, n.text, said.text, start + 48.0, cy, (wide - taken).max(1.0))
+    n.shut.move_to(mut host.tree, end - 36.0 - BUTTON / 2.0, cy - BUTTON / 2.0)
     if folder {
-        let (bx, by) = if two { (start + 22.0, y + 23.0) } else { (end - 82.0, cy - 8.0) }
+        let (bx, by) = if two { (start + 44.0, y + 46.0) } else { (end - 164.0, cy - 16.0) }
         host.tree.move_to(n.show, bx, by)
     }
 }

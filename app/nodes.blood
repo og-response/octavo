@@ -129,7 +129,7 @@ struct Nodes {
 const MENU: [str; 11] = ["Fit width", "Fit page", "-", "50 %", "75 %", "100 %", "125 %", "150 %", "200 %", "400 %", "800 %"]
 const MENU_KEYS: [str; 6] = ["Ctrl+2", "Ctrl+0", "", "", "", "Ctrl+1"]
 const MENU_ZOOMS: [f64; 11] = [0.0, 0.0, 0.0, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0, 8.0]
-const MENU_W: f32 = 74.0
+const MENU_W: f32 = 148.0
 
 fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, BAR, 1.0, 1.0, theme.bg, theme.text)
@@ -137,7 +137,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let layer = t.add_scroll_layer(view)
     let slots = Vec.with_capacity<Slot>(SLOTS)
     for _ in 0..SLOTS {
-        let shade = soft_node(mut t, view, layer, theme.shadow, 14.0)
+        let shade = soft_node(mut t, view, layer, theme.shadow, 28.0)
         let paper = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, 0)
         let sheet = t.add_node(view, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, 1.0, 1.0, 0, 0xFFFFFFFF)
         for id in [shade, paper, sheet] { t.set_visible(id, false) }
@@ -149,19 +149,19 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
         t.set_visible(mark, false)
         marks.push(mark)
     }
-    let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, 1.0, faded(theme.text_muted, 0xB0), 0)
-    t.set_radius(thumb, 1.5)
+    let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 6.0, 2.0, faded(theme.text_muted, 0xB0), 0)
+    t.set_radius(thumb, 3.0)
     let dock = plate(mut t, theme.surface, 0.0)
     let dock_line = plate(mut t, theme.border, 0.0)
     let side_back = plate(mut t, theme.surface, 0.0)
     let side_line = plate(mut t, theme.border, 0.0)
-    let seg = plate(mut t, theme.bg, 4.0)
+    let seg = plate(mut t, theme.bg, 8.0)
     t.set_edge(seg, theme.border)
-    let seg_pill = plate(mut t, chosen_tint(theme), 3.0)
+    let seg_pill = plate(mut t, chosen_tint(theme), 6.0)
     t.set_edge(seg_pill, faded(theme.accent, 0x70))
     // Both make their rows now, for as high a window as there may be and with
     // the lowest cells: rows made later would lie over the menu and the search.
-    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 3.0, TALLEST, 2, 80.0, 0)
+    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 6.0, TALLEST, 2, 160.0, 0)
     let groups: Vec<(u32, u32)> = []
     for _ in 0..GROUPS {
         let label = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, TINY)
@@ -183,14 +183,14 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     // The one button that a narrow bar has for the two.
     let move_key = key(mut t, theme, I_MOVE, "Move: drag to scroll")
     let back = key(mut t, theme, I_LEFT, "Page before")
-    t.set_path(back.icon, icon_path(I_LEFT, 9.0))
-    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 23.0)
+    t.set_path(back.icon, icon_path(I_LEFT, 18.0))
+    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 46.0)
     t.set_bg(field.box_id, theme.bg)
     let count = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, 1.0)
     let forward = key(mut t, theme, I_RIGHT, "Next page")
-    t.set_path(forward.icon, icon_path(I_RIGHT, 9.0))
+    t.set_path(forward.icon, icon_path(I_RIGHT, 18.0))
     let smaller = key(mut t, theme, I_MINUS, "Smaller (Ctrl+-)")
-    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 24.0, 14.0, 0, theme.text)
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 48.0, 28.0, 0, theme.text)
     t.set_radius(zoom, theme.radius)
     let larger = key(mut t, theme, I_PLUS, "Larger (Ctrl++)")
     let fit = key(mut t, theme, I_FIT, "Fit width or page")
@@ -201,16 +201,16 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let tools = tools(mut t, theme)
     let bar = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, BAR, theme.surface, theme.text)
     let line = plate(mut t, theme.border, 0.0)
-    let mark_plate = plate(mut t, theme.surface_alt, 3.5)
+    let mark_plate = plate(mut t, theme.surface_alt, 7.0)
     t.set_sheen(mark_plate, theme.sheen)
-    let mark_icon = icon(mut t, NONE, 0, I_FOLDS, 9.0, theme.accent)
+    let mark_icon = icon(mut t, NONE, 0, I_FOLDS, 18.0, theme.accent)
     // Over the mark, which is what it looks like.
     tools.toggle = key(mut t, theme, "", "Tools (Ctrl+E)")
     let words = top_words(mut t, theme)
     let sep = plate(mut t, theme.border, 0.0)
     let strip = strip_nodes(mut t, theme)
     // The field that the button of the search looks like.
-    let find_box = plate(mut t, theme.bg, 4.0)
+    let find_box = plate(mut t, theme.bg, 8.0)
     t.set_edge(find_box, theme.border)
     let search = key(mut t, theme, I_SEARCH, "Find in the document (Ctrl+F)")
     let _ = t.set_rect(search.node, 0.0, 0.0, FIND_W, BUTTON)
@@ -228,7 +228,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let say = note(mut t, theme.text)
     t.set_face(say, ovel.core.FONT_TITLE)
     let why = note(mut t, theme.text_muted)
-    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 76.0, 18.0).node_id
+    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 152.0, 36.0).node_id
     t.set_fg(choose, theme.accent_ink())
     let panel = plate(mut t, theme.surface, 0.0)
     let panel_edge = plate(mut t, theme.border, 0.0)
@@ -267,11 +267,11 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     t.set_radius(address_back, theme.radius)
     let address = note(mut t, theme.text)
     for id in [address_back, address] { t.set_visible(id, false) }
-    let ask = confirm_nodes(mut t, theme, ["Save", "× Don't save", "Cancel"], [42.0, 62.0, 48.0], 1)
-    let over = confirm_nodes(mut t, theme, ["× Replace", "Save as…", "Cancel"], [52.0, 48.0, 48.0], 0)
-    let erase = confirm_nodes(mut t, theme, ["× Erase it", "Keep it", "Cancel"], [52.0, 48.0, 48.0], 0)
-    let fix = confirm_nodes(mut t, theme, ["× Fix it", "Don't fix", "Cancel"], [52.0, 48.0, 48.0], 0)
-    let part = confirm_nodes(mut t, theme, ["× Extract", "", "Cancel"], [52.0, 48.0, 48.0], 0)
+    let ask = confirm_nodes(mut t, theme, ["Save", "× Don't save", "Cancel"], [84.0, 124.0, 96.0], 1)
+    let over = confirm_nodes(mut t, theme, ["× Replace", "Save as…", "Cancel"], [104.0, 96.0, 96.0], 0)
+    let erase = confirm_nodes(mut t, theme, ["× Erase it", "Keep it", "Cancel"], [104.0, 96.0, 96.0], 0)
+    let fix = confirm_nodes(mut t, theme, ["× Fix it", "Don't fix", "Cancel"], [104.0, 96.0, 96.0], 0)
+    let part = confirm_nodes(mut t, theme, ["× Extract", "", "Cancel"], [104.0, 96.0, 96.0], 0)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let card = card_nodes(mut t, theme)
     let tops = top_menus(mut t, theme, words)

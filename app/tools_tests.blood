@@ -31,7 +31,7 @@ test "a narrow window has room for one panel at a time" {
     let h = small_window()
     let r = reading(mut h, 2)
     h.resize(480, 420)
-    r.on_event(mut h, .Resize { width: 240.0, height: 210.0 })
+    r.on_event(mut h, .Resize { width: 480.0, height: 420.0 })
     r.press_key(mut h, KEY_F4, 0)
     assert r.side_shows()
     r.click_on(mut h, r.n.tools.toggle.node)

@@ -17,11 +17,11 @@ test "a drawn stroke becomes one item with the color that was chosen" {
     let r = drawing_reader(mut h)
     r.set_ink(2)
     r.take_tool(mut h, .Draw)
-    r.press_at(mut h, 150.0, 150.0)
-    r.on_event(mut h, .PointerMove { x: 180.0, y: 170.0 })
-    r.on_event(mut h, .PointerMove { x: 210.0, y: 150.0 })
+    r.press_at(mut h, 300.0, 300.0)
+    r.on_event(mut h, .PointerMove { x: 360.0, y: 340.0 })
+    r.on_event(mut h, .PointerMove { x: 420.0, y: 300.0 })
     assert h.tree.shown(r.n.style.lines[0])
-    r.on_event(mut h, .PointerUp { x: 210.0, y: 150.0, button: .Left, mods: 0 })
+    r.on_event(mut h, .PointerUp { x: 420.0, y: 300.0, button: .Left, mods: 0 })
     let items = placed(r.wishes)
     assert items.len() == 1 && items[0].color == 2 && items[0].x1 > items[0].x0
     assert !h.tree.shown(r.n.style.lines[0])
@@ -31,10 +31,10 @@ test "the hand drags the pages" {
     let h = small_window()
     let r = drawing_reader(mut h)
     r.take_tool(mut h, .Hand)
-    r.press_at(mut h, 200.0, 200.0)
-    r.on_event(mut h, .PointerMove { x: 200.0, y: 100.0 })
-    r.on_event(mut h, .PointerUp { x: 200.0, y: 100.0, button: .Left, mods: 0 })
-    assert r.y == 100.0 && r.selection is .None
+    r.press_at(mut h, 400.0, 400.0)
+    r.on_event(mut h, .PointerMove { x: 400.0, y: 200.0 })
+    r.on_event(mut h, .PointerUp { x: 400.0, y: 200.0, button: .Left, mods: 0 })
+    assert r.y == 200.0 && r.selection is .None
     r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
     assert !r.hand
 }

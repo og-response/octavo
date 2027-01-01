@@ -395,7 +395,7 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     r.dark = dark
     let old = std.mem.replace(mut host.tree, ovel.core.Tree.with_capacity(256))
     host.tree.set_scale(old.scale)
-    host.tree.set_zoom(ZOOM)
+    set_units(mut host.tree)
     // The fonts of the headings come after the two of the text.
     let heads: Option<(ovel.font.Font, ovel.font.Font)> = .None
     if old.fonts.len() >= 4 {

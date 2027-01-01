@@ -7,9 +7,9 @@ const SELECT_ALL: u32 = 'a'
 const KEY_F3: u32 = ovel.input.KEY_F1 + 2
 const KEY_F4: u32 = ovel.input.KEY_F1 + 3
 
-const LINE: f64 = 24.0
+const LINE: f64 = 48.0
 /// How much of the last view stays after a page down.
-const KEEP: f64 = 16.0
+const KEEP: f64 = 32.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     if e is .CloseRequest { r.ask_close(mut host) }
@@ -107,7 +107,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) == 0 { r.wheel_side(mut host, x, y, dy) }
             } else if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
                 r.fit = .Free
-                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.005), (x - r.view_start(host)).to_f64(), (y - BAR).to_f64())
+                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.0025), (x - r.view_start(host)).to_f64(), (y - BAR).to_f64())
             } else if (mods & ovel.input.MOD_SHIFT) != 0 && dx == 0.0 {
                 r.scroll_to(host, r.x + dy.to_f64(), r.y)
             } else {
@@ -262,9 +262,9 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
     let at = r.hot.to_u64()
     if r.mode_of(r.hot) is .Some(_) {
         // Beside the rail, level with its button.
-        host.tree.move_to(r.n.tip.node, RAIL + 2.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
+        host.tree.move_to(r.n.tip.node, RAIL + 4.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
     } else {
-        host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 2.0).max(2.0), host.tree.y[id])
+        host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 4.0).max(4.0), host.tree.y[id])
     }
     false
 }
@@ -432,7 +432,7 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     }
     if id == r.n.zoom {
         let (w, h) = host.size()
-        let x = (host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()] - MENU_W).min(w - MENU_W - 2.0).max(2.0)
+        let x = (host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()] - MENU_W).min(w - MENU_W - 4.0).max(4.0)
         r.n.menu.open_within(mut host.tree, x, host.tree.y[id.to_u64()], w, h)
     }
 }

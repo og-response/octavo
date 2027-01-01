@@ -130,7 +130,7 @@ fn menu_items(which: u64) -> Vec<Item3> {
     }
 }
 
-const BAR_MENU_W: [f32; 6] = [136.0, 124.0, 124.0, 116.0, 116.0, 100.0]
+const BAR_MENU_W: [f32; 6] = [272.0, 248.0, 248.0, 232.0, 232.0, 200.0]
 
 struct Top {
     word: u32
@@ -151,13 +151,13 @@ const CARD_LINES: u64 = 15
 fn top_words(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
     for i in 0..5 {
-        let word = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 10.0, 15.0, 0, theme.text)
-        t.set_radius(word, 4.0)
+        let word = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 20.0, 30.0, 0, theme.text)
+        t.set_radius(word, 8.0)
         let text = words_node(mut t, word, 0, theme.text, ovel.core.FONT_UI, 1.0)
         out.push((word, text))
     }
     let burger = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, BUTTON, BUTTON, 0, theme.text)
-    t.set_radius(burger, 4.0)
+    t.set_radius(burger, 8.0)
     let lines = icon(mut t, burger, 0, I_MENU, ICON, theme.text)
     out.push((burger, lines))
     out
@@ -179,12 +179,12 @@ fn top_menus(mut t: ovel.core.Tree, theme: ovel.visual.Theme, words: [(u32, u32)
 
 fn card_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Card {
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 2.5)
+    t.set_radius(edge, theme.radius + 5.0)
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 2.0)
+    t.set_radius(back, theme.radius + 4.0)
     let lines: Vec<u32> = []
     for _ in 0..CARD_LINES * 2 { lines.push(note(mut t, theme.text)) }
-    let shut = ovel.widgets.button(mut t, NONE, 0, theme, "Close", 42.0, 16.0).node_id
+    let shut = ovel.widgets.button(mut t, NONE, 0, theme, "Close", 84.0, 32.0).node_id
     t.set_fg(shut, theme.accent_ink())
     for id in [edge, back, shut] { t.set_visible(id, false) }
     for id in lines { t.set_visible(id, false) }
@@ -261,7 +261,7 @@ fn Reader.open_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
     let x = host.tree.x[r.n.tops[i].word.to_u64()]
     // In a small window the menus open under its one button.
     let x = if w < SMALL { host.tree.x[r.n.tops[BURGER].word.to_u64()] } else { x }
-    r.n.tops[i].menu.open_within(mut host.tree, x, BAR - 1.0, w, h)
+    r.n.tops[i].menu.open_within(mut host.tree, x, BAR - 2.0, w, h)
 }
 
 fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
@@ -337,31 +337,31 @@ fn Reader.place_words(mut r: Reader, mut host: ovel.host.HeadlessHost) -> f32 {
     let open = r.open_menu_at()
     let (w, _) = host.size()
     let small = w < SMALL
-    let cy = BAR_TOP + (BAR - 0.5) / 2.0
-    let x = 25.0
+    let cy = BAR_TOP + (BAR - 1.0) / 2.0
+    let x = 50.0
     // A narrow row has its words closer, for the tabs.
-    let gap: f32 = if w < 420.0 { 6.0 } else { 10.0 }
+    let gap: f32 = if w < 840.0 { 12.0 } else { 20.0 }
     for i in 0..5u64 {
         let (word, text) = (r.n.tops[i].word, r.n.tops[i].text)
         host.tree.set_visible(word, !small)
         host.tree.set_visible(text, !small)
         if small { continue }
         let wide = text_box(host.tree, text, MENU_WORDS[i]).0 - 2.0 * host.tree.fonts[ovel.core.FONT_UI].pad
-        let _ = host.tree.set_rect(word, x, cy - 7.5, wide + gap, 15.0)
+        let _ = host.tree.set_rect(word, x, cy - 15.0, wide + gap, 30.0)
         let _ = write_mid(mut host.tree, text, MENU_WORDS[i], x + (wide + gap) / 2.0, cy, wide + gap)
         let lit = open == .Some(i)
         host.tree.set_bg(word, if lit { chosen_tint(theme) } else { 0 })
         host.tree.set_sheen(word, if lit { theme.sheen } else { 0 })
-        x += wide + gap + 1.0
+        x += wide + gap + 2.0
     }
     let (burger, lines) = (r.n.tops[BURGER].word, r.n.tops[BURGER].text)
     host.tree.set_visible(burger, small)
     host.tree.set_visible(lines, small)
     if !small { return x }
-    let _ = host.tree.set_rect(burger, 4.0, cy - BUTTON / 2.0, BUTTON, BUTTON)
-    host.tree.move_to(lines, 4.0 + (BUTTON - ICON) / 2.0, cy - ICON / 2.0)
+    let _ = host.tree.set_rect(burger, 8.0, cy - BUTTON / 2.0, BUTTON, BUTTON)
+    host.tree.move_to(lines, 8.0 + (BUTTON - ICON) / 2.0, cy - ICON / 2.0)
     host.tree.set_bg(burger, if open is .Some(_) { chosen_tint(theme) } else { 0 })
-    4.0 + BUTTON
+    8.0 + BUTTON
 }
 
 fn Reader.show_card(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u8) {
@@ -377,12 +377,12 @@ fn Reader.place_card(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let lines: Vec<(str, str)> = if r.card is .Some(which) { card_text(which) } else { [] }
     let (w, h) = host.size()
     let line = ovel.widgets.text_height(host.tree, 1)
-    let step = ((h - 40.0) / CARD_LINES.to_f32()).min(line + 1.0)
-    let wide = (w - 12.0).min(230.0)
-    let tall = step * lines.len().to_f32() + 36.0
-    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(1.0))
+    let step = ((h - 80.0) / CARD_LINES.to_f32()).min(line + 2.0)
+    let wide = (w - 24.0).min(460.0)
+    let tall = step * lines.len().to_f32() + 72.0
+    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(2.0))
     if on {
-        let _ = host.tree.set_rect(r.n.card.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+        let _ = host.tree.set_rect(r.n.card.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
         let _ = host.tree.set_rect(r.n.card.back, x, y, wide, tall)
     }
     for k in 0..CARD_LINES {
@@ -391,14 +391,14 @@ fn Reader.place_card(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.set_visible(left, shows)
         host.tree.set_visible(right, shows)
         if !shows { continue }
-        let at = y + 8.0 + k.to_f32() * step
+        let at = y + 16.0 + k.to_f32() * step
         let (name, keys) = (lines[k].0.clone(), lines[k].1.clone())
         let kw = if keys.is_empty() { 0.0 } else { ovel.widgets.text_width(host.tree, keys) }
-        let _ = write_note(mut host.tree, left, name, x + 9.0, at, wide - kw - 24.0)
-        let _ = write_note(mut host.tree, right, keys, x + wide - 9.0 - kw, at, kw + 1.0)
+        let _ = write_note(mut host.tree, left, name, x + 18.0, at, wide - kw - 48.0)
+        let _ = write_note(mut host.tree, right, keys, x + wide - 18.0 - kw, at, kw + 2.0)
         host.tree.set_fg(right, theme_of(r.dark).text_muted)
     }
-    if on { host.tree.move_to(r.n.card.shut, x + wide - 50.0, y + tall - 22.0) }
+    if on { host.tree.move_to(r.n.card.shut, x + wide - 100.0, y + tall - 44.0) }
 }
 
 /// An event while the card is open.

@@ -1,9 +1,9 @@
 namespace octavo_app
 
-/// A window of 400 by 300 units.
+/// A window of 800 by 600 units.
 fn small_window() -> ovel.host.HeadlessHost {
     let h = ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width: 800, height: 600, clear_rgba: 0, transparent_glass: false })
-    h.tree.set_zoom(ZOOM)
+    set_units(mut h.tree)
     h
 }
 
@@ -90,7 +90,7 @@ test "the pages in view are asked for first, then the ones beside them" {
     let r = reading(mut h, 9)
     let pages: Vec<u64> = [w.page for w in r.asks()]
     assert pages == [0, 1]
-    r.scroll_to(h, 0.0, r.sheets.top(5) - 100.0)
+    r.scroll_to(h, 0.0, r.sheets.top(5) - 200.0)
     r.settle(mut h)
     pages = [w.page for w in r.asks()]
     assert pages == [4, 5, 6, 3]
@@ -115,10 +115,10 @@ test "a picture is asked for once, and those far from the view are let go" {
 test "the wheel zooms with Ctrl, and the spot under the pointer stays" {
     let h = small_window()
     let r = reading(mut h, 9)
-    r.scroll_to(h, 0.0, 700.0)
-    let before = r.sheets.spot(r.y + 150.0)
-    r.on_event(mut h, .Wheel { x: 200.0, y: BAR + 150.0, dx: 0.0, dy: -60.0, mods: ovel.input.MOD_CTRL })
-    let after = r.sheets.spot(r.y + 150.0)
+    r.scroll_to(h, 0.0, 1400.0)
+    let before = r.sheets.spot(r.y + 300.0)
+    r.on_event(mut h, .Wheel { x: 400.0, y: BAR + 300.0, dx: 0.0, dy: -120.0, mods: ovel.input.MOD_CTRL })
+    let after = r.sheets.spot(r.y + 300.0)
     assert r.sheets.zoom > 1.0 && after.page == before.page
     assert (after.points - before.points).abs() < 0.001
 }
@@ -131,7 +131,7 @@ test "while a new picture is drawn the old one is stretched over the page" {
     r.press_key(mut h, '=', ovel.input.MOD_CTRL)
     let (paper, sheet) = (s.paper.to_u64(), s.sheet.to_u64())
     assert r.asks().len() == 1 && s.image != ovel.image.NO_IMAGE
-    assert (h.tree.w[paper] - h.tree.w[sheet]).abs() < 1.0 && (h.tree.h[paper] - h.tree.h[sheet]).abs() < 1.0
+    assert (h.tree.w[paper] - h.tree.w[sheet]).abs() < 2.0 && (h.tree.h[paper] - h.tree.h[sheet]).abs() < 2.0
 }
 
 test "of a page that is very large only the part in view is drawn" {
@@ -194,11 +194,11 @@ test "the thumb of the scroll bar takes the document with it" {
     let h = small_window()
     let r = reading(mut h, 9)
     let i = r.n.thumb.to_u64()
-    let x = h.tree.x[i] + 1.0
-    r.press_at(mut h, x, h.tree.y[i] + 2.0)
-    r.on_event(mut h, .PointerMove { x, y: 5000.0 })
+    let x = h.tree.x[i] + 2.0
+    r.press_at(mut h, x, h.tree.y[i] + 4.0)
+    r.on_event(mut h, .PointerMove { x, y: 10000.0 })
     assert r.page(h) == 8
-    r.on_event(mut h, .PointerMove { x, y: -5000.0 })
+    r.on_event(mut h, .PointerMove { x, y: -10000.0 })
     assert r.y == 0.0
 }
 
@@ -221,7 +221,7 @@ test "the page keeps its fit when the window changes" {
     r.press_key(mut h, '0', ovel.input.MOD_CTRL)
     let small = r.sheets.zoom
     h.resize(1600, 1200)
-    r.on_event(mut h, .Resize { width: 800.0, height: 600.0 })
+    r.on_event(mut h, .Resize { width: 1600.0, height: 1200.0 })
     assert r.sheets.zoom > small
     assert (r.sheets.sizes[0].height * r.sheets.scale() + 2.0 * GAP - r.view_size(h).1).abs() < 0.001
 }
@@ -245,7 +245,7 @@ test "a button tells its name when the pointer rests on it" {
     let h = small_window()
     let r = reading(mut h, 9)
     let i = r.n.larger.node.to_u64()
-    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 2.0, y: h.tree.y[i] + 2.0 })
+    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 4.0, y: h.tree.y[i] + 4.0 })
     assert r.tick(mut h, 0.1) && !h.tree.shown(r.n.tip.node)
     assert !r.tick(mut h, TIP_S) && h.tree.shown(r.n.tip.node)
     r.on_event(mut h, .PointerLeave)
@@ -254,7 +254,7 @@ test "a button tells its name when the pointer rests on it" {
 
 fn window_of(width: u32, height: u32) -> ovel.host.HeadlessHost {
     let h = ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width, height, clear_rgba: 0, transparent_glass: false })
-    h.tree.set_zoom(ZOOM)
+    set_units(mut h.tree)
     h
 }
 
@@ -290,7 +290,7 @@ test "a new theme while the pointer rests on a button brings no name" {
     let h = small_window()
     let r = reading(mut h, 3)
     let i = r.n.larger.node.to_u64()
-    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 2.0, y: h.tree.y[i] + 2.0 })
+    r.on_event(mut h, .PointerMove { x: h.tree.x[i] + 4.0, y: h.tree.y[i] + 4.0 })
     assert r.tick(mut h, 0.1)
     r.on_event(mut h, .Theme { dark: false })
     assert !r.tick(mut h, 0.6) && !h.tree.shown(r.n.tip.node)
@@ -355,9 +355,9 @@ test "a press that leaves its button lets the keys scroll" {
     let h = small_window()
     let r = reading(mut h, 3)
     let i = r.n.larger.node.to_u64()
-    r.press_at(mut h, h.tree.x[i] + 2.0, h.tree.y[i] + 2.0)
-    r.on_event(mut h, .PointerMove { x: 100.0, y: 200.0 })
-    r.on_event(mut h, .PointerUp { x: 100.0, y: 200.0, button: .Left, mods: 0 })
+    r.press_at(mut h, h.tree.x[i] + 4.0, h.tree.y[i] + 4.0)
+    r.on_event(mut h, .PointerMove { x: 200.0, y: 400.0 })
+    r.on_event(mut h, .PointerUp { x: 200.0, y: 400.0, button: .Left, mods: 0 })
     let zoom = r.sheets.zoom
     r.press_key(mut h, ovel.input.KEY_SPACE, 0)
     assert r.y > 0.0 && r.sheets.zoom == zoom

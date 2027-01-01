@@ -2,14 +2,14 @@
 /// with its cross, and a button that opens another one.
 namespace octavo_app
 
-const TAB_H: f32 = 16.0
+const TAB_H: f32 = 32.0
 /// Chips that show at once at most.
 const CHIPS: u64 = 16
-const CHIP_MOST: f32 = 150.0
-const CHIP_LEAST: f32 = 56.0
-const CROSS: f32 = 12.0
+const CHIP_MOST: f32 = 300.0
+const CHIP_LEAST: f32 = 112.0
+const CROSS: f32 = 24.0
 /// The room of the number of the tabs that do not show.
-const MORE_W: f32 = 18.0
+const MORE_W: f32 = 36.0
 
 @derive(Eq, Show)
 struct TabLabel {
@@ -40,12 +40,12 @@ fn strip_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Strip {
     let chips: Vec<Chip> = []
     for _ in 0..CHIPS {
         let node = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, CHIP_LEAST, TAB_H, 0, theme.text)
-        t.set_radius(node, 4.0)
-        let mark = icon(mut t, node, 0, I_FILE, 8.0, theme.text_muted)
+        t.set_radius(node, 8.0)
+        let mark = icon(mut t, node, 0, I_FILE, 16.0, theme.text_muted)
         let label = words_node(mut t, node, 0, theme.text, ovel.core.FONT_UI, 1.0)
         let cross = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, CROSS, CROSS, 0, theme.text)
-        t.set_radius(cross, 3.0)
-        let cross_icon = icon(mut t, cross, 0, I_CLOSE, 7.0, theme.text_muted)
+        t.set_radius(cross, 6.0)
+        let cross_icon = icon(mut t, cross, 0, I_CLOSE, 14.0, theme.text_muted)
         for id in [node, mark, label, cross, cross_icon] { t.set_visible(id, false) }
         chips.push(Chip { node, mark, label, cross, cross_icon })
     }
@@ -74,11 +74,11 @@ fn Reader.tab_labels(r: Reader) -> Vec<TabLabel> {
 /// begin at `to`.
 fn Reader.place_strip(mut r: Reader, mut host: ovel.host.HeadlessHost, from: f32, to: f32) {
     let theme = theme_of(r.dark)
-    let cy = BAR_TOP + (BAR - 0.5) / 2.0
+    let cy = BAR_TOP + (BAR - 1.0) / 2.0
     let y = cy - TAB_H / 2.0
     let labels = r.tab_labels()
     let alone = labels.len() == 1 && r.state is .Empty
-    let room = (to - from - BUTTON - 3.0).max(CHIP_LEAST)
+    let room = (to - from - BUTTON - 6.0).max(CHIP_LEAST)
     let fit = std.num.max((room / CHIP_LEAST).floor().to_u64(), 1)
     // Where not all have room, the number of the others stands after them.
     let over = !alone && labels.len() > std.num.min(fit, CHIPS)
@@ -101,11 +101,11 @@ fn Reader.place_strip(mut r: Reader, mut host: ovel.host.HeadlessHost, from: f32
     for k in 0..shown {
         let tab = first + k
         let name = tab_name(labels[tab])
-        let w = (text_box(host.tree, r.n.strip.chips[k].label, name).0 + 31.5).max(74.0).min(CHIP_MOST)
+        let w = (text_box(host.tree, r.n.strip.chips[k].label, name).0 + 63.0).max(148.0).min(CHIP_MOST)
         wants.push(w)
-        total += w + 3.0
+        total += w + 6.0
     }
-    let most = if total > room { (room / shown.to_f32() - 3.0).floor() } else { CHIP_MOST }
+    let most = if total > room { kit_floor(room / shown.to_f32() - 6.0) } else { CHIP_MOST }
     let x = from
     for k in 0..CHIPS {
         let c = r.n.strip.chips[k]
@@ -119,22 +119,22 @@ fn Reader.place_strip(mut r: Reader, mut host: ovel.host.HeadlessHost, from: f32
         host.tree.set_bg(c.node, if lit { theme.surface_alt } else { 0 })
         host.tree.set_sheen(c.node, if lit { theme.sheen } else { 0 })
         // A narrow tab has no room for the sign of a file.
-        let signed = wide >= text_box(host.tree, c.label, tab_name(labels[tab])).0 + 31.0 || wide >= 100.0
+        let signed = wide >= text_box(host.tree, c.label, tab_name(labels[tab])).0 + 62.0 || wide >= 200.0
         host.tree.set_visible(c.mark, signed)
-        host.tree.move_to(c.mark, x + 5.0, cy - 4.0)
+        host.tree.move_to(c.mark, x + 10.0, cy - 8.0)
         host.tree.set_fg(c.mark, if lit { theme.accent_2 } else { theme.text_muted })
-        let name_x = x + if signed { 16.0 } else { 5.0 }
-        let name_room = x + wide - CROSS - 3.0 - name_x
+        let name_x = x + if signed { 32.0 } else { 10.0 }
+        let name_room = x + wide - CROSS - 6.0 - name_x
         let cut = middle_cut(host.tree, c.label, tab_name(labels[tab]), name_room)
         let _ = write_at(mut host.tree, c.label, cut, name_x, cy, name_room)
         host.tree.set_fg(c.label, if lit { theme.text } else { theme.text_muted })
-        host.tree.move_to(c.cross, x + wide - CROSS - 1.0, cy - CROSS / 2.0)
-        host.tree.move_to(c.cross_icon, x + wide - CROSS + 1.5, cy - 3.5)
-        x += wide + 3.0
+        host.tree.move_to(c.cross, x + wide - CROSS - 2.0, cy - CROSS / 2.0)
+        host.tree.move_to(c.cross_icon, x + wide - CROSS + 3.0, cy - 7.0)
+        x += wide + 6.0
     }
     host.tree.set_visible(r.n.strip.more, over)
     if over {
-        let _ = write_mid(mut host.tree, r.n.strip.more, "+${labels.len() - shown}", x + MORE_W / 2.0 - 1.0, cy, 2.0 * MORE_W)
+        let _ = write_mid(mut host.tree, r.n.strip.more, "+${labels.len() - shown}", x + MORE_W / 2.0 - 2.0, cy, 2.0 * MORE_W)
         x += MORE_W
     }
     r.n.strip.add.move_to(mut host.tree, x.min(to - BUTTON), cy - BUTTON / 2.0)

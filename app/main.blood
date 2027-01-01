@@ -45,7 +45,7 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     // Its own title bar holds the menus and the tabs, where the system allows it.
     let .Some(window) = ovel_window.WindowHost.open_frameless(spec, "Octavo", .Active) else { return }
     window.set_min_size(480, 420)
-    window.host.tree.set_zoom(ZOOM)
+    set_units(mut window.host.tree)
     window.host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
     let strong = octavo_fonts.interface_strong() ?? []
     set_headings(mut window.host.tree, strong.clone(), strong.clone())

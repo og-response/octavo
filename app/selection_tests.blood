@@ -99,14 +99,14 @@ test "a drag past the edge scrolls and selects on" {
     r.serve_text(mut h)
     let a = r.spot(h, 0, 76.0, 25.0)
     r.press_on(mut h, a, 0, 0)
-    r.on_event(mut h, .PointerMove { x: a.0, y: 340.0 })
+    r.on_event(mut h, .PointerMove { x: a.0, y: 680.0 })
     assert r.y == 0.0
     for _ in 0..90 {
         assert r.tick(mut h, 0.016)
         r.serve_text(mut h)
     }
-    assert r.y > 300.0 && r.selection is .Some(s) && s.from == Place { page: 0, letter: 5 } && s.to.page > 0
-    r.let_go(mut h, (a.0, 340.0))
+    assert r.y > 600.0 && r.selection is .Some(s) && s.from == Place { page: 0, letter: 5 } && s.to.page > 0
+    r.let_go(mut h, (a.0, 680.0))
     let y = r.y
     assert !r.tick(mut h, 0.016) && r.y == y
 }

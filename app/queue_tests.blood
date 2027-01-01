@@ -454,7 +454,7 @@ test "a save that fails is seen over the grid of pages" {
         r.hear(mut h, .NotSaved("It could not be saved"))
         r.settle(mut h)
         let i = r.n.notice.back.to_u64()
-        let (x, y) = (h.tree.x[i] + h.tree.w[i] / 2.0, h.tree.y[i] + 2.0)
+        let (x, y) = (h.tree.x[i] + h.tree.w[i] / 2.0, h.tree.y[i] + 4.0)
         assert ovel.input.hit_test(h.tree, x, y) == r.n.notice.back
     }
 }
