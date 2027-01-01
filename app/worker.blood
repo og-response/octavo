@@ -15,6 +15,8 @@ struct Want {
 
 enum Ask {
     Open(str)
+    /// Open a locked file.
+    Unlock { path: str, password: str }
     /// Draw these, the first one first, and forget the list before. `taken`
     /// counts the pictures the window had when it made the list.
     Draw { list: Vec<Want>, taken: u64 }
@@ -40,7 +42,9 @@ enum Ask {
 }
 
 enum Told {
-    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize>, fields: Vec<octavo.Field> }
+    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize>, fields: Vec<octavo.Field>, repaired: bool = false, lost: u64 = 0 }
+    /// The file is locked, and `wrong` tells that another password was given.
+    NeedsPassword { path: str, wrong: bool }
     Failed { path: str, reason: str }
     Drawn { want: Want, picture: octavo.Bitmap }
     Thumb { want: Want, picture: octavo.Bitmap }
@@ -112,6 +116,10 @@ struct Worker {
     /// program has saved it since.
     seen: Option<Seen> = .None
     session: Option<Session>
+    /// Locks what is saved as the file was.
+    lock: Option<octavo.Lock> = .None
+    /// The document is not the bytes of the file, which was locked or damaged.
+    anew: bool = false
     stamp: u64
     /// Pages of which text blocks or links are to be listed.
     wanted: Vec<Listed>
@@ -140,20 +148,12 @@ fn Worker.new() -> Worker { Worker { document: .None, list: [], done: 0, sent: [
 fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
     match ask {
         .Open(path) => {
-            w.list.clear()
-            w.done = 0
-            w.unread.clear()
-            w.thumbs.clear()
-            w.outline = false
-            w.copying = .None
-            w.search = Search.none()
-            w.exporting = .None
-            w.session = .None
-            w.seen = .None
-            w.stamp = 0
-            w.wanted.clear()
-            w.document = .None
-            .Some(w.open(path))
+            w.forget()
+            .Some(w.open(path, ""))
+        }
+        .Unlock { path, password } => {
+            w.forget()
+            .Some(w.open(path, password))
         }
         .Draw { list, taken } => {
             let on_the_way = std.num.min(w.drawn - taken, w.sent.len())
@@ -208,21 +208,44 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
     }
 }
 
-fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
+/// Let go of the document that was open.
+fn Worker.forget(mut w: Worker) {
+    w.list.clear()
+    w.done = 0
+    w.unread.clear()
+    w.thumbs.clear()
+    w.outline = false
+    w.copying = .None
+    w.search = Search.none()
+    w.exporting = .None
+    w.session = .None
+    w.seen = .None
+    w.stamp = 0
+    w.wanted.clear()
+    w.document = .None
+    w.lock = .None
+    w.anew = false
+}
+
+fn Worker.open(mut w: Worker, path: str, password: str) -> Told needs { std.sys.Fs } {
     try {
         let bytes = std.sys.Fs.read(path)?
-        let document = octavo.Document.open(bytes.clone())?
+        let ready = octavo.ready(bytes.clone(), password)?
+        let document = octavo.Document.open(ready.data.clone())?
         let sizes = Vec.with_capacity<octavo.PageSize>(document.page_count())
         for i in 0..document.page_count() { sizes.push(document.page_size(i)) }
         if sizes.is_empty() { fail octavo.Unreadable { reason: "It has no pages" } }
         let title = document.title()
         // A file that can't be changed is still read; its form is then not filled.
-        let fields: Vec<octavo.Field> = fields_of(bytes.clone()) catch {
+        let fields: Vec<octavo.Field> = fields_of(ready.data.clone()) catch {
             octavo.Unreadable { .. } => []
         }
         w.seen = .Some(Seen { path: path.clone(), print: fingerprint(bytes) })
         w.document = .Some(document)
-        .Opened { path: path.clone(), title, sizes, fields }
+        w.anew = ready.repaired || ready.lock is .Some(_)
+        let (repaired, lost) = (ready.repaired, ready.lost)
+        w.lock = ready.lock
+        .Opened { path: path.clone(), title, sizes, fields, repaired, lost }
     } catch {
         std.sys.IoError { kind, .. } => {
             let reason = match kind {
@@ -233,6 +256,8 @@ fn Worker.open(mut w: Worker, path: str) -> Told needs { std.sys.Fs } {
             .Failed { path: path.clone(), reason }
         }
         octavo.Unreadable { reason } => .Failed { path: path.clone(), reason }
+        octavo.NotReady.Unreadable { reason } => .Failed { path: path.clone(), reason }
+        octavo.NotReady.Locked { wrong } => .NeedsPassword { path: path.clone(), wrong }
     }
 }
 

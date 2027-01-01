@@ -1,0 +1,240 @@
+/// Reads values straight from the bytes of a PDF, and forgives what a damaged
+/// file gets wrong: a value that breaks off gives its first part.
+namespace octavo
+
+/// Where the next value starts.
+@derive(Copy)
+struct Parser { at: u64 }
+
+/// An object as it stands in a file.
+struct Found {
+    num: u32
+    gen: u16
+    value: Value
+    /// Where it ends.
+    end: u64
+}
+
+/// Values inside one another.
+const MAX_DEEP: u64 = 60
+
+/// Where the spaces and comments from `from` on end.
+fn skip_blank(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() {
+        if data[i] == '%' {
+            while i < data.len() && data[i] != '\n' && data[i] != '\r' { i += 1 }
+        } else if is_space(data[i]) {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// The number that the digits at `from` write, and where they end.
+fn digits(data: [u8], from: u64) -> Option<(u64, u64)> {
+    let i = from
+    let n: u64 = 0
+    while i < data.len() && data[i] >= '0' && data[i] <= '9' && i - from < 18 {
+        n = n * 10 + (data[i] - '0').to_u64()
+        i += 1
+    }
+    if i == from { .None } else { .Some((n, i)) }
+}
+
+/// A name without its `#` escapes.
+fn plain_name(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '#' && i + 2 < raw.len() {
+            if hex_value(raw[i + 1]) is .Some(high) && hex_value(raw[i + 2]) is .Some(low) {
+                out.push(high * 16 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push(raw[i])
+        i += 1
+    }
+    out
+}
+
+/// The value at the place of the parser, `.None` at the end and at a word that
+/// is no value, which stays where it is.
+fn Parser.value(mut p: Parser, data: [u8], depth: u64) -> Option<Value> {
+    let start = skip_blank(data, p.at)
+    let s = Scanner { at: start }
+    let token = s.next(data)
+    p.at = s.at
+    match token {
+        .End => .None
+        .Number(n) => .Some(p.number(data, start, n))
+        .Name { start: from, end } => .Some(.Name(plain_name(data[from..end])))
+        .Text { .. } | .Hex { .. } => {
+            let out: Vec<u8> = []
+            push_string(data, token, mut out)
+            .Some(.Str(out))
+        }
+        .ArrayOpen => .Some(if depth < MAX_DEEP { p.array(data, depth) } else { .Null })
+        .DictOpen => .Some(if depth < MAX_DEEP { .Dict(p.dict(data, depth)) } else { .Null })
+        .ArrayClose | .DictClose | .Op(_) => {
+            let word = data[start..s.at]
+            if word.eq("true") { return .Some(.Bool(true)) }
+            if word.eq("false") { return .Some(.Bool(false)) }
+            if word.eq("null") { return .Some(.Null) }
+            p.at = start
+            .None
+        }
+    }
+}
+
+/// A number, or a reference that starts with one.
+fn Parser.number(mut p: Parser, data: [u8], start: u64, n: f64) -> Value {
+    let raw = data[start..p.at]
+    let signed: u64 = if raw[0] == '-' || raw[0] == '+' { 1 } else { 0 }
+    if digits(raw, signed) is .Some((whole, end)) && end == raw.len() {
+        if signed == 0 && whole <= 0xFFFF_FFFF && reference_end(data, p.at) is .Some((gen, after)) {
+            p.at = after
+            return .Ref { num: whole.to_u32(), gen }
+        }
+        return .Int(if raw[0] == '-' { -whole.to_i64() } else { whole.to_i64() })
+    }
+    let points: u64 = 0
+    for i in signed..raw.len() {
+        if raw[i] == '.' { points += 1 } else if raw[i] < '0' || raw[i] > '9' { points = 2 }
+    }
+    if points < 2 && raw.len() > signed + points { .Real(raw.to_vec()) } else { number_value(n) }
+}
+
+/// The rest of a reference after its number: the generation, `R`, and where it ends.
+fn reference_end(data: [u8], from: u64) -> Option<(u16, u64)> {
+    let (gen, end) = digits(data, skip_blank(data, from))?
+    if gen > 0xFFFF { return .None }
+    let at = skip_blank(data, end)
+    if at == end || at >= data.len() || data[at] != 'R' || word_end(data, at) != at + 1 { return .None }
+    .Some((gen.to_u16(), at + 1))
+}
+
+/// Pass over a word that is no value. False at what must end every value.
+fn Parser.skip_word(mut p: Parser, data: [u8]) -> bool {
+    if p.at >= data.len() || data[p.at] == '>' { return false }
+    let end = word_end(data, p.at)
+    let word = data[p.at..end]
+    if word.eq("obj") || word.eq("endobj") || word.eq("stream") || word.eq("endstream") { return false }
+    p.at = std.num.max(end, p.at + 1)
+    true
+}
+
+fn Parser.array(mut p: Parser, data: [u8], depth: u64) -> Value {
+    let items: Vec<Value> = []
+    while true {
+        p.at = skip_blank(data, p.at)
+        if p.at >= data.len() { break }
+        if data[p.at] == ']' {
+            p.at += 1
+            break
+        }
+        match p.value(data, depth + 1) {
+            .Some(v) => items.push(move v)
+            .None => { if !p.skip_word(data) { break } }
+        }
+    }
+    .Array(items)
+}
+
+fn Parser.dict(mut p: Parser, data: [u8], depth: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let key: Option<Vec<u8>> = .None
+    while true {
+        p.at = skip_blank(data, p.at)
+        if p.at >= data.len() { break }
+        if data[p.at] == '>' {
+            p.at += if p.at + 1 < data.len() && data[p.at + 1] == '>' { 2 } else { 1 }
+            break
+        }
+        let .Some(v) = p.value(data, depth + 1) else {
+            if !p.skip_word(data) { break }
+            continue
+        }
+        if std.mem.replace(mut key, .None) is .Some(k) {
+            if !(v is .Null) { out.push(Entry { key: k, value: move v }) }
+        } else if v is .Name(name) {
+            key = .Some(name.clone())
+        }
+    }
+    out
+}
+
+/// The number and the generation of the object that starts at `at`, and where
+/// its value starts.
+fn header_at(data: [u8], at: u64) -> Option<(u32, u16, u64)> {
+    let (num, a) = digits(data, skip_blank(data, at))?
+    let (gen, b) = digits(data, skip_blank(data, a))?
+    let word = skip_blank(data, b)
+    if num > 0xFFFF_FFFF || gen > 0xFFFF || word + 3 > data.len() || !data[word..word + 3].eq("obj") { return .None }
+    .Some((num.to_u32(), gen.to_u16(), word + 3))
+}
+
+/// The object that starts at `at`. `places` tell where the length of a stream
+/// is when it is an object of its own.
+fn object_at(data: [u8], at: u64, places: Map<u32, Place>) -> Option<Found> {
+    let (num, gen, from) = header_at(data, at)?
+    let p = Parser { at: from }
+    let value = p.value(data, 0) ?? .Null
+    let word = skip_blank(data, p.at)
+    if value is .Dict(d) && data[word..].starts_with("stream") {
+        let start = body_start(data, word + 6)
+        let (stop, end) = body_end(data, start, length_of(data, d, places))
+        return .Some(Found { num, gen, value: .Stream(d.clone(), data[start..stop].to_vec()), end })
+    }
+    .Some(Found { num, gen, value, end: p.at })
+}
+
+/// Where the data of a stream starts after the word `stream`.
+fn body_start(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && data[i] == ' ' { i += 1 }
+    // Spaces that no end of line follows are the first bytes of the data.
+    if i < data.len() && data[i] != '\r' && data[i] != '\n' { return from }
+    if i < data.len() && data[i] == '\r' { i += 1 }
+    if i < data.len() && data[i] == '\n' { i += 1 }
+    i
+}
+
+/// Where the data of a stream ends, and where the stream does. Its length is
+/// taken only when the word that ends a stream follows.
+fn body_end(data: [u8], start: u64, length: Option<u64>) -> (u64, u64) {
+    let n = data.len()
+    if length is .Some(size) && size <= n - start {
+        let i = start + size
+        while i < n && is_space(data[i]) { i += 1 }
+        if data[i..].starts_with("endstream") { return (start + size, i + 9) }
+    }
+    let end = std.bytes.find(data, start, n, "endstream")
+    let after = std.num.min(end + 9, n)
+    if end == n {
+        end = std.bytes.find(data, start, n, "endobj")
+        after = end
+    }
+    let stop = end
+    if stop > start && data[stop - 1] == '\n' { stop -= 1 }
+    if stop > start && data[stop - 1] == '\r' && (stop < end || end < n) { stop -= 1 }
+    (stop, after)
+}
+
+fn length_of(data: [u8], dict: [Entry], places: Map<u32, Place>) -> Option<u64> {
+    match value_in(dict, "Length") {
+        .Int(n) if n >= 0 => .Some(n.to_u64())
+        .Ref { num, .. } => {
+            let .Some(.At(offset)) = places.lookup(num) else { return .None }
+            let (found, _, from) = header_at(data, offset)?
+            if found != num { return .None }
+            let (size, _) = digits(data, skip_blank(data, from))?
+            .Some(size)
+        }
+        _ => .None
+    }
+}

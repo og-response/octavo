@@ -2,27 +2,30 @@
 /// not at all.
 namespace octavo_cli
 
-fn edit(given: Vec<str>) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage, Signed } {
+fn edit(given: Vec<str>, password: str) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable, octavo.EditError, Usage, Signed } {
     let allowed = given.len() > 0 && given[given.len() - 1] == BREAK_SIGNATURE
     let words = if allowed { given.len() - 1 } else { given.len() }
     let args: Vec<str> = [given[i].clone() for i in 0..words]
     if args.len() < 3 { fail Usage {} }
     let command = args[0].clone()
     let input = std.sys.Fs.read(args[1])?
-    let e = octavo.Editor.open(input.clone())?
+    let ready = ready_from(input.clone(), args[1], password)?
+    let e = octavo.Editor.open(ready.data)?
     let signed = e.is_signed()
     let out: Vec<u8> = []
     match command {
         "compact" if args.len() == 3 => out = e.save_compact()?
         "extract" if args.len() == 4 => out = e.extract(page_list(args[3], e.page_count())?)?
         _ => {
-            change(mut e, args)?
+            change(mut e, args, password)?
             out = e.save()?
         }
     }
+    // What came out of a locked file stays locked.
+    if ready.lock is .Some(lock) { out = lock.seal(out)? }
     if !allowed {
         // These write the file anew or take the form away. Any other change is
-        // added after the signed bytes, unless the file is too damaged for that.
+        // added after the signed bytes, unless the file is locked or too damaged for that.
         let breaks = command == "compact" || command == "extract" || command == "flatten" || !begins_with(out, input)
         if signed && breaks { fail Signed { path: args[1].clone(), how: "is signed and $command would break the signature" } }
         if loses_signature(args[2], out)? { fail Signed { path: args[2].clone(), how: "is a signed file that this would replace" } }
@@ -73,7 +76,7 @@ fn has_bytes(bytes: [u8], mark: [u8]) -> bool {
 }
 
 /// Make the change that `args` ask for.
-fn change(mut e: octavo.Editor, args: [str]) needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, octavo.EditError, Usage } {
+fn change(mut e: octavo.Editor, args: [str], password: str) needs { octavo.SystemFonts, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.EditError, Usage } {
     let command = args[0].clone()
     let n = args.len()
     let black = octavo.Color.rgb(0, 0, 0)
@@ -124,7 +127,7 @@ fn change(mut e: octavo.Editor, args: [str]) needs { octavo.SystemFonts, std.sys
             for k in 3..n { fill(mut e, args[k])? }
         }
         "flatten" if n == 3 => e.flatten()?
-        _ => { if !change_content(mut e, args)? { fail Usage {} } }
+        _ => { if !change_content(mut e, args, password)? { fail Usage {} } }
     }
 }
 
@@ -164,8 +167,9 @@ fn fill(mut e: octavo.Editor, pair: str) needs { octavo.SystemFonts } fails { oc
 }
 
 /// One line for each field of the form.
-fn fields(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable } {
-    let e = octavo.Editor.open(std.sys.Fs.read(path)?)?
+fn fields(path: str, password: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, octavo.Unreadable } {
+    let file = load(path, password)?
+    let e = octavo.Editor.open(move file.data)?
     let out = ""
     for f in move e.fields() {
         out.push("${printable(f.name)}\t${kind_name(f.kind)}\t${printable(f.value)}")

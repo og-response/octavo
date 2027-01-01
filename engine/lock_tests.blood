@@ -1,0 +1,145 @@
+namespace octavo
+
+// Two pages of 60 by 40 points with a red and a green square, and the title
+// "Small", locked by another program with the passwords `user` and `owner`.
+
+/// RC4 with a key of 40 bits.
+const RC4_40: str = "JVBERi0xLjMKJb/3ov4KMSAwIG9iago8PCAvUGFnZXMgMyAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1RpdGxlIDxhYmZiNDM4ODI1PiA+PgplbmRvYmoKMyAwIG9iago8PCAvQ291bnQgMiAvS2lkcyBbIDQgMCBSIDUgMCBSIF0gL1R5cGUgL1BhZ2VzID4+CmVuZG9iago0IDAgb2JqCjw8IC9Db250ZW50cyA2IDAgUiAvTWVkaWFCb3ggWyAwIDAgNjAgNDAgXSAvUGFyZW50IDMgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0NvbnRlbnRzIDcgMCBSIC9NZWRpYUJveCBbIDAgMCA2MCA0MCBdIC9QYXJlbnQgMyAwIFIgL1Jlc291cmNlcyA8PCA+PiAvVHlwZSAvUGFnZSA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDIzID4+CnN0cmVhbQq4ROqhLla6HvGcJW4k/bhHljkb9UWdcQplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL0xlbmd0aCAyMyA+PgpzdHJlYW0Ku0hNRNC3DkuQnCbBOGpHbXwJwvDbdYcKZW5kc3RyZWFtCmVuZG9iago4IDAgb2JqCjw8IC9GaWx0ZXIgL1N0YW5kYXJkIC9MZW5ndGggNDAgL08gPDk0ZTgwOTQ0MTk2NjJhNzc0NDQyZmIwNzJlM2Q5ZjE5ZTlkMTMwZWMwOWE0ZDAwNjFlNzhmZTkyMGY3YWI2MmY+IC9QIC0xMiAvUiAyIC9VIDxjYzVjZGNlYzAyZjMxNzE5YjE4OThmNzY0NmFhZDdlNDk1N2MwNWEyNWNiNjg3MWRjOGNlZThjMTY5NWYxZmVlPiAvViAxID4+CmVuZG9iagp4cmVmCjAgOQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTA1IDAwMDAwIG4gCjAwMDAwMDAxNzAgMDAwMDAgbiAKMDAwMDAwMDI3NCAwMDAwMCBuIAowMDAwMDAwMzc4IDAwMDAwIG4gCjAwMDAwMDA0NTEgMDAwMDAgbiAKMDAwMDAwMDUyNCAwMDAwMCBuIAp0cmFpbGVyIDw8IC9JbmZvIDIgMCBSIC9Sb290IDEgMCBSIC9TaXplIDkgL0lEIFs8MzE0MTU5MjY1MzU4OTc5MzIzODQ2MjY0MzM4MzI3OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOCAwIFIgPj4Kc3RhcnR4cmVmCjczMQolJUVPRgo="
+
+/// RC4 with 128 bits; anyone can read it, `owner` is the password to change it.
+const RC4_128: str = "JVBERi0xLjUKJb/3ov4KMSAwIG9iago8PCAvUGFnZXMgMyAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1RpdGxlIDw0NmNhNjk5NjFmPiA+PgplbmRvYmoKMyAwIG9iago8PCAvQ291bnQgMiAvS2lkcyBbIDQgMCBSIDUgMCBSIF0gL1R5cGUgL1BhZ2VzID4+CmVuZG9iago0IDAgb2JqCjw8IC9Db250ZW50cyA2IDAgUiAvTWVkaWFCb3ggWyAwIDAgNjAgNDAgXSAvUGFyZW50IDMgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0NvbnRlbnRzIDcgMCBSIC9NZWRpYUJveCBbIDAgMCA2MCA0MCBdIC9QYXJlbnQgMyAwIFIgL1Jlc291cmNlcyA8PCA+PiAvVHlwZSAvUGFnZSA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDIzID4+CnN0cmVhbQqf/J3Jf8BPe7jVF5jLFwH7oEsritQgnwplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL0xlbmd0aCAyMyA+PgpzdHJlYW0Klq3poGasHjB2Y9hjkxwEaQha9vHIqY4KZW5kc3RyZWFtCmVuZG9iago4IDAgb2JqCjw8IC9DRiA8PCAvU3RkQ0YgPDwgL0F1dGhFdmVudCAvRG9jT3BlbiAvQ0ZNIC9WMiAvTGVuZ3RoIDE2ID4+ID4+IC9FbmNyeXB0TWV0YWRhdGEgZmFsc2UgL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAxMjggL08gPDU2NmZhODczZWUzM2M3OTdjZDNiOTA0ZmRhZGY4MTRhZmEzNGRmOWEzOGY2ZWQ0MWI5ODRlMmM2ZGEyYWE2ZjU+IC9PRSA8PiAvUCAtMTAyOCAvUiA0IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPGY4NTZhNmYwN2U3ZDU1ZDU5MTlkMWQ0OGIwMzViZDg0MDAyMTQ0Njk5MGI5ZTQxMTQwNzFhNGQ5MTA0OTg0YzE+IC9VRSA8PiAvViA0ID4+CmVuZG9iagp4cmVmCjAgOQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTA1IDAwMDAwIG4gCjAwMDAwMDAxNzAgMDAwMDAgbiAKMDAwMDAwMDI3NCAwMDAwMCBuIAowMDAwMDAwMzc4IDAwMDAwIG4gCjAwMDAwMDA0NTEgMDAwMDAgbiAKMDAwMDAwMDUyNCAwMDAwMCBuIAp0cmFpbGVyIDw8IC9JbmZvIDIgMCBSIC9Sb290IDEgMCBSIC9TaXplIDkgL0lEIFs8MzE0MTU5MjY1MzU4OTc5MzIzODQ2MjY0MzM4MzI3OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOCAwIFIgPj4Kc3RhcnR4cmVmCjg2MAolJUVPRgo="
+
+/// AES with 128 bits, objects in streams.
+const AES_128: str = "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"
+
+/// AES with 256 bits as the first programs did it.
+const AES_256_OLD: str = "JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvRXh0ZW5zaW9ucyA8PCAvQURCRSA8PCAvQmFzZVZlcnNpb24gLzEuNyAvRXh0ZW5zaW9uTGV2ZWwgMyA+PiA+PiAvUGFnZXMgMyAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1RpdGxlIDxhNTMzZDA5MWYwYzRkM2E0M2UyZGJlYzZhYWMwMGYyMDQ4NGMwZTJkNmM3ODY2NmM2ZmIzM2JlNmE5NjY5ZjBkPiA+PgplbmRvYmoKMyAwIG9iago8PCAvQ291bnQgMiAvS2lkcyBbIDQgMCBSIDUgMCBSIF0gL1R5cGUgL1BhZ2VzID4+CmVuZG9iago0IDAgb2JqCjw8IC9Db250ZW50cyA2IDAgUiAvTWVkaWFCb3ggWyAwIDAgNjAgNDAgXSAvUGFyZW50IDMgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0NvbnRlbnRzIDcgMCBSIC9NZWRpYUJveCBbIDAgMCA2MCA0MCBdIC9QYXJlbnQgMyAwIFIgL1Jlc291cmNlcyA8PCA+PiAvVHlwZSAvUGFnZSA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDQ4ID4+CnN0cmVhbQqh8bJ3ut1W+c4w3EdWh6uzdYfLOGn+vTU9bWQlYyz923O2Uc63bSXVVXKsa3mt+zYKZW5kc3RyZWFtCmVuZG9iago3IDAgb2JqCjw8IC9MZW5ndGggNDggPj4Kc3RyZWFtCgcAktoPd2A1x78IVOML7ETA+P6+iB5/d5FpZXlfmUPht4OX5XsweienFlx4So871gplbmRzdHJlYW0KZW5kb2JqCjggMCBvYmoKPDwgL0NGIDw8IC9TdGRDRiA8PCAvQXV0aEV2ZW50IC9Eb2NPcGVuIC9DRk0gL0FFU1YzIC9MZW5ndGggMzIgPj4gPj4gL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAyNTYgL08gPDMzY2ZhNTgyZTQwZjA3NjE2MmVjNzY3ZDU0YjUzMmIwMDIxMTZjNTA4NDUyOTFmOTQ0YzUxMGE1OWYyYjMzZWY3MGU4NzA3NDYwZGFlYjVmMmE4YTg5NjE2N2E4NzMxNz4gL09FIDw0MmE0ZTM4OTM2YjYzMWIyNjQ5ZTY2ZGJjZTRjN2I1ZTBkZTcyODJkMDA5Y2Y4NDQ5MWM2Mjc1NjA4N2JmMTRlPiAvUCAtMTAyOCAvUGVybXMgPDkzZDc4MDRkODk5NThhMjdkNzJmNWQyYjExNTRjYTQ3PiAvUiA1IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPDMzMjA1MDdjMDU3MzZhODcyM2ZjMjQyYzg1OTZlOWNiYTZlYjQzY2FhMzdiM2Y2NmM4MjIyYjE5YjM1MjhhODc1NTE2ODM1MWE5NTNlZmU5ZjQ2MTU0MDYxYjFiNmQzYj4gL1VFIDxjOGE4OWNlN2NmYzM4NTk0ZTg4ZjM1NGMyZGEwNWYyMWIyYjg2M2E0NGFlMzQ1ZTRjOTIxN2Y4MDExYWJjOGZmPiAvViA1ID4+CmVuZG9iagp4cmVmCjAgOQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDEzMCAwMDAwMCBuIAowMDAwMDAwMjI1IDAwMDAwIG4gCjAwMDAwMDAyOTAgMDAwMDAgbiAKMDAwMDAwMDM5NCAwMDAwMCBuIAowMDAwMDAwNDk4IDAwMDAwIG4gCjAwMDAwMDA1OTYgMDAwMDAgbiAKMDAwMDAwMDY5NCAwMDAwMCBuIAp0cmFpbGVyIDw8IC9JbmZvIDIgMCBSIC9Sb290IDEgMCBSIC9TaXplIDkgL0lEIFs8MzE0MTU5MjY1MzU4OTc5MzIzODQ2MjY0MzM4MzI3OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOCAwIFIgPj4Kc3RhcnR4cmVmCjEyNDQKJSVFT0YK"
+
+/// AES with 256 bits, objects in streams.
+const AES_256: str = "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"
+
+/// The password is `пароль`.
+const AES_256_CYRILLIC: str = "JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvRXh0ZW5zaW9ucyA8PCAvQURCRSA8PCAvQmFzZVZlcnNpb24gLzEuNyAvRXh0ZW5zaW9uTGV2ZWwgOCA+PiA+PiAvUGFnZXMgMyAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1RpdGxlIDw2Y2VlZTA2MzY0ZDYwM2FjNDgwMWU3MzAyMGNkMTE4YzI4NzYwNDc0NjAzZGZkMzkxMDgxZDFmMGYzYTFiYzFjPiA+PgplbmRvYmoKMyAwIG9iago8PCAvQ291bnQgMiAvS2lkcyBbIDQgMCBSIDUgMCBSIF0gL1R5cGUgL1BhZ2VzID4+CmVuZG9iago0IDAgb2JqCjw8IC9Db250ZW50cyA2IDAgUiAvTWVkaWFCb3ggWyAwIDAgNjAgNDAgXSAvUGFyZW50IDMgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0NvbnRlbnRzIDcgMCBSIC9NZWRpYUJveCBbIDAgMCA2MCA0MCBdIC9QYXJlbnQgMyAwIFIgL1Jlc291cmNlcyA8PCA+PiAvVHlwZSAvUGFnZSA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDQ4IC9GaWx0ZXIgL0ZsYXRlRGVjb2RlID4+CnN0cmVhbQrWzpP8j97iA1zR4p6EyT+DjoeBgrqJdrpvUsX+sIv8JET+nMADOCscDucJDFushAoKZW5kc3RyZWFtCmVuZG9iago3IDAgb2JqCjw8IC9MZW5ndGggNDggL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4Kc3RyZWFtCjuaPwv645F49liA5/6cu5iv842o2Ftf56cYvIczbfxg0maIA0xgZLr6kkehPe/YLgplbmRzdHJlYW0KZW5kb2JqCjggMCBvYmoKPDwgL0NGIDw8IC9TdGRDRiA8PCAvQXV0aEV2ZW50IC9Eb2NPcGVuIC9DRk0gL0FFU1YzIC9MZW5ndGggMzIgPj4gPj4gL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAyNTYgL08gPGJmOTlhNzA1OGFhN2EzMjdmNWM5ZTllNTc1MjI4MzZlODIyMTdmNTI5ZDYzOWQ2MmRjYzYxZDY1YmYyZjZiZTc0YjU1OWQ3YWJlZDliODRlNmUwODkxZDJlOTUwMDljNj4gL09FIDxmNzA2OTdmODMzOTY1Yjc3NzRhZmYyYWYwMjRlYTRhNDVlYTMxM2FmYmVlOGM0ZjU2MzJhNGEyOThmOTk5MTViPiAvUCAtMTAyOCAvUGVybXMgPDA0MDIyMDMwMWQwNTk5MGNkMjllZjIxYTU4YTFmYTRjPiAvUiA2IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPGY4ODBjZTFiOWY0YjFkNzUyNmFmNDg5NDRlYWFjOWExNDYxMTlhMTRhNTc2MjY0NDUyNGZjNjMyNjY0NWE0MDc0MGIyOTRiMjQwOGI0Zjc1ODUyMzFjNDBjZTQ3NmQwOD4gL1VFIDw5ZmM5ZGM2NTA1MmZjNWE4MmFkYWI0NDBhNzQ4OTdhNmI5NDQyYmY4ZGNhMmJiMDkzYzE4ODc4NjViNTE4MjI1PiAvViA1ID4+CmVuZG9iagp4cmVmCjAgOQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDEzMCAwMDAwMCBuIAowMDAwMDAwMjI1IDAwMDAwIG4gCjAwMDAwMDAyOTAgMDAwMDAgbiAKMDAwMDAwMDM5NCAwMDAwMCBuIAowMDAwMDAwNDk4IDAwMDAwIG4gCjAwMDAwMDA2MTcgMDAwMDAgbiAKMDAwMDAwMDczNiAwMDAwMCBuIAp0cmFpbGVyIDw8IC9JbmZvIDIgMCBSIC9Sb290IDEgMCBSIC9TaXplIDkgL0lEIFs8ZTIyNjM4MDllOGEwMGYyNTUwOWRkN2I4NTY3MDc2MDI+PGUyMjYzODA5ZThhMDBmMjU1MDlkZDdiODU2NzA3NjAyPl0gL0VuY3J5cHQgOCAwIFIgPj4Kc3RhcnR4cmVmCjEyODYKJSVFT0YK"
+
+fn from_base64(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bits: u32 = 0
+    let held: u32 = 0
+    for c in std.bytes.of_str(text) {
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { break }
+        bits = (bits << 6 | v) & 0xFFFF
+        held += 6
+        if held >= 8 {
+            held -= 8
+            out.push((bits >> held).to_u8())
+        }
+    }
+    out
+}
+
+/// A file that opens with `user` or `owner`.
+pub fn locked_file() -> Vec<u8> { from_base64(AES_128) }
+
+fn title_of(data: [u8]) -> str fails { Unreadable } {
+    let d = Document.open(data.to_vec())?
+    d.title() ?? ""
+}
+
+fn needs_password(data: [u8], given: str) -> Option<bool> {
+    if (try ready(data.to_vec(), given)) is .Err(.Locked { wrong }) { .Some(wrong) } else { .None }
+}
+
+test "a locked file opens with the password of the user and of the owner" {
+    for sample in [RC4_40, AES_128, AES_256_OLD, AES_256] {
+        let data = from_base64(sample)
+        assert needs_password(data, "") == .Some(false)
+        assert needs_password(data, "User") == .Some(true)
+        for password in ["user", "owner"] {
+            let r = ready(data.clone(), password)?
+            assert !r.repaired && r.lost == 0 && r.lock is .Some(_)
+            assert pages_of(r.data)? == small_pages() && title_of(r.data)? == "Small"
+        }
+    }
+}
+
+test "a file that anyone may read opens without a password" {
+    for password in ["", "owner", "other"] {
+        let r = ready(from_base64(RC4_128), password)?
+        assert r.lock is .Some(_) && pages_of(r.data)? == small_pages()
+    }
+}
+
+test "a password may be in any letters" {
+    assert pages_of(ready(from_base64(AES_256_CYRILLIC), "пароль")?.data)? == small_pages()
+    assert needs_password(from_base64(AES_256_CYRILLIC), "Пароль") == .Some(true)
+}
+
+test "a changed file is locked again with its password" {
+    for sample in [RC4_40, AES_128, AES_256_OLD, AES_256] {
+        let r = ready(from_base64(sample), "user")?
+        let .Some(lock) = r.lock else { assert false; return }
+        let e = Editor.open(r.data)?
+        e.rotate(0, 90)?
+        let out = lock.seal(e.save()?)?
+        // Nothing of it can be read in the file.
+        for word in ["Small", "0 0 10 10 re"] { assert std.bytes.find(out, 0, out.len(), word) == out.len() }
+        assert needs_password(out, "") == .Some(false) && needs_password(out, "other") == .Some(true)
+        for password in ["user", "owner"] {
+            let again = ready(out.clone(), password)?
+            assert !again.repaired && title_of(again.data)? == "Small"
+            assert pages_of(again.data)? == [(40.0, 60.0, RED_PIXEL), (60.0, 40.0, GREEN_PIXEL)]
+        }
+    }
+}
+
+test "a new file of a locked one is locked too" {
+    let r = ready(locked_file(), "user")?
+    let .Some(lock) = r.lock else { assert false; return }
+    let e = Editor.open(r.data)?
+    let part = lock.seal(e.extract([1])?)?
+    let whole = lock.seal(e.save_compact()?)?
+    assert needs_password(part, "") == .Some(false) && needs_password(whole, "") == .Some(false)
+    assert pages_of(ready(part, "owner")?.data)? == [(60.0, 40.0, GREEN_PIXEL)]
+    assert pages_of(ready(whole, "owner")?.data)? == small_pages()
+}
+
+test "equal texts of a locked file do not look equal" {
+    let r = ready(locked_file(), "user")?
+    let .Some(lock) = r.lock else { assert false; return }
+    let t = AesTables.new()
+    let turn = Turn { num: 1, gen: 0, sealing: true }
+    let a = lock.bytes(t, mut turn, .Aes, "same")
+    let b = lock.bytes(t, mut turn, .Aes, "same")
+    assert a.len() == 32 && a != b
+}
+
+test "the value of a signature is never locked" {
+    let r = ready(locked_file(), "user")?
+    let .Some(lock) = r.lock else { assert false; return }
+    let d: Vec<Entry> = [entry_of("ByteRange", .Array([])), entry_of("Contents", .Str(b"seal")), entry_of("Name", .Str(b"Ann"))]
+    let out = lock.turned_entries(AesTables.new(), mut Turn { num: 1, gen: 0, sealing: true }, d)
+    assert value_in(out, "Contents") is .Str(s) && s == b"seal"
+    assert value_in(out, "Name") is .Str(n) && n != b"Ann"
+}
+
+test "a file that is locked and damaged opens with its password" {
+    for sample in [RC4_40, AES_256_OLD] {
+        let data = from_base64(sample)
+        let table = std.bytes.find(data, 0, data.len(), "startxref")
+        let r = ready(swapped(data, "startxref", "startxxxx"), "user")?
+        assert table < data.len() && r.repaired && r.lost == 0
+        assert pages_of(r.data)? == small_pages() && title_of(r.data)? == "Small"
+    }
+    // With the objects in locked streams the table is a stream as well.
+    for sample in [AES_128, AES_256] {
+        let data = from_base64(sample)
+        let r = ready(data[..data.len() - 12].to_vec(), "user")?
+        assert pages_of(r.data)? == small_pages() && title_of(r.data)? == "Small"
+    }
+}
+
+test "a lock without a password is named" {
+    let data = swapped(from_base64(RC4_40), "/Filter /Standard", "/Filter /Adobe.Foo")
+    let refused = try ready(data, "user")
+    assert refused is .Err(.Unreadable { reason }) && reason.contains("certificate")
+}

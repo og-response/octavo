@@ -1,0 +1,106 @@
+namespace octavo
+
+/// Two pages that take their box from the tree, one with text, and a title.
+fn small_file() -> Vec<u8> {
+    let red = "1 0 0 rg 0 0 10 10 re f"
+    let green = "0 1 0 rg 0 0 10 10 re f"
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 60 40] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        "<< /Length ${red.len()} >>\nstream\n$red\nendstream",
+        "<< /Length ${green.len()} >>\nstream\n$green\nendstream",
+        "<< /Title (Small) >>",
+    ])
+}
+
+fn small_pages() -> Vec<(f64, f64, u32)> { [(60.0, 40.0, RED_PIXEL), (60.0, 40.0, GREEN_PIXEL)] }
+
+/// `data` with the first `old` in it replaced.
+fn swapped(data: [u8], old: str, new: str) -> Vec<u8> {
+    let at = std.bytes.find(data, 0, data.len(), old)
+    assert at < data.len()
+    let out = data[..at].to_vec()
+    out.push_bytes(new)
+    out.push_bytes(data[at + old.len()..])
+    out
+}
+
+test "a good file is ready as it is" {
+    let r = ready(small_file(), "")?
+    assert r.data == small_file() && !r.repaired && r.lock is .None && r.lost == 0
+}
+
+test "what is no PDF is not repaired" {
+    assert (try ready(std.bytes.of_str("hello 1 0 obj << /Type /Page >> endobj"), "")).err() == .Some(.Unreadable { reason: "It is not a PDF" })
+}
+
+test "a file without its table is read" {
+    let data = small_file()
+    let cut = std.bytes.find(data, 0, data.len(), "xref")
+    for broken in [data[..cut].to_vec(), data[..data.len() - 30].to_vec(), swapped(data, "startxref\n", "startxref\n9"), swapped(data, "trailer", "tra")] {
+        assert (try Document.open(broken.clone())).is_err()
+        let r = ready(broken.clone(), "")?
+        assert r.repaired && r.lost == 0
+        assert pages_of(r.data)? == small_pages()
+    }
+}
+
+test "places that are wrong are found" {
+    // Every object stands further on than the table says.
+    let r = ready(swapped(small_file(), "%PDF-1.7\n", "%PDF-1.7\n%moved by an editor\n"), "")?
+    assert r.repaired && pages_of(r.data)? == small_pages()
+    let d = Document.open(r.data)?
+    assert d.title() == .Some("Small")
+    // Only the last page is not where the table says: the file opens, but the page is empty.
+    let bad = swapped(small_file(), "6 0 obj\n<<", "6 0 obj\n\n\n\n<<")
+    assert ready(bad, "")?.repaired
+}
+
+test "a stream with a wrong length is read to its end" {
+    for wrong in ["/Length 3", "/Length 4000", "/Length 9 0 R", "/Size 1"] {
+        let r = ready(swapped(small_file(), "/Length 23", wrong), "")?
+        assert r.repaired && pages_of(r.data)? == small_pages()
+    }
+}
+
+test "the pages of a broken tree stay in their order" {
+    // The root of the tree is gone: the pages know what they were under.
+    let no_root = ready(swapped(small_file(), "/Kids [3 0 R 4 0 R]", "/Kids 77 0 R"), "")?
+    assert no_root.repaired && pages_of(no_root.data)? == small_pages()
+    // The catalog is gone.
+    let no_catalog = ready(swapped(small_file(), "/Type /Catalog", "/Tipe /Catalog"), "")?
+    assert no_catalog.repaired && pages_of(no_catalog.data)? == small_pages()
+    // A node in the middle is gone, and its pages stand where it was.
+    let cut = swapped(three_pages(), "4 0 obj\n<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 9 0 R]", "4 0 xxx\n<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 9 0 R]")
+    let r = ready(cut, "")?
+    assert r.repaired && pages_of(r.data)? == original_pages()
+}
+
+test "a later object takes the place of an earlier one" {
+    let e = Editor.open(small_file())?
+    e.rotate(0, 90)?
+    let saved = e.save()?
+    let both = small_file()
+    let more = saved[small_file().len()..].to_vec()
+    both.push_bytes(swapped(more, "startxref", "startxxxx"))
+    both = swapped(both, "startxref", "startxxxx")
+    let whole = ready(both, "")?
+    assert whole.repaired && pages_of(whole.data)? == [(40.0, 60.0, RED_PIXEL), (60.0, 40.0, GREEN_PIXEL)]
+}
+
+test "a repaired file can be changed and saved" {
+    let data = small_file()
+    let r = ready(data[..data.len() - 40].to_vec(), "")?
+    let e = Editor.open(r.data)?
+    e.delete(0)?
+    assert pages_of(e.save()?)? == [(60.0, 40.0, GREEN_PIXEL)]
+}
+
+test "a file that says it is endless comes to an end" {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.7\n")
+    for i in 1..3000u64 { out.push_str("$i 0 obj (\n") }
+    assert (try ready(out.into_vec(), "")).is_err()
+}

@@ -19,6 +19,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text.
+- **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
 Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but has been used by hand only on Windows. There is no release to download yet, so build it from the source.
@@ -93,6 +94,8 @@ Editing, signing and exporting open their tools beside the rail:
 
 Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file. After text, pages, links or marks were taken out it writes the whole file anew instead, so that they are really gone.
 
+A file that is locked asks for its password, that of the user or that of the owner. What is saved or extracted from it is locked with the same passwords. A damaged file opens with what can be read of it, and Octavo says so; the file on the disk changes only when it is saved. A signature does not survive either way of saving, so a signed file that is locked or damaged is not saved from the window.
+
 ## The look of what is added
 
 The foot of the column has the colors, and for text the size and the face; it changes the picked item, too. In a window without the column a small bar over the page does the same. The handles at the corners of a picked item change its size.
@@ -137,6 +140,12 @@ The text that a page already has can be changed too, block by block, and waterma
 
 Text that is changed or taken away is no longer on the page, but `save` adds to the end of the file, so the old bytes are still in it: `compact` leaves them out. What cannot be changed without losing something is refused with the reason.
 
+A locked file needs its password before the command, and what is written is locked with it again. Other programs of the computer may see the password while the command runs.
+
+```powershell
+.\octavo.exe --password secret rotate in.pdf out.pdf 1 90
+```
+
 `octavo.exe` alone lists all commands. Places are in points from the top left corner of the page as it shows.
 
 ## The parts
@@ -162,7 +171,7 @@ Text that is changed or taken away is no longer on the page, but `save` adds to 
 - Shadings, patterns, blend modes other than Multiply and soft masks of groups are not drawn, and layers that a file hides are shown.
 - Scans packed as JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
-- Encrypted files, and files whose cross-reference table is damaged, are refused with the reason.
+- Files locked with a certificate instead of a password. The window puts in no pages of another file that needs a password, and what the owner of a file allows (printing, copying, changing) is kept in it but not enforced.
 
 ## License
 

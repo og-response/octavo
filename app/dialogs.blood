@@ -1,5 +1,6 @@
 /// The dialogs that ask for what a change needs: a watermark, a header or a
-/// footer, where a new link leads, and which pages of a file come in.
+/// footer, where a new link leads, which pages of a file come in,
+/// and the password of a locked file.
 namespace octavo_app
 
 @derive(Eq, Show)
@@ -8,6 +9,7 @@ enum Dialog {
     Running { footer: bool }
     Link { page: u64, rect: octavo.Rect, stamp: u64 }
     Insert { path: str }
+    Password { path: str, wrong: bool }
 }
 
 /// A link that was drawn and waits for where it leads.
@@ -84,12 +86,14 @@ fn Reader.dialog_words(r: Reader, d: Dialog) -> Words {
         .Running { .. } => Words { head: "Header and footer", labels: ["Left", "Centre", "Right", "Size, pt", "Pages"], values: ["", "", "{page} of {pages}", "10", "all"], hint: "{page} and {pages} are numbers" }
         .Link { .. } => Words { head: "Where does the link lead?", labels: ["Address"], values: ["https://"], hint: "A web or mail address, or a page number" }
         .Insert { path } => Words { head: "Insert from ${name_of(path)}", labels: ["Before page", "Its pages"], values: ["${r.at + 2}", "all"], hint: "The last page + 1 adds at the end" }
+        .Password { path, wrong } => password_words(name_of(path), wrong)
     }
 }
 
 fn Reader.open_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost, move d: Dialog) {
-    if !r.has_pages() { return }
+    if !r.has_pages() && !(d is .Password { .. }) { return }
     r.end_writing(mut host, true)
+    r.secret = ""
     let words = r.dialog_words(d)
     for i in 0..words.values.len() { r.n.dialog.fields[i].set_content(mut host.tree, words.values[i]) }
     r.dialog = .Some(d)
@@ -184,6 +188,7 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     let _ = write_note(mut host.tree, r.n.dialog.says, words.hint, x + 8.0, at + 1.0, wide - 16.0)
     let by = y + tall - 22.0
+    host.tree.set_text(r.n.dialog.apply, if r.asks_password() { "Open" } else { "Apply" })
     let cancel_x = x + wide - 8.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
     host.tree.move_to(r.n.dialog.cancel, cancel_x, by)
     host.tree.move_to(r.n.dialog.apply, cancel_x - 4.0 - host.tree.w[r.n.dialog.apply.to_u64()], by)
@@ -191,6 +196,7 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 
 fn Reader.close_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.dialog = .None
+    r.secret = ""
     host.input.focus(NONE)
 }
 
@@ -203,6 +209,12 @@ fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
     // The ring shows where the keys are, however the dialog was opened.
     if e is .KeyDown { .. } { r.by_key = true }
     if e is .PointerDown { .. } { r.by_key = false }
+    if at is .Some(_) && r.asks_password() {
+        match e {
+            .Text(t) | .ImeCommit(t) => return r.type_secret(mut host, t)
+            _ => {}
+        }
+    }
     match e {
         .PointerMove { x, y } => {
             if host.input.pointer_move(host.tree, x, y) is .Drag(d) {
@@ -246,6 +258,7 @@ fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
                 return r.apply_dialog(mut host)
             }
             if key == ovel.input.KEY_TAB && count > 0 { return r.tab_dialog(mut host, (mods & ovel.input.MOD_SHIFT) != 0) }
+            if at is .Some(_) && r.asks_password() { return r.key_secret(mut host, key, mods) }
             if at is .Some(i) { let _ = r.answer(r.n.dialog.fields[i].on_key(mut host.tree, focused, key, mods)) }
         }
         _ => {}
@@ -300,6 +313,10 @@ fn Reader.apply_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let wrong = ""
     let change: Option<Change> = .None
     match d {
+        .Password { path, .. } => {
+            if r.secret.is_empty() { return r.say(.Bad, "Type the password first.", .None) }
+            return r.unlock(mut host, path)
+        }
         .Watermark => {
             let size = decimal(said[1])
             let percent = decimal(said[2])
