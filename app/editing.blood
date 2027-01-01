@@ -16,27 +16,27 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
     let count = r.sheets.sizes.len()
     let rows: Vec<Entry> = [
         head("Add"),
-        putting(r, .Text, .Words, "Add text"),
-        putting(r, .Image, .Picture, "Add image"),
-        gap(),
-        head("Change"),
+        tile_entry(putting(r, .Text, .Words, "Add text"), "Text", FACE_RED),
+        tile_entry(putting(r, .Image, .Picture, "Add image"), "Picture", FACE_TEAL),
+        tile_entry(lit(keyed(.EditLinks, .Web, "Links", "", true), r.mode == .Links), "Link", FACE_BLUE),
+        tile_entry(keyed(.Watermark, .Pen, "Watermark…", "", true), "Watermark", FACE_VIOLET),
+        tile_entry(keyed(.Running, .Lines, "Header and footer…", "", true), "Header", FACE_GRAY),
+        tile_entry(keyed(.Blank, deed_sign(.Blank), deed_name(.Blank), "", r.deed_can(.Blank)), "Blank page", FACE_ORANGE),
         lit(keyed(.EditText, .Words, "Edit text", "", true), r.mode == .Text),
-        lit(keyed(.EditLinks, .Web, "Links", "", true), r.mode == .Links),
-        keyed(.Watermark, .Pen, "Watermark…", "", true),
-        keyed(.Running, .Lines, "Header and footer…", "", true),
-        keyed(.Unmark(true), .Remove, "Remove watermark", "", true),
-        keyed(.Unmark(false), .Remove, "Remove header, footer", "", true),
         gap(),
-        head("This page"),
+        head(if many { "${pages.len()} pages" } else { "Page ${page + 1}" }),
     ]
-    for d in [Deed.Turn(false), Deed.Turn(true), Deed.Blank, Deed.Extract, Deed.Remove] {
+    for d in [Deed.Turn(false), Deed.Turn(true)] { rows.push(keyed(d, deed_sign(d), deed_name(d), "", r.deed_can(d))) }
+    rows.push(keyed(.Combine, .Document, "Insert from a file…", "", true))
+    for d in [Deed.Extract, Deed.Remove] {
         rows.push(keyed(d, deed_sign(d), if d == .Remove { "Delete page" } else { deed_name(d) }, "", r.deed_can(d)))
     }
     rows.push(gap())
-    rows.push(head("Order"))
-    rows.push(keyed(.Combine, .Document, "Insert from a file…", "", true))
+    rows.push(head("More"))
     rows.push(keyed(.Shift(false), .Up, "Move page up", if page == 0 { "First page" } else { "" }, !many && page > 0))
     rows.push(keyed(.Shift(true), .Down, "Move page down", if page + 1 >= count { "Last page" } else { "" }, !many && page + 1 < count))
+    rows.push(keyed(.Unmark(true), .Remove, "Remove watermark", "", true))
+    rows.push(keyed(.Unmark(false), .Remove, "Remove header, footer", "", true))
     r.item_rows(mut rows)
     if r.changing { for i in 0..rows.len() { rows[i].enabled = false } }
     rows

@@ -27,7 +27,7 @@ test "Cancel at the foot of the column drops what was typed, and Done keeps it" 
 test "a press on the foot of the column leaves the typing in hand" {
     let h = small_window()
     let r = typing(mut h, "")
-    for node in [r.n.insp.title, r.n.insp.hint, r.n.insp.labels[0], r.n.insp.back] {
+    for node in [r.n.insp.title, r.n.insp.hint, r.n.style.back, r.n.insp.back] {
         r.click_on(mut h, node)
         assert r.writing is .Some(_) && h.input.focused == r.n.writer.box_id
     }

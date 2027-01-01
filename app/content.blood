@@ -480,10 +480,9 @@ fn Reader.place_address(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.address_back, on)
     host.tree.set_visible(r.n.address, on)
     if !on { return }
-    let (_, h) = host.size()
     let x = r.view_start(host) + 8.0
     let line = ovel.widgets.text_height(host.tree, 1)
-    let y = h - line - 16.0
+    let y = r.view_bottom(host) - line - 12.0
     let wide = write_note(mut host.tree, r.n.address, r.over_link, x + 8.0, y + 4.0, r.view_end(host) - x - 24.0)
     let _ = host.tree.set_rect(r.n.address_back, x, y, wide + 16.0, line + 8.0)
 }

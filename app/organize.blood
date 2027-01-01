@@ -70,7 +70,7 @@ fn deed_name(d: Deed) -> str {
 
 fn deed_key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, d: Deed) -> Key {
     let k = key(mut t, theme, "", deed_name(d))
-    t.set_path(k.icon, sign_path(deed_sign(d)))
+    t.set_path(k.icon, sign_path(deed_sign(d), ICON))
     k
 }
 

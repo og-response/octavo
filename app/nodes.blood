@@ -33,9 +33,10 @@ struct Nodes {
     slots: Vec<Slot>
     marks: Vec<u32>
     thumb: u32
-    /// The bar of pages and zoom under the page.
-    dock: u32
-    dock_line: u32
+    /// The bar of pages and zoom that floats under the pages, and the lines
+    /// between its parts.
+    pill: Float
+    dock_lines: Vec<u32>
     back: Key
     forward: Key
     field: ovel.controls.TextInput
@@ -43,8 +44,10 @@ struct Nodes {
     smaller: Key
     zoom: u32
     larger: Key
-    panel_edge: u32
+    /// The card of the search, and its sign.
+    search: Float
     panel: u32
+    glass_sign: u32
     query: ovel.controls.TextInput
     /// How many places were found.
     says: u32
@@ -65,9 +68,9 @@ struct Nodes {
     bookmarks: Key
     thumbnails: Key
     fit: Key
-    /// The column beside the pages.
+    /// The card beside the pages.
+    side_card: Float
     side_back: u32
-    side_line: u32
     seg: u32
     seg_pill: u32
     heading: u32
@@ -134,14 +137,11 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     }
     let thumb = t.add_node(view, ovel.core.KIND_BOX, layer, 0.0, 0.0, 6.0, 2.0, faded(theme.text_muted, 0xB0), 0)
     t.set_radius(thumb, 3.0)
-    let dock = plate(mut t, theme.surface, 0.0)
-    let dock_line = plate(mut t, theme.border, 0.0)
-    let side_back = plate(mut t, theme.surface, 0.0)
-    let side_line = plate(mut t, theme.border, 0.0)
-    let seg = plate(mut t, theme.bg, 8.0)
-    t.set_edge(seg, theme.border)
-    let seg_pill = plate(mut t, chosen_tint(theme), 6.0)
-    t.set_edge(seg_pill, faded(theme.accent, 0x70))
+    let side_card = float_card(mut t, theme, theme.surface, CARD_ROUND, false)
+    let side_back = side_card.back
+    let seg = plate(mut t, theme.surface_alt, 17.0)
+    let seg_pill = plate(mut t, thumb_fill(theme), 14.0)
+    if theme.bg != 0x000000FF { t.set_edge(seg_pill, 0x14122814) }
     // Both make their rows now, for as high a window as there may be and with
     // the lowest cells: rows made later would lie over the menu and the search.
     let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 6.0, TALLEST, 2, 160.0, 0)
@@ -158,25 +158,6 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let toc_note = note(mut t, theme.text_muted)
     let heading = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, LITTLE)
     let other = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
-    let bookmarks = key(mut t, theme, "", "Bookmarks")
-    t.set_path(bookmarks.icon, bookmark_sign())
-    let thumbnails = key(mut t, theme, "", "Page thumbnails")
-    t.set_path(thumbnails.icon, pages_sign())
-    let palette = palette_nodes(mut t, theme)
-    // The one button that a narrow bar has for the two.
-    let move_key = key(mut t, theme, I_MOVE, "Move: drag to scroll")
-    let back = key(mut t, theme, I_LEFT, "Page before")
-    t.set_path(back.icon, icon_path(I_LEFT, 18.0))
-    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, 46.0)
-    t.set_bg(field.box_id, theme.bg)
-    let count = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, 1.0)
-    let forward = key(mut t, theme, I_RIGHT, "Next page")
-    t.set_path(forward.icon, icon_path(I_RIGHT, 18.0))
-    let smaller = key(mut t, theme, I_MINUS, "Smaller (Ctrl+-)")
-    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 48.0, 28.0, 0, theme.text)
-    t.set_radius(zoom, theme.radius)
-    let larger = key(mut t, theme, I_PLUS, "Larger (Ctrl++)")
-    let fit = key(mut t, theme, I_FIT, "Fit width or page")
     let tools = tools(mut t, theme)
     let head = ready_pen(mut t, HEAD_NODES)
     let motif = motif(mut t, theme)
@@ -185,16 +166,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let why = note(mut t, theme.text_muted)
     let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 152.0, 36.0).node_id
     t.set_fg(choose, theme.main_ink())
-    let panel = plate(mut t, theme.surface, 0.0)
-    let panel_edge = plate(mut t, theme.border, 0.0)
-    let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
-    let says = note(mut t, theme.text_muted)
-    let hit_before = key(mut t, theme, I_UP, "Match before (Shift+F3)")
-    let hit_after = key(mut t, theme, I_DOWN, "Next match (F3)")
-    let close = key(mut t, theme, I_CLOSE, "Close (Esc)")
-    // Under the colors and sizes, which stand on it.
     let insp = insp_nodes(mut t, theme)
-    let style = style_nodes(mut t, theme)
     let drop_line = drop_line_node(mut t, theme)
     let frame: Vec<u32> = []
     for _ in 0..4 {
@@ -210,9 +182,47 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
         t.set_visible(side, false)
         parts.push(side)
     }
+    let form = form_nodes(mut t, theme)
+    // What floats over the pages comes after all that lies on them.
+    let pill = float_card(mut t, theme, bar_fill(theme), PILL_H / 2.0, true)
+    let dock_lines: Vec<u32> = []
+    for _ in 0..3 { dock_lines.push(divider(mut t, theme)) }
+    let bookmarks = key(mut t, theme, "", "Bookmarks")
+    t.set_path(bookmarks.icon, bookmark_sign())
+    let thumbnails = key(mut t, theme, "", "Page thumbnails")
+    t.set_path(thumbnails.icon, pages_sign())
+    let palette = palette_nodes(mut t, theme)
+    // The one button that a narrow bar has for the two.
+    let move_key = key(mut t, theme, I_MOVE, "Move: drag to scroll")
+    let back = key(mut t, theme, I_LEFT, "Page before")
+    t.set_path(back.icon, icon_path(I_LEFT, 18.0))
+    let field = ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, FIELD_W)
+    t.set_bg(field.box_id, bar_fill(theme))
+    t.set_edge(field.box_id, 0)
+    let count = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, 1.0)
+    let forward = key(mut t, theme, I_RIGHT, "Next page")
+    t.set_path(forward.icon, icon_path(I_RIGHT, 18.0))
+    let smaller = key(mut t, theme, I_MINUS, "Smaller (Ctrl+-)")
+    let zoom = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, ZOOM_W, 28.0, 0, theme.text)
+    t.set_radius(zoom, 14.0)
+    t.set_face(zoom, ovel.core.FONT_STRONG)
+    let larger = key(mut t, theme, I_PLUS, "Larger (Ctrl++)")
+    let fit = key(mut t, theme, I_FIT, "Fit width or page")
+    let search = float_card(mut t, theme, bar_fill(theme), SEARCH_H / 2.0, true)
+    let panel = search.back
+    let glass_sign = icon(mut t, NONE, 0, I_SEARCH, ICON, theme.text_muted)
+    t.set_visible(glass_sign, false)
+    let query = ovel.controls.text_input(mut t, NONE, 0, theme, "Find", 0.0, 0.0, QUERY_W)
+    t.set_bg(query.box_id, bar_fill(theme))
+    t.set_edge(query.box_id, 0)
+    let says = note(mut t, theme.text_muted)
+    let hit_before = key(mut t, theme, I_LEFT, "Match before (Shift+F3)")
+    let hit_after = key(mut t, theme, I_RIGHT, "Next match (F3)")
+    let close = key(mut t, theme, I_CLOSE, "Close (Esc)")
+    // What is typed stands over the bar under the pages, as it is what one does.
     let writer = ovel.controls.text_input(mut t, NONE, 0, theme, "Type here", 0.0, 0.0, WRITER_W)
     for id in writer.box_id..=writer.caret { t.set_visible(id, false) }
-    let form = form_nodes(mut t, theme)
+    let style = style_nodes(mut t, theme)
     let org = org_nodes(mut t, theme)
     // Over the grid of pages, so that a save that fails is seen there too.
     let notice = notice_nodes(mut t, theme)
@@ -238,7 +248,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let touch = ovel.motion.touch(theme)
     for id in [bookmarks.node, thumbnails.node, fit.node, back.node, forward.node, smaller.node, zoom, larger.node, hit_before.node, hit_after.node, close.node, choose, palette.select, palette.hand, move_key.node] { touch.add(t, id) }
     toc.list.add_touch(t, mut touch)
-    for id in [tools.back.node, tools.shut.node] { touch.add(t, id) }
+    for id in [tools.back.node, tools.shut.node, tools.undo.node, tools.redo.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
     for id in [notice.show, notice.shut.node, ask.save, ask.drop, ask.cancel, over.save, over.drop, over.cancel, erase.save, erase.drop, erase.cancel, fix.save, fix.drop, fix.cancel, part.save, part.cancel] { touch.add(t, id) }
     for id in sign.buttons() { touch.add(t, id) }
@@ -248,5 +258,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, dock, dock_line, back, forward, field, count, smaller, zoom, larger, panel_edge, panel, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_back, side_line, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, glow, head, drop, tip_at }
+    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, pill, dock_lines, back, forward, field, count, smaller, zoom, larger, search, panel, glass_sign, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_card, side_back, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, glow, head, drop, tip_at }
 }

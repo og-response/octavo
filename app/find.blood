@@ -115,35 +115,51 @@ fn Reader.show_hit(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     r.scroll_to(host, across, down)
 }
 
-const QUERY_W: f32 = 180.0
-const PANEL_W: f32 = 392.0
-const PANEL_H: f32 = 48.0
+const QUERY_W: f32 = 150.0
+const SEARCH_H: f32 = 42.0
+/// The room of the count.
+const SAYS_W: f32 = 76.0
+const SEARCH_W: f32 = 44.0 + QUERY_W + SAYS_W + 3.0 * BUTTON + 12.0
+/// What the second row of a narrow search adds.
+const SEARCH_ROW: f32 = 34.0
+
+/// Where the card of the search stands, at the top right of the view.
+fn Reader.search_rect(r: Reader, host: ovel.host.HeadlessHost) -> ovel.layout.Rect {
+    let (start, end) = (r.view_start(host), r.view_end(host))
+    let room = (end - start - 2.0 * EDGE_TIGHT).max(1.0)
+    // Where one row has no room for all of it, the search has two.
+    let two = room < SEARCH_W
+    let wide = SEARCH_W.min(room)
+    let right = if r.side_shows() { 16.0f32 } else { EDGE }
+    let x = (end - right - wide).max(start + EDGE_TIGHT).min(end - wide)
+    ovel.layout.Rect { x, y: BAR + 16.0, w: wide, h: if two { SEARCH_H + SEARCH_ROW } else { SEARCH_H } }
+}
 
 fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.find.open
-    for id in [r.n.panel_edge, r.n.panel, r.n.query.box_id, r.n.says, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node] { host.tree.set_visible(id, on) }
-    if !on { return }
+    for id in [r.n.glass_sign, r.n.query.box_id, r.n.says] { host.tree.set_visible(id, on) }
+    r.n.hit_before.show(mut host.tree, on)
+    r.n.hit_after.show(mut host.tree, on)
+    r.n.close.show(mut host.tree, on)
+    if !on { return r.n.search.hide(mut host.tree) }
     let theme = theme_of(r.dark)
-    let (start, end) = (r.view_start(host), r.view_end(host))
-    let w = end - start
-    // Where one row has no room for all of it, the search has two.
-    let two = w < PANEL_W
-    let tall: f32 = if two { PANEL_H + BUTTON } else { PANEL_H }
-    let _ = host.tree.set_rect(r.n.panel, start, BAR, w, tall)
-    let _ = host.tree.set_rect(r.n.panel_edge, start, BAR + tall, w, 1.0)
-    let field_x = if two { start + 8.0 } else { (end - 384.0).max(start + 8.0) }
-    let field = r.n.query.box_id.to_u64()
-    move_field(r.n.query, mut host.tree, field_x, BAR + (PANEL_H - host.tree.h[field]) / 2.0)
+    let c = r.search_rect(host)
+    let two = c.h > SEARCH_H
+    r.n.search.place(mut host.tree, c.x, c.y, c.w, c.h)
+    let cy = c.y + SEARCH_H / 2.0
+    host.tree.move_to(r.n.glass_sign, c.x + 16.0, cy - ICON / 2.0)
     // The row of the count and the buttons.
-    let row = if two { BAR + BUTTON } else { BAR }
+    let row = if two { cy + SEARCH_ROW } else { cy }
+    let key_x = c.x + c.w - 3.0 * BUTTON - 8.0
+    let field = r.n.query.box_id.to_u64()
+    move_field(r.n.query, mut host.tree, c.x + 38.0, cy - host.tree.h[field] / 2.0)
     let says = r.find.says()
-    let key_x = if two { end - 3.0 * BUTTON - 8.0 } else { field_x + 280.0 }
-    let says_x = if two { start + 10.0 } else { field_x + QUERY_W + 16.0 }
-    let _ = write_at(mut host.tree, r.n.says, says, says_x, row + PANEL_H / 2.0, (key_x - says_x - 4.0).max(2.0))
-    let key_y = row + (PANEL_H - BUTTON) / 2.0
+    let says_x = if two { c.x + 16.0 } else { c.x + 42.0 + QUERY_W }
+    let _ = write_at(mut host.tree, r.n.says, says, says_x, row, (key_x - says_x - 4.0).max(2.0))
+    let key_y = row - BUTTON / 2.0
     r.n.hit_before.move_to(mut host.tree, key_x, key_y)
     r.n.hit_after.move_to(mut host.tree, key_x + BUTTON, key_y)
-    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON + 8.0, key_y)
+    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON, key_y)
     let some = r.find.hits.len() > 1
     r.n.hit_before.set_enabled(mut host.tree, theme, some)
     r.n.hit_after.set_enabled(mut host.tree, theme, some)

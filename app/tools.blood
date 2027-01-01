@@ -1,18 +1,28 @@
-/// The panel of tools at the left: a list of three tools, and for each of them
+/// The card of tools at the left: a list of three tools, and for each of them
 /// its own list of actions. It is one list of rows that is written anew from
-/// what the reader is at.
+/// what the reader is at; some of the rows are tiles, three side by side.
 namespace octavo_app
 
-/// The panel, and the least that is left of the view beside both panels before
-/// one of them gives way.
-const TOOLS: f32 = 248.0
+/// The card and the room beside it, and the least that is left of the view
+/// beside both cards before one of them gives way.
+const TOOL_CARD: f32 = 236.0
+const TOOLS: f32 = TOOL_CARD + EDGE
 const LEAST_SIDE: f32 = 160.0
 /// A row, the name of a group, and the gap between groups.
-const TOOL_ROW: f32 = 30.0
-const TOOL_HEAD: f32 = 24.0
-const TOOL_GAP: f32 = 18.0
-/// Where the rows begin, under the title and the line that says what holds.
-const TOOL_TOP: f32 = 66.0
+const TOOL_ROW: f32 = 36.0
+const TOOL_HEAD: f32 = 28.0
+const TOOL_GAP: f32 = 16.0
+/// A line of tiles, and the face of one.
+const TILE_ROW: f32 = 68.0
+const TILE: f32 = 42.0
+const TILE_SIGN: f32 = 22.0
+/// Where the rows begin in the card, under the title and the line that says
+/// what holds.
+const TOOL_TOP: f32 = 64.0
+/// Undo and Redo at the foot of the card of Edit, and the least window that
+/// has room for them there.
+const TOOL_FOOT: f32 = 62.0
+const FOOT_LEAST: f32 = 300.0
 /// More rows than any tool has.
 const TOOL_ROWS: u64 = 40
 /// A window at least this wide opens its tools with a file.
@@ -75,6 +85,9 @@ struct Entry {
     enabled: bool
     /// It is what one does now.
     lit: bool
+    /// The word under a tile, and which face it has; 0 for a row.
+    short: str = ""
+    face: u64 = 0
 }
 
 fn entry(deed: Deed, sign: Sign, label: str) -> Entry { Entry { deed, sign, label: label.clone(), tail: "", enabled: true, lit: false } }
@@ -155,16 +168,37 @@ fn sign_lines(s: Sign) -> str {
     }
 }
 
-fn sign_path(s: Sign) -> ovel.path.Path {
+fn sign_path(s: Sign, size: f32) -> ovel.path.Path {
     let lines = sign_lines(s)
     if lines.is_empty() { return ovel.path.Path.new() }
-    svg_path(lines, 24.0, 24.0, ICON, ICON, 1.7)
+    svg_path(lines, 24.0, 24.0, size, size, if size > ICON { 2.0 } else { 1.7 })
+}
+
+/// The faces of the tiles, each from its top color to its low one.
+const FACE_RED: u64 = 1
+const FACE_BLUE: u64 = 2
+const FACE_VIOLET: u64 = 3
+const FACE_TEAL: u64 = 4
+const FACE_ORANGE: u64 = 5
+const FACE_GRAY: u64 = 6
+const FACE_COLORS: [(u32, u32); 6] = [
+    (0xF4576FFF, 0xCF1637FF), (0x6E9BFFFF, 0x2F5FE6FF), (0xB08CFFFF, 0x7443E0FF),
+    (0x46CBD0FF, 0x128A93FF), (0xFFA25CFF, 0xDF6212FF), (0x85858FFF, 0x4A4A54FF),
+]
+
+fn tile_entry(move e: Entry, short: str, face: u64) -> Entry {
+    let out = move e
+    out.short = short.clone()
+    out.face = face
+    out
 }
 
 @derive(Copy)
 struct Row {
     node: u32
-    /// The stripe at the left of what one does now.
+    /// The face of a tile.
+    face: u32
+    /// The line that stands between groups.
     bar: u32
     icon: u32
     label: u32
@@ -172,16 +206,18 @@ struct Row {
 }
 
 struct Tools {
-    back_box: u32
-    line: u32
+    card: Float
     heading: u32
     hint: u32
     back: Key
     shut: Key
+    undo: Key
+    redo: Key
+    undo_word: u32
+    redo_word: u32
     view: u32
     rows: Vec<Row>
-    /// The button over the mark that opens and closes the panel.
-    /// The tool that is open, or none while the panel is closed.
+    /// The tool that is open, or none while the card is closed.
     open: Option<Tool>
     /// What the rows say now.
     entries: Vec<Entry>
@@ -189,40 +225,58 @@ struct Tools {
 }
 
 fn tools(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Tools {
-    let back_box = plate(mut t, theme.surface, 0.0)
-    let line = plate(mut t, theme.border, 0.0)
+    let card = float_card(mut t, theme, theme.surface, CARD_ROUND, false)
     let heading = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_TITLE, 1.0)
     let hint = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
     let back = key(mut t, theme, I_LEFT, "All tools")
     let shut = key(mut t, theme, I_CLOSE, "Close the tools (Ctrl+E)")
-    let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, BAR + TOOL_TOP, TOOLS, 1.0, theme.surface, theme.text)
+    let (undo, undo_word) = foot_key(mut t, theme, I_UNDO, "Undo (Ctrl+Z)")
+    let (redo, redo_word) = foot_key(mut t, theme, I_REDO, "Redo (Ctrl+Y)")
+    let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, CARD_TOP + TOOL_TOP, TOOL_CARD, 1.0, theme.surface, theme.text)
     t.set_focusable(view, false)
     let layer = t.add_scroll_layer(view)
     let rows: Vec<Row> = []
     let height = ovel.widgets.text_height(t, 1)
     for _ in 0..TOOL_ROWS {
-        let node = t.add_node(view, ovel.core.KIND_BUTTON, layer, 0.0, 0.0, TOOLS, TOOL_ROW, 0, theme.text)
-        t.set_radius(node, 7.0)
-        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, TOOL_ROW - 14.0, theme.accent, 0)
+        let node = t.add_node(view, ovel.core.KIND_BUTTON, layer, 0.0, 0.0, TOOL_CARD, TOOL_ROW, 0, theme.text)
+        t.set_radius(node, 12.0)
+        let face = t.add_node(node, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, TILE, TILE, 0, 0x000000FF)
+        t.set_radius(face, 12.0)
+        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, divider_ink(theme), 0)
         let icon = ovel.display.smooth_icon(mut t, node, layer, ovel.icons.DOT, 0.0, 0.0, ICON, theme.text)
         let label = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text)
         let tail = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text_muted)
         t.set_text_size(tail, TINY)
         t.set_visible(node, false)
-        rows.push(Row { node, bar, icon, label, tail })
+        rows.push(Row { node, face, bar, icon, label, tail })
     }
-    // Made with the top row, so that it lies over the mark.
-    Tools { back_box, line, heading, hint, back, shut, view, rows, open: .None, entries: [], scroll: 0.0 }
+    Tools { card, heading, hint, back, shut, undo, redo, undo_word, redo_word, view, rows, open: .None, entries: [], scroll: 0.0 }
 }
 
-/// How wide the panel is, and 0 while it does not show.
+/// A grey button of the foot: its sign and its word.
+fn foot_key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, sign: str, name: str) -> (Key, u32) {
+    let k = key(mut t, theme, sign, name)
+    t.set_radius(k.node, 19.0)
+    t.set_bg(k.node, theme.surface_alt)
+    let word = words_node(mut t, k.node, 0, theme.text, ovel.core.FONT_STRONG, 1.0)
+    k.show(mut t, false)
+    (k, word)
+}
+
+/// How wide the card and the room beside it are, and 0 while it does not show.
 fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     if !r.has_pages() { return 0.0 }
     let (w, _) = host.size()
-    // The grid of pages has a panel of its own where there is room.
-    if r.organizing { return if w >= SMALL { TOOLS } else { 0.0 } }
+    let full = TOOL_CARD + edge_of(w)
+    // The grid of pages has a card of its own where there is room.
+    if r.organizing { return if w >= SMALL { full } else { 0.0 } }
     if r.n.tools.open is .None { return 0.0 }
-    TOOLS.min(w - LEAST_VIEW).max(2.0)
+    full.min(w - LEAST_VIEW).max(2.0)
+}
+
+/// Whether the card of Edit shows with Undo and Redo at its foot.
+fn Reader.edit_card(r: Reader, host: ovel.host.HeadlessHost) -> bool {
+    !r.organizing && r.n.tools.open == .Some(.Edit) && r.tools_w(host) > 0.0 && host.size().1 >= FOOT_LEAST
 }
 
 /// Whether the window has room for both panels and a view between them.
@@ -302,80 +356,163 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
 fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let wide = r.tools_w(host)
     let on = wide > 0.0
-    for id in [r.n.tools.back_box, r.n.tools.line, r.n.tools.heading, r.n.tools.hint, r.n.tools.view] { host.tree.set_visible(id, on) }
+    for id in [r.n.tools.heading, r.n.tools.hint, r.n.tools.view] { host.tree.set_visible(id, on) }
+    if !on { r.n.tools.card.hide(mut host.tree) }
     r.n.tools.shut.show(mut host.tree, on)
     let under = if on { r.n.tools.open ?? .Menu } else { Tool.Menu }
     let pages = on && r.organizing
     let deeper = on && !pages && under != .Menu
     r.n.tools.back.show(mut host.tree, deeper)
     r.n.tools.entries = if pages { r.page_rows() } else if on { r.entries(under) } else { [] }
-    let (_, h) = host.size()
+    let (w, h) = host.size()
     let theme = theme_of(r.dark)
-    let left = 0.0f32
+    let left = edge_of(w)
+    let card = (wide - left).max(2.0)
+    let bottom = (h - left).max(CARD_TOP + 1.0)
+    let feet = on && r.edit_card(host)
     if on {
-        let _ = host.tree.set_rect(r.n.tools.back_box, left, BAR, wide - 1.0, (h - BAR).max(1.0))
-        let _ = host.tree.set_rect(r.n.tools.line, left + wide - 1.0, BAR, 1.0, (h - BAR).max(1.0))
-        let cy = BAR + 30.0
-        let shut_x = left + wide - BUTTON - 6.0
+        r.n.tools.card.place(mut host.tree, left, CARD_TOP, card, bottom - CARD_TOP)
+        let cy = CARD_TOP + 30.0
+        let shut_x = left + card - BUTTON - 10.0
         r.n.tools.shut.move_to(mut host.tree, shut_x, cy - BUTTON / 2.0)
         if deeper { r.n.tools.back.move_to(mut host.tree, shut_x - BUTTON, cy - BUTTON / 2.0) }
-        let room = wide - 28.0 - if deeper { 2.0 * BUTTON } else { BUTTON }
-        let _ = write_at(mut host.tree, r.n.tools.heading, if pages { "Pages" } else { tool_title(under) }, left + 19.0, cy, room)
-        let _ = write_at(mut host.tree, r.n.tools.hint, if pages { "Drag a page to move it" } else { tool_hint(under) }, left + 19.0, BAR + 56.0, wide - 28.0)
+        let room = card - 28.0 - if deeper { 2.0 * BUTTON } else { BUTTON }
+        let title = if pages { "Pages" } else if under == .Edit { "Edit" } else { tool_title(under) }
+        let _ = write_at(mut host.tree, r.n.tools.heading, title, left + 18.0, cy, room)
+        let hint = if pages { "Drag a page to move it" } else if under == .Edit && r.dirty { "Changes not saved" } else { tool_hint(under) }
+        let _ = write_at(mut host.tree, r.n.tools.hint, hint, left + 18.0, CARD_TOP + 52.0, card - 28.0)
     }
-    let below = BAR + TOOL_TOP
-    let view_h = (h - below).max(1.0)
-    let _ = host.tree.set_rect(r.n.tools.view, left, below, (wide - 1.0).max(1.0), view_h)
-    r.n.tools.scroll = r.n.tools.scroll.min(rows_height(r.n.tools.entries) - view_h).max(0.0)
-    let y = below + 4.0 - r.n.tools.scroll
-    let off = faded(theme.text, 0x66)
+    let below = CARD_TOP + TOOL_TOP
+    let view_h = (bottom - below - if feet { TOOL_FOOT } else { 8.0 }).max(1.0)
+    let _ = host.tree.set_rect(r.n.tools.view, left + 4.0, below, (card - 8.0).max(1.0), view_h)
+    r.place_feet(mut host, feet, left, bottom, card)
+    let places = row_places(r.n.tools.entries, card)
+    let end = if places.is_empty() { 0.0 } else { places[places.len() - 1].y + places[places.len() - 1].h + 4.0 }
+    r.n.tools.scroll = r.n.tools.scroll.min(end - view_h).max(0.0)
     for i in 0..TOOL_ROWS {
-        let row = r.n.tools.rows[i].node
-        let shows = i < r.n.tools.entries.len() && !(r.n.tools.entries[i].deed is .Gap)
-        host.tree.set_visible(row, shows)
-        if i >= r.n.tools.entries.len() { continue }
-        if !shows {
-            y += TOOL_GAP
-            continue
-        }
         let parts = r.n.tools.rows[i]
-        let item = r.n.tools.entries[i].sign
-        let heads = r.n.tools.entries[i].deed is .Head
-        let tall = if heads { TOOL_HEAD } else { TOOL_ROW }
-        let cy = y + tall / 2.0
-        let _ = host.tree.set_rect(row, left + 9.0, y, wide - 20.0, tall)
-        host.tree.set_path(parts.icon, sign_path(item))
-        host.tree.move_to(parts.icon, left + 19.0, cy - ICON / 2.0)
-        let enabled = r.n.tools.entries[i].enabled
-        let lit = r.n.tools.entries[i].lit
-        host.tree.set_visible(parts.bar, lit)
-        host.tree.move_to(parts.bar, left + 9.0, y + 7.0)
-        host.tree.set_face(parts.label, if heads || lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
-        host.tree.set_text_size(parts.label, if heads { HEADING } else { 1.0 })
-        let deed = r.n.tools.entries[i].deed
-        let loses = deed is .Remove || deed is .Erase || deed is .Unmark(_)
-        let ink = if heads { theme.text } else if !enabled { off } else if loses { theme.danger } else { theme.text }
-        host.tree.set_fg(parts.icon, ink)
-        host.tree.set_fg(parts.label, ink)
-        host.tree.set_fg(parts.tail, if enabled { theme.text_muted } else { off })
-        host.tree.set_bg(row, if lit { chosen_tint(theme) } else { 0 })
-        host.tree.set_focusable(row, enabled)
-        let keys = r.n.tools.entries[i].tail.clone()
-        let keys_w = write_end(mut host.tree, parts.tail, keys, left + wide - 19.0, cy)
-        let from = left + if heads { 19.0 } else { 45.0 }
-        let room = left + wide - 19.0 - keys_w - from - if keys.is_empty() { 0.0 } else { 6.0 }
-        let label = r.n.tools.entries[i].label.clone()
-        let _ = write_at(mut host.tree, parts.label, label, from, cy, room.max(1.0))
-        y += tall
+        let shows = i < r.n.tools.entries.len() && i < places.len()
+        host.tree.set_visible(parts.node, shows)
+        if !shows { continue }
+        let c = places[i]
+        let y = below + c.y - r.n.tools.scroll
+        r.place_row(mut host, i, parts, ovel.layout.Rect { x: left + c.x, y, w: c.w, h: c.h }, theme)
     }
 }
 
-fn entry_height(e: Entry) -> f32 { if e.deed is .Gap { TOOL_GAP } else if e.deed is .Head { TOOL_HEAD } else { TOOL_ROW } }
+/// Row `i` of the list in `c`: a gap, a name, a tile or an action.
+fn Reader.place_row(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, parts: Row, c: ovel.layout.Rect, theme: ovel.visual.Theme) {
+    let gaps = r.n.tools.entries[i].deed is .Gap
+    let heads = r.n.tools.entries[i].deed is .Head
+    let face = r.n.tools.entries[i].face
+    let enabled = r.n.tools.entries[i].enabled
+    let lit = r.n.tools.entries[i].lit
+    let _ = host.tree.set_rect(parts.node, c.x, c.y, c.w, c.h)
+    host.tree.set_focusable(parts.node, enabled && !gaps && !heads)
+    host.tree.set_bg(parts.node, if lit { chosen_tint(theme) } else { 0 })
+    host.tree.set_visible(parts.bar, gaps)
+    if gaps { let _ = host.tree.set_rect(parts.bar, c.x + 6.0, c.y + c.h / 2.0, c.w - 12.0, 1.0) }
+    host.tree.set_visible(parts.face, face != 0)
+    for id in [parts.icon, parts.label, parts.tail] { host.tree.set_visible(id, !gaps) }
+    if gaps { return }
+    let deed = r.n.tools.entries[i].deed
+    let loses = deed is .Remove || deed is .Erase || deed is .Unmark(_)
+    let off = faded(theme.text, 0x66)
+    let ink = if heads { theme.text } else if !enabled { off } else if loses { theme.danger } else { theme.text }
+    let sign = r.n.tools.entries[i].sign
+    host.tree.set_path(parts.icon, sign_path(sign, if face != 0 { TILE_SIGN } else { ICON }))
+    host.tree.set_face(parts.label, if heads || lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
+    host.tree.set_text_size(parts.label, if heads { HEADING } else if face != 0 { LITTLE } else { 1.0 })
+    host.tree.set_fg(parts.label, ink)
+    let dim: f32 = if enabled { 1.0 } else { 0.4 }
+    host.tree.set_opacity(parts.face, dim)
+    if face != 0 {
+        host.tree.set_image(parts.face, r.face_picture(mut host, face))
+        let (x, y) = (c.x + (c.w - TILE) / 2.0, c.y + 4.0)
+        let _ = host.tree.set_rect(parts.face, x, y, TILE, TILE)
+        let _ = host.tree.set_rect(parts.icon, x + (TILE - TILE_SIGN) / 2.0, y + (TILE - TILE_SIGN) / 2.0, TILE_SIGN, TILE_SIGN)
+        host.tree.set_fg(parts.icon, if enabled { 0xFFFFFFFF } else { 0xFFFFFF88 })
+        host.tree.set_visible(parts.tail, false)
+        let short = r.n.tools.entries[i].short.clone()
+        let _ = write_mid(mut host.tree, parts.label, short, c.x + c.w / 2.0, y + TILE + 11.0, c.w)
+        return
+    }
+    let cy = c.y + c.h / 2.0
+    host.tree.set_visible(parts.icon, !heads)
+    let _ = host.tree.set_rect(parts.icon, c.x + 10.0, cy - ICON / 2.0, ICON, ICON)
+    host.tree.set_fg(parts.icon, if !enabled { off } else if loses { theme.danger } else { theme.text_muted })
+    host.tree.set_fg(parts.tail, if enabled { theme.text_muted } else { off })
+    let keys = r.n.tools.entries[i].tail.clone()
+    let keys_w = write_end(mut host.tree, parts.tail, keys, c.x + c.w - 10.0, cy)
+    let from = c.x + if heads { 10.0 } else { 36.0 }
+    let room = c.x + c.w - 10.0 - keys_w - from - if keys.is_empty() { 0.0 } else { 6.0 }
+    let label = r.n.tools.entries[i].label.clone()
+    let _ = write_at(mut host.tree, parts.label, label, from, cy, room.max(1.0))
+}
 
-fn rows_height(entries: [Entry]) -> f32 {
-    let h = 8.0f32
-    for e in entries { h += entry_height(e) }
-    h
+/// The picture of face `face`, made the first time it is asked for.
+fn Reader.face_picture(mut r: Reader, mut host: ovel.host.HeadlessHost, face: u64) -> u32 {
+    if r.faces.is_empty() {
+        for (top, low) in FACE_COLORS {
+            let (w, h, pixels) = ovel.calm.slope_picture(top, low)
+            r.faces.push(host.draw_list.images.add(w, h, move pixels))
+        }
+    }
+    r.faces[(face - 1) % 6]
+}
+
+/// Undo and Redo, side by side at the foot of the card.
+fn Reader.place_feet(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool, left: f32, bottom: f32, card: f32) {
+    let theme = theme_of(r.dark)
+    let half = kit_floor((card - 36.0 - 8.0) / 2.0).max(2.0)
+    let y = bottom - 14.0 - 38.0
+    let still = !r.changing
+    let (undo, redo) = (r.n.tools.undo.node, r.n.tools.redo.node)
+    let (undo_sign, redo_sign) = (r.n.tools.undo.icon, r.n.tools.redo.icon)
+    place_foot_key(mut host, theme, undo, undo_sign, r.n.tools.undo_word, "Undo", if on { .Some(still && r.can_undo) } else { .None }, ovel.layout.Rect { x: left + 18.0, y, w: half, h: 38.0 })
+    place_foot_key(mut host, theme, redo, redo_sign, r.n.tools.redo_word, "Redo", if on { .Some(still && r.can_redo) } else { .None }, ovel.layout.Rect { x: left + 26.0 + half, y, w: half, h: 38.0 })
+}
+
+/// One button of the foot in `c`, with its sign and its word in the middle:
+/// hidden for none, and else whether it can be pressed.
+fn place_foot_key(mut host: ovel.host.HeadlessHost, theme: ovel.visual.Theme, node: u32, sign: u32, word: u32, text: str, state: Option<bool>, c: ovel.layout.Rect) {
+    for id in [node, sign, word] { host.tree.set_visible(id, state is .Some(_)) }
+    let .Some(live) = state else { return }
+    let _ = host.tree.set_rect(node, c.x, c.y, c.w, c.h)
+    let words = text_box(host.tree, word, text).0
+    let from = c.x + (c.w - ICON - 6.0 - words) / 2.0
+    let cy = c.y + c.h / 2.0
+    host.tree.move_to(sign, from, cy - ICON / 2.0)
+    let _ = write_at(mut host.tree, word, text, from + ICON + 6.0, cy, words + 1.0)
+    let ink = if live { theme.text } else { faded(theme.text, 0x50) }
+    host.tree.set_fg(sign, ink)
+    host.tree.set_fg(word, ink)
+    host.tree.set_focusable(node, live)
+}
+
+/// Where each row stands, from the corner of a card `wide` units wide: tiles
+/// three side by side, everything else one under the other.
+fn row_places(entries: [Entry], wide: f32) -> Vec<ovel.layout.Rect> {
+    let out: Vec<ovel.layout.Rect> = []
+    let column = ((wide - 28.0) / 3.0).max(1.0)
+    let y = 4.0f32
+    let across: u64 = 0
+    for e in entries {
+        if e.face != 0 {
+            out.push(ovel.layout.Rect { x: 14.0 + across.to_f32() * column, y, w: column, h: TILE_ROW })
+            across = (across + 1) % 3
+            if across == 0 { y += TILE_ROW }
+            continue
+        }
+        if across != 0 {
+            y += TILE_ROW
+            across = 0
+        }
+        let tall = if e.deed is .Gap { TOOL_GAP } else if e.deed is .Head { TOOL_HEAD } else { TOOL_ROW }
+        out.push(ovel.layout.Rect { x: 8.0, y, w: wide - 16.0, h: tall })
+        y += tall
+    }
+    out
 }
 
 /// The row that `node` is, or is a part of.
@@ -449,8 +586,10 @@ fn Reader.tools_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) -
 
 /// Scroll the list as little as shows row `i`.
 fn Reader.reveal_row(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
-    let top = 4.0
-    for k in 0..i { top += entry_height(r.n.tools.entries[k]) }
+    let (w, _) = host.size()
+    let places = row_places(r.n.tools.entries, (r.tools_w(host) - edge_of(w)).max(2.0))
+    if i >= places.len() { return }
+    let (top, tall) = (places[i].y, places[i].h)
     let view_h = host.tree.h[r.n.tools.view.to_u64()]
-    if top < r.n.tools.scroll { r.n.tools.scroll = top - 4.0 } else if top + TOOL_ROW > r.n.tools.scroll + view_h { r.n.tools.scroll = top + TOOL_ROW + 4.0 - view_h }
+    if top < r.n.tools.scroll { r.n.tools.scroll = (top - 4.0).max(0.0) } else if top + tall > r.n.tools.scroll + view_h { r.n.tools.scroll = top + tall + 4.0 - view_h }
 }
