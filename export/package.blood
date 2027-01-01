@@ -2,7 +2,7 @@
 /// DOCX and PPTX.
 Package {
     name: "octavo_export"
-    version: "0.1.0"
+    version: "0.0.1"
     caps: [.Fs]
     deps: [
         Dep { name: "octavo" }
