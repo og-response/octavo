@@ -16,12 +16,12 @@ runs:
     - name: Install Blood
       shell: bash
       env:
-        BLOOD_VERSION: "0.0.28"
+        BLOOD_VERSION: "0.0.29"
       run: |
         case $RUNNER_OS in
-          Linux) file=linux-x86_64.tar.gz; sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
-          macOS) file=macos-arm64.tar.gz; sum=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
-          Windows) file=windows-x86_64.zip; sum=096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b ;;
+          Linux) file=linux-x86_64.tar.gz; sum=9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 ;;
+          macOS) file=macos-arm64.tar.gz; sum=f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86 ;;
+          Windows) file=windows-x86_64.zip; sum=d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb ;;
         esac
         name="blood-$BLOOD_VERSION-$file"
         mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
