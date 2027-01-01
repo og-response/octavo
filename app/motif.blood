@@ -5,8 +5,8 @@ namespace octavo_app
 
 /// The pages of the sheet as they are printed, row by row.
 const SHEET_PAGES: [str; 8] = ["8", "9", "12", "5", "1", "16", "13", "4"]
-const LEAF_W: f32 = 36.0
-const LEAF_H: f32 = 51.0
+const LEAF_W: f32 = 72.0
+const LEAF_H: f32 = 102.0
 /// The place of the leaf that a damaged file lacks.
 const LOST_LEAF: u64 = 4
 
@@ -38,9 +38,7 @@ fn dashes(mut d: str, x: f32, y: f32, long: f32, across: bool) {
 /// A path drawn in pixels of a box of `w` by `h` pixels.
 fn drawn(mut t: ovel.core.Tree, ink: u32, d: str, w: f32, h: f32) -> u32 {
     let id = t.add_node(NONE, ovel.core.KIND_PATH, 0, 0.0, 0.0, w / ZOOM, h / ZOOM, 0, ink)
-    let p = ovel.path.Path.new()
-    p.svg(d, w, h, w / ZOOM, h / ZOOM, 1.0)
-    t.set_path(id, p)
+    t.set_path(id, svg_path(d, w, h, w / ZOOM, h / ZOOM, 1.0))
     id
 }
 
@@ -69,7 +67,7 @@ fn motif(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Motif {
     dashes(mut outline, 0.5, 0.0, 100.0, false)
     dashes(mut outline, 65.5, 0.0, 100.0, false)
     let lost = drawn(mut t, theme.danger, outline, 66.0, 100.0)
-    let warn = icon(mut t, NONE, 0, I_WARN, 16.0, theme.danger)
+    let warn = icon(mut t, NONE, 0, I_WARN, 32.0, theme.danger)
     let m = Motif { leaves, numbers, rules, lost, warn, paper, folds }
     m.hide(mut t)
     m
@@ -93,17 +91,17 @@ fn Motif.place(m: Motif, mut t: ovel.core.Tree, x: f32, y: f32, broken: bool) {
         t.set_visible(leaf, there)
         let _ = t.set_rect(leaf, cx, cy, LEAF_W, LEAF_H)
         t.set_visible(m.numbers[i], there)
-        let _ = write_mid(mut t, m.numbers[i], SHEET_PAGES[i], cx + LEAF_W / 2.0, cy + 41.0, LEAF_W)
+        let _ = write_mid(mut t, m.numbers[i], SHEET_PAGES[i], cx + LEAF_W / 2.0, cy + 82.0, LEAF_W)
         for j in 0..3u64 {
             let rule = m.rules[i * 3 + j]
             t.set_visible(rule, there)
-            let _ = t.set_rect(rule, cx + 7.0, cy + 9.0 + j.to_f32() * 5.0, if j == 2 { 14.0 } else { 22.0 }, 1.0)
+            let _ = t.set_rect(rule, cx + 14.0, cy + 18.0 + j.to_f32() * 10.0, if j == 2 { 28.0 } else { 44.0 }, 2.0)
         }
         if !there {
             t.set_visible(m.lost, true)
-            t.move_to(m.lost, cx - 4.0, cy + 4.0)
+            t.move_to(m.lost, cx - 8.0, cy + 8.0)
             t.set_visible(m.warn, true)
-            t.move_to(m.warn, cx - 4.0 + 33.0 - 8.0, cy + 4.0 + 50.0 - 8.0)
+            t.move_to(m.warn, cx - 8.0 + 66.0 - 16.0, cy + 8.0 + 100.0 - 16.0)
         }
     }
 }
@@ -111,6 +109,6 @@ fn Motif.place(m: Motif, mut t: ovel.core.Tree, x: f32, y: f32, broken: bool) {
 /// Show the folded paper with its upper left corner at (`x`, `y`).
 fn Motif.place_paper(m: Motif, mut t: ovel.core.Tree, x: f32, y: f32) {
     for id in [m.paper, m.folds] { t.set_visible(id, true) }
-    let _ = t.set_rect(m.paper, x, y, 320.0, 452.5)
+    let _ = t.set_rect(m.paper, x, y, 640.0, 905.0)
     t.move_to(m.folds, x, y)
 }

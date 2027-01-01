@@ -5,27 +5,27 @@
 namespace octavo_app
 
 /// The column, and the least that is left of the view beside it in a narrow window.
-const SIDE: f32 = 116.0
-const LEAST_VIEW: f32 = 112.0
+const SIDE: f32 = 232.0
+const LEAST_VIEW: f32 = 224.0
 /// Where the pictures and the entries begin, under the two halves of the switch.
-const BELOW: f32 = BAR + 25.0
+const BELOW: f32 = BAR + 50.0
 /// Units: more than a window is high on any screen.
-const TALLEST: f32 = 1100.0
+const TALLEST: f32 = 2200.0
 
 const PAGES_TAB: u64 = 0
 const OUTLINE_TAB: u64 = 1
 
 /// The width of a small page that stands upright, and of one that lies, and
 /// how low and high one may be.
-const UPRIGHT_W: f32 = 46.0
-const LYING_W: f32 = 48.0
-const THUMB_LEAST: f32 = 12.0
-const THUMB_MOST: f32 = 75.0
+const UPRIGHT_W: f32 = 92.0
+const LYING_W: f32 = 96.0
+const THUMB_LEAST: f32 = 24.0
+const THUMB_MOST: f32 = 150.0
 /// What a cell has around its picture, with the number under it.
-const AROUND: f32 = 15.0
+const AROUND: f32 = 30.0
 /// Pages of a group, and what the name of a group adds to its first row.
 const GROUP: u64 = 8
-const GROUP_HEAD: f32 = 12.0
+const GROUP_HEAD: f32 = 24.0
 /// Names of groups that show at once at most.
 const GROUPS: u64 = 12
 
@@ -43,7 +43,7 @@ fn Reader.side_shows(r: Reader) -> bool { r.side && r.has_pages() }
 fn Reader.side_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     if !r.side_shows() { return 0.0 }
     let (w, _) = host.size()
-    SIDE.min(w - r.rail_w(host) - r.tools_w(host) - LEAST_VIEW).max(1.0)
+    SIDE.min(w - r.rail_w(host) - r.tools_w(host) - LEAST_VIEW).max(2.0)
 }
 
 /// Where the view of the pages ends: at the column.
@@ -121,7 +121,7 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (x, wide) = (r.view_end(host), r.side_w(host))
     let tall = (h - BELOW - r.foot_tall(host)).max(1.0)
     let _ = host.tree.set_rect(r.n.side_back, x, BAR, wide, (h - BAR).max(1.0))
-    let _ = host.tree.set_rect(r.n.side_line, x, BAR, 0.5, (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.side_line, x, BAR, 1.0, (h - BAR).max(1.0))
     if pages {
         r.size_grid(mut host)
         if !r.side_ready { r.ready_grid(mut host) }
@@ -141,11 +141,11 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.outline_asked = true
         r.wishes.push(.Outline)
     }
-    r.n.toc.set_rect(mut host.tree, x + 1.0, BELOW, wide - 1.0, tall)
+    r.n.toc.set_rect(mut host.tree, x + 2.0, BELOW, wide - 2.0, tall)
     r.follow_outline(mut host)
     if !note.is_empty() {
-        let width = write_note(mut host.tree, r.n.toc_note, note, 0.0, 0.0, wide - 12.0)
-        host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, BELOW + 12.0)
+        let width = write_note(mut host.tree, r.n.toc_note, note, 0.0, 0.0, wide - 24.0)
+        host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, BELOW + 24.0)
     }
 }
 
@@ -154,23 +154,23 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.place_switch(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool) {
     let (w, h) = host.size()
     let closed = !on && r.has_pages() && !r.organizing && w >= SMALL
-    let at = r.view_end(host) - 2.0 * (BUTTON + 1.0) - 2.0
-    let low = h - DOCK + (DOCK + 0.5 - BUTTON) / 2.0
+    let at = r.view_end(host) - 2.0 * (BUTTON + 2.0) - 4.0
+    let low = h - DOCK + (DOCK + 1.0 - BUTTON) / 2.0
     place_column_key(r.n.thumbnails, mut host.tree, at, low, on, closed)
-    place_column_key(r.n.bookmarks, mut host.tree, at + BUTTON + 1.0, low, on, closed)
+    place_column_key(r.n.bookmarks, mut host.tree, at + BUTTON + 2.0, low, on, closed)
     if !on { return }
     let (x, wide) = (r.view_end(host), r.side_w(host))
-    let room = wide - 16.0
-    let half = (room - 2.0) / 2.0
-    let top = BAR + 6.0
-    let _ = host.tree.set_rect(r.n.seg, x + 8.0, top, room, 15.0)
+    let room = wide - 32.0
+    let half = (room - 4.0) / 2.0
+    let top = BAR + 12.0
+    let _ = host.tree.set_rect(r.n.seg, x + 16.0, top, room, 30.0)
     let lit = if r.tab == PAGES_TAB { 0.0f32 } else { 1.0 }
-    let _ = host.tree.set_rect(r.n.seg_pill, x + 9.0 + r.pill_at(lit) * half, top + 1.0, half, 13.0)
-    let _ = host.tree.set_rect(r.n.thumbnails.node, x + 9.0, top + 1.0, half, 13.0)
-    let _ = host.tree.set_rect(r.n.bookmarks.node, x + 9.0 + half, top + 1.0, half, 13.0)
+    let _ = host.tree.set_rect(r.n.seg_pill, x + 18.0 + r.pill_at(lit) * half, top + 2.0, half, 26.0)
+    let _ = host.tree.set_rect(r.n.thumbnails.node, x + 18.0, top + 2.0, half, 26.0)
+    let _ = host.tree.set_rect(r.n.bookmarks.node, x + 18.0 + half, top + 2.0, half, 26.0)
     let names = if lit == 0.0 { ("Pages", "Bookmarks") } else { ("Bookmarks", "Pages") }
-    let _ = write_mid(mut host.tree, r.n.heading, names.0, x + 9.0 + lit * half + half / 2.0, top + 7.5, wide)
-    let _ = write_mid(mut host.tree, r.n.other, names.1, x + 9.0 + (1.0 - lit) * half + half / 2.0, top + 7.5, wide)
+    let _ = write_mid(mut host.tree, r.n.heading, names.0, x + 18.0 + lit * half + half / 2.0, top + 15.0, wide)
+    let _ = write_mid(mut host.tree, r.n.other, names.1, x + 18.0 + (1.0 - lit) * half + half / 2.0, top + 15.0, wide)
 }
 
 priv fn place_column_key(k: Key, mut t: ovel.core.Tree, x: f32, y: f32, on: bool, closed: bool) {
@@ -191,15 +191,15 @@ fn Reader.place_groups(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let page = r.n.grid.bound[k]
         if page >= count || page % GROUP != 0 || used >= GROUPS { continue }
         let i = r.n.grid.cells[k].to_u64()
-        let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy + 6.0
-        if y < BELOW + 4.0 || y > h - 4.0 { continue }
+        let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy + 12.0
+        if y < BELOW + 8.0 || y > h - 8.0 { continue }
         let (label, rule) = r.n.groups[used]
         used += 1
         for id in [label, rule] { host.tree.set_visible(id, true) }
         let last = std.num.min(page + GROUP, count)
         let name = if last == page + 1 { "${page + 1}" } else { "${page + 1}–$last" }
-        let words = write_at(mut host.tree, label, name, x + 8.0, y, wide - 16.0)
-        let _ = host.tree.set_rect(rule, x + 11.0 + words, y, (wide - 19.0 - words).max(0.0), 0.5)
+        let words = write_at(mut host.tree, label, name, x + 16.0, y, wide - 32.0)
+        let _ = host.tree.set_rect(rule, x + 22.0 + words, y, (wide - 38.0 - words).max(0.0), 1.0)
     }
     for i in used..GROUPS {
         let (label, rule) = r.n.groups[i]
@@ -222,8 +222,8 @@ fn Reader.place_chosen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if !chosen { continue }
         let i = r.n.grid.images[k].to_u64()
         let (x, y, w, h) = (host.tree.x[i], host.tree.y[i], host.tree.w[i], host.tree.h[i])
-        let _ = host.tree.set_rect(halo, x - 2.0, y - 2.0, w + 4.0, h + 4.0)
-        let _ = host.tree.set_rect(tint, x - 1.0, y - 1.0, w + 2.0, h + 2.0)
+        let _ = host.tree.set_rect(halo, x - 4.0, y - 4.0, w + 8.0, h + 8.0)
+        let _ = host.tree.set_rect(tint, x - 2.0, y - 2.0, w + 4.0, h + 4.0)
         host.tree.set_visible(halo, true)
     }
 }
@@ -237,7 +237,7 @@ fn Reader.outline_has_entries(r: Reader) -> bool {
 fn Reader.size_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (_, h) = host.size()
     let (x, wide) = (r.view_end(host), r.side_w(host))
-    r.n.grid.set_rect(mut host.tree, x + 3.0, BELOW, (wide - 3.0).max(1.0), (h - BELOW - r.foot_tall(host)).max(1.0))
+    r.n.grid.set_rect(mut host.tree, x + 6.0, BELOW, (wide - 6.0).max(1.0), (h - BELOW - r.foot_tall(host)).max(1.0))
 }
 
 /// A cell for each page, as high as its shape asks.
@@ -248,7 +248,7 @@ fn Reader.ready_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let size = r.sheets.sizes[i]
         let ratio = (size.height / size.width).to_f32()
         let wide = if ratio < 1.0 { LYING_W } else { UPRIGHT_W }
-        let tall = (wide * ratio).max(THUMB_LEAST).min(THUMB_MOST).ceil() + AROUND + if i / 2 % (GROUP / 2) == 0 { GROUP_HEAD } else { 0.0 }
+        let tall = (wide * ratio).max(THUMB_LEAST).min(THUMB_MOST); let tall = kit_ceil(tall) + AROUND + if i / 2 % (GROUP / 2) == 0 { GROUP_HEAD } else { 0.0 }
         if i % 2 == 0 { heights.push(tall) } else { heights[i / 2] = heights[i / 2].max(tall) }
     }
     r.n.grid.set_count(mut host.tree, count)
@@ -311,11 +311,11 @@ fn Reader.size_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost, item: u64,
         let c = r.n.grid.cells[k].to_u64()
         let wide = if shape > 1.0 { LYING_W } else { UPRIGHT_W }
         let tall = (wide / shape).max(THUMB_LEAST).min(THUMB_MOST)
-        let pw = (tall * shape).max(1.0).min(wide).floor()
-        let ph = (pw / shape).max(1.0).min(tall).floor()
-        let x = host.tree.x[c] + ((host.tree.w[c] - pw) / 2.0).floor()
+        let pw = (tall * shape).max(2.0).min(wide); let pw = kit_floor(pw)
+        let ph = (pw / shape).max(2.0).min(tall); let ph = kit_floor(ph)
+        let x = host.tree.x[c] + kit_floor((host.tree.w[c] - pw) / 2.0)
         let head = if item / 2 % (GROUP / 2) == 0 { GROUP_HEAD } else { 0.0 }
-        let y = host.tree.y[c] + 2.0 + head
+        let y = host.tree.y[c] + 4.0 + head
         let _ = host.tree.set_rect(image, x, y, pw, ph)
         let _ = host.tree.set_rect(r.n.grid.plates[k], x, y, pw, ph)
     }

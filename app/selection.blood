@@ -125,7 +125,7 @@ fn Reader.pull_on(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> b
     if past == 0.0 { return false }
     r.scroll_to(host, r.x, r.y + (past * dt).to_f64() * 12.0)
     // The point stays at the edge, where a page shows.
-    let edge = g.y.max(BAR + 1.0).min(h - 1.0)
+    let edge = g.y.max(BAR + 2.0).min(h - 2.0)
     r.pull(host, g.x, edge)
     r.grasp = .Some(g)
     r.settle(mut host)

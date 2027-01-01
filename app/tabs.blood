@@ -139,7 +139,7 @@ fn Tabs.label(mut t: Tabs) {
 /// A new tab after the others, which shows at once.
 fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
     let host = spare_host()
-    host.tree.set_zoom(ZOOM)
+    set_units(mut host.tree)
     host.tree.set_scale(screen.tree.scale)
     host.spec.width = screen.spec.width
     host.spec.height = screen.spec.height

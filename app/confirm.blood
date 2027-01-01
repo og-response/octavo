@@ -23,17 +23,17 @@ struct Ask3 {
 fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3], widths: [f32; 3], lost: u64) -> Ask3 {
     let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 2.5)
+    t.set_radius(edge, theme.radius + 5.0)
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 2.0)
+    t.set_radius(back, theme.radius + 4.0)
     let head = note(mut t, theme.text)
     let body = note(mut t, theme.text_muted)
     let more = note(mut t, theme.text_muted)
-    let ring = plate(mut t, theme.danger, theme.radius + 0.5)
-    let save = ovel.widgets.button(mut t, NONE, 0, theme, names[0], widths[0], 18.0).node_id
+    let ring = plate(mut t, theme.danger, theme.radius + 1.0)
+    let save = ovel.widgets.button(mut t, NONE, 0, theme, names[0], widths[0], 36.0).node_id
     t.set_fg(save, theme.accent_ink())
-    let drop = ovel.widgets.button(mut t, NONE, 0, theme, names[1], widths[1], 18.0).node_id
-    let cancel = ovel.widgets.button(mut t, NONE, 0, theme, names[2], widths[2], 18.0).node_id
+    let drop = ovel.widgets.button(mut t, NONE, 0, theme, names[1], widths[1], 36.0).node_id
+    let cancel = ovel.widgets.button(mut t, NONE, 0, theme, names[2], widths[2], 36.0).node_id
     for id in [drop, cancel] {
         t.set_bg(id, theme.surface_alt)
         t.set_fg(id, theme.text)
@@ -64,21 +64,21 @@ fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str
     let line = ovel.widgets.text_height(host.tree, 1)
     let second = if body[1].is_empty() { 0.0 } else { line }
     host.tree.set_visible(a.more, second > 0.0)
-    let (wide, tall) = ((w - 16.0).min(190.0), 2.0 * line + second + 46.0)
+    let (wide, tall) = ((w - 32.0).min(380.0), 2.0 * line + second + 92.0)
     let (x, y) = ((w - wide) / 2.0, (h - tall) / 2.0)
     let _ = host.tree.set_rect(a.dim, 0.0, 0.0, w, h)
-    let _ = host.tree.set_rect(a.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(a.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
     let _ = host.tree.set_rect(a.back, x, y, wide, tall)
-    let _ = write_note(mut host.tree, a.head, head, x + 9.0, y + 8.0, wide - 18.0)
-    let _ = write_note(mut host.tree, a.body, body[0], x + 9.0, y + 10.0 + line, wide - 18.0)
-    if second > 0.0 { let _ = write_note(mut host.tree, a.more, body[1], x + 9.0, y + 10.0 + 2.0 * line, wide - 18.0) }
-    let by = y + tall - 25.0
-    let right = x + wide - 8.0
+    let _ = write_note(mut host.tree, a.head, head, x + 18.0, y + 16.0, wide - 36.0)
+    let _ = write_note(mut host.tree, a.body, body[0], x + 18.0, y + 20.0 + line, wide - 36.0)
+    if second > 0.0 { let _ = write_note(mut host.tree, a.more, body[1], x + 18.0, y + 20.0 + 2.0 * line, wide - 36.0) }
+    let by = y + tall - 50.0
+    let right = x + wide - 16.0
     let cancel_x = right - host.tree.w[a.cancel.to_u64()]
-    let drop_x = cancel_x - 4.0 - host.tree.w[a.drop.to_u64()]
+    let drop_x = cancel_x - 8.0 - host.tree.w[a.drop.to_u64()]
     host.tree.move_to(a.cancel, cancel_x, by)
     host.tree.move_to(a.drop, drop_x, by)
-    host.tree.move_to(a.save, drop_x - 4.0 - host.tree.w[a.save.to_u64()], by)
+    host.tree.move_to(a.save, drop_x - 8.0 - host.tree.w[a.save.to_u64()], by)
     ring_round(mut host.tree, a.ring, a.lost)
 }
 

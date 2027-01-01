@@ -18,9 +18,9 @@ test "the grid picks pages, drags one to another place and deletes the picked on
     assert asked > 0 && asked < 40
     r.wishes.clear()
     let (first, third) = (r.n.org.cells[0].back.to_u64(), r.n.org.cells[2].back.to_u64())
-    let (x, y) = (h.tree.x[first] + 10.0, h.tree.y[first] + 10.0)
+    let (x, y) = (h.tree.x[first] + 20.0, h.tree.y[first] + 20.0)
     r.press_at(mut h, x, y)
-    let to = h.tree.x[third] + h.tree.w[third] - 4.0
+    let to = h.tree.x[third] + h.tree.w[third] - 8.0
     r.on_event(mut h, .PointerMove { x: to, y })
     assert h.tree.shown(r.n.org.line)
     r.on_event(mut h, .PointerUp { x: to, y, button: .Left, mods: 0 })
@@ -50,17 +50,17 @@ test "a menu over the grid can be clicked" {
     r.wishes.clear()
     assert r.dark
     let word = r.n.tops[2].word.to_u64()
-    let (x, from) = (h.tree.x[word] + 20.0, h.tree.y[word] + h.tree.h[word])
+    let (x, from) = (h.tree.x[word] + 40.0, h.tree.y[word] + h.tree.h[word])
     // Down the rows of View until the one that turns the light theme on.
     let y = from
-    while r.dark && y < from + 300.0 {
+    while r.dark && y < from + 600.0 {
         r.open_menu(mut h, 2)
         r.settle(mut h)
         r.on_event(mut h, .PointerMove { x, y })
         r.press_at(mut h, x, y)
         r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
         r.close_menus(mut h)
-        y += 4.0
+        y += 8.0
     }
     assert !r.dark
 }

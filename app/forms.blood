@@ -5,7 +5,7 @@ namespace octavo_app
 /// Boxes that are tinted at once, and rows of a list that show at once.
 const TINTS: u64 = 80
 const CHOICE_ROWS: u64 = 8
-const CHOICE_ROW: f32 = 13.0
+const CHOICE_ROW: f32 = 26.0
 
 /// A box of a field: `fields[field].widgets[widget]`.
 @derive(Copy, Eq, Show)
@@ -41,7 +41,7 @@ fn form_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> FormNodes {
     let area = ovel.controls.text_area(mut t, NONE, 0, theme, "Type here", 0.0, 0.0, WRITER_W, 3)
     for id in area.box_id..=area.caret { t.set_visible(id, false) }
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 0.5)
+    t.set_radius(edge, theme.radius + 1.0)
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
     t.set_radius(back, theme.radius)
     let rows: Vec<u32> = []
@@ -222,8 +222,8 @@ fn Reader.choosing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
 fn Reader.row_at(r: Reader, t: ovel.core.Tree, x: f32, y: f32) -> Option<u64> {
     let .Some(c) = r.choosing else { return .None }
     let b = r.n.form.back.to_u64()
-    if x < t.x[b] || x > t.x[b] + t.w[b] || y < t.y[b] + 2.0 || y >= t.y[b] + t.h[b] - 2.0 { return .None }
-    let i = c.first + ((y - t.y[b] - 2.0) / CHOICE_ROW).to_u64()
+    if x < t.x[b] || x > t.x[b] + t.w[b] || y < t.y[b] + 4.0 || y >= t.y[b] + t.h[b] - 4.0 { return .None }
+    let i = c.first + ((y - t.y[b] - 4.0) / CHOICE_ROW).to_u64()
     if i < r.fields[c.slot.field].choices.len() { .Some(i) } else { .None }
 }
 
@@ -303,12 +303,12 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (ax, ay) = r.on_window(host, w.page, w.rect.x0, w.rect.y0)
     let (bx, by) = r.on_window(host, w.page, w.rect.x1, w.rect.y1)
     let (ww, wh) = host.size()
-    let wide = (bx - ax).max(90.0).min(ww - 4.0)
-    let tall = shown.to_f32() * CHOICE_ROW + 4.0
-    let x = ax.min(ww - wide - 2.0).max(2.0)
-    let y = if by + tall < wh { by + 1.0 } else { (ay - tall - 1.0).max(BAR) }
+    let wide = (bx - ax).max(180.0).min(ww - 8.0)
+    let tall = shown.to_f32() * CHOICE_ROW + 8.0
+    let x = ax.min(ww - wide - 4.0).max(4.0)
+    let y = if by + tall < wh { by + 2.0 } else { (ay - tall - 2.0).max(BAR) }
     let theme = theme_of(r.dark)
-    let _ = host.tree.set_rect(r.n.form.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(r.n.form.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
     let _ = host.tree.set_rect(r.n.form.back, x, y, wide, tall)
     let line = ovel.widgets.text_height(host.tree, 1)
     for k in 0..shown {
@@ -318,7 +318,7 @@ fn Reader.place_choices(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let label = if on { "• ${f.choices[i].label}" } else { "   ${f.choices[i].label}" }
         let id = r.n.form.rows[k]
         host.tree.set_visible(id, true)
-        let _ = write_note(mut host.tree, id, label, x + 4.0, y + 2.0 + k.to_f32() * CHOICE_ROW + (CHOICE_ROW - line) / 2.0, wide - 8.0)
+        let _ = write_note(mut host.tree, id, label, x + 8.0, y + 4.0 + k.to_f32() * CHOICE_ROW + (CHOICE_ROW - line) / 2.0, wide - 16.0)
         host.tree.set_fg(id, if i == c.at { red_ink(theme) } else { theme.text })
     }
 }

@@ -30,9 +30,9 @@ struct Words {
 }
 
 const DIALOG_FIELDS: u64 = 5
-const DIALOG_W: f32 = 214.0
-const DIALOG_LABEL: f32 = 56.0
-const DIALOG_ROW: f32 = 18.0
+const DIALOG_W: f32 = 428.0
+const DIALOG_LABEL: f32 = 112.0
+const DIALOG_ROW: f32 = 36.0
 
 struct DialogNodes {
     dim: u32
@@ -54,24 +54,24 @@ struct DialogNodes {
 fn dialog_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> DialogNodes {
     let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 2.5)
+    t.set_radius(edge, theme.radius + 5.0)
     let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 2.0)
+    t.set_radius(back, theme.radius + 4.0)
     let head = note(mut t, theme.text)
     let labels: Vec<u32> = []
     let fields: Vec<ovel.controls.TextInput> = []
     for _ in 0..DIALOG_FIELDS {
         labels.push(note(mut t, theme.text_muted))
-        fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 16.0))
+        fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 32.0))
     }
-    let track = plate(mut t, theme.bg, 5.0)
+    let track = plate(mut t, theme.bg, 10.0)
     t.set_edge(track, theme.border)
-    let top = plain_button(mut t, theme, "Header", 44.0)
-    let bottom = plain_button(mut t, theme, "Footer", 44.0)
+    let top = plain_button(mut t, theme, "Header", 88.0)
+    let bottom = plain_button(mut t, theme, "Footer", 88.0)
     let says = note(mut t, theme.text_muted)
-    let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 42.0, 17.0).node_id
+    let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 84.0, 34.0).node_id
     t.set_fg(apply, theme.accent_ink())
-    let cancel = plain_button(mut t, theme, "Cancel", 44.0)
+    let cancel = plain_button(mut t, theme, "Cancel", 88.0)
     for id in [dim, edge, back, head, track, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
     for id in labels { t.set_visible(id, false) }
     for f in fields { for id in f.box_id..=f.caret { t.set_visible(id, false) } }
@@ -160,38 +160,38 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let line = ovel.widgets.text_height(host.tree, 1)
     let chips = if running { DIALOG_ROW } else { 0.0 }
-    let wide = (w - 8.0).min(DIALOG_W)
-    let tall = 2.0 * line + 42.0 + chips + count.to_f32() * DIALOG_ROW
-    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(1.0))
+    let wide = (w - 16.0).min(DIALOG_W)
+    let tall = 2.0 * line + 84.0 + chips + count.to_f32() * DIALOG_ROW
+    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(2.0))
     let _ = host.tree.set_rect(r.n.dialog.dim, 0.0, 0.0, w, h)
-    let _ = host.tree.set_rect(r.n.dialog.edge, x - 0.5, y - 0.5, wide + 1.0, tall + 1.0)
+    let _ = host.tree.set_rect(r.n.dialog.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
     let _ = host.tree.set_rect(r.n.dialog.back, x, y, wide, tall)
-    let _ = write_note(mut host.tree, r.n.dialog.head, words.head, x + 8.0, y + 6.0, wide - 16.0)
-    let at = y + 10.0 + line
+    let _ = write_note(mut host.tree, r.n.dialog.head, words.head, x + 16.0, y + 12.0, wide - 32.0)
+    let at = y + 20.0 + line
     if d is .Running { footer } {
-        let _ = host.tree.set_rect(r.n.dialog.track, x + 8.0, at, 98.0, 17.0)
-        let left = x + 9.0
+        let _ = host.tree.set_rect(r.n.dialog.track, x + 16.0, at, 196.0, 34.0)
+        let left = x + 18.0
         for (id, lit) in [(r.n.dialog.top, !footer), (r.n.dialog.bottom, footer)] {
-            let _ = host.tree.set_rect(id, left, at + 1.0, 48.0, 15.0)
+            let _ = host.tree.set_rect(id, left, at + 2.0, 96.0, 30.0)
             host.tree.set_bg(id, if lit { chosen_tint(theme) } else { 0 })
             host.tree.set_fg(id, if lit { theme.text } else { theme.text_muted })
-            left += 48.0
+            left += 96.0
         }
         at += chips
     }
     for i in 0..count {
-        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 8.0, at + 1.0, DIALOG_LABEL - 4.0)
+        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 16.0, at + 2.0, DIALOG_LABEL - 8.0)
         for id in [r.n.dialog.fields[i].box_id, r.n.dialog.fields[i].text_id] { host.tree.set_visible(id, true) }
-        move_field(r.n.dialog.fields[i], mut host.tree, x + 8.0 + DIALOG_LABEL, at)
+        move_field(r.n.dialog.fields[i], mut host.tree, x + 16.0 + DIALOG_LABEL, at)
         r.n.dialog.fields[i].show_focus(mut host.tree, host.input.focused)
         at += DIALOG_ROW
     }
-    let _ = write_note(mut host.tree, r.n.dialog.says, words.hint, x + 8.0, at + 1.0, wide - 16.0)
-    let by = y + tall - 22.0
+    let _ = write_note(mut host.tree, r.n.dialog.says, words.hint, x + 16.0, at + 2.0, wide - 32.0)
+    let by = y + tall - 44.0
     host.tree.set_text(r.n.dialog.apply, if r.asks_password() { "Open" } else { "Apply" })
-    let cancel_x = x + wide - 8.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
+    let cancel_x = x + wide - 16.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
     host.tree.move_to(r.n.dialog.cancel, cancel_x, by)
-    host.tree.move_to(r.n.dialog.apply, cancel_x - 4.0 - host.tree.w[r.n.dialog.apply.to_u64()], by)
+    host.tree.move_to(r.n.dialog.apply, cancel_x - 8.0 - host.tree.w[r.n.dialog.apply.to_u64()], by)
 }
 
 fn Reader.close_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {

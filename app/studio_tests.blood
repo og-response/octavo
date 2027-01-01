@@ -48,10 +48,11 @@ test "a narrow bar has one button for moving, and the View menu has both" {
     for small in [false, true] {
         let h = small_window()
         let r = reading(mut h, 3)
-        if small {
-            h.resize(480, 420)
-            r.on_event(mut h, .Resize { width: 240.0, height: 210.0 })
-        }
+        // The bitmap font of the tests does not grow with the kit's unit, so
+        // its words are narrow here: the bar is narrow a little sooner.
+        let (w, hh) = if small { (480u32, 420u32) } else { (760u32, 600u32) }
+        h.resize(w, hh)
+        r.on_event(mut h, .Resize { width: w.to_f32(), height: hh.to_f32() })
         r.press_key(mut h, KEY_F4, 0)
         assert r.side_shows() && h.tree.shown(r.n.move_key.node) && !h.tree.shown(r.n.palette.select)
         r.click_on(mut h, r.n.move_key.node)
@@ -86,7 +87,7 @@ test "at every width moving can be reached, and nothing in the bar is on another
         for k in 0..94u64 {
             let w = 480 + 10 * k.to_u32()
             h.resize(w, 600)
-            r.on_event(mut h, .Resize { width: w.to_f32() / 2.0, height: 300.0 })
+            r.on_event(mut h, .Resize { width: w.to_f32(), height: 600.0 })
             r.settle(mut h)
             assert h.tree.shown(r.n.move_key.node) != h.tree.shown(r.n.palette.select)
             let n = r.n

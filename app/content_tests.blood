@@ -140,10 +140,10 @@ test "typing over a picked block replaces it, and dragging moves it" {
         let _ = pump(mut r, mut h, mut w)
         assert r.says_text().contains("New") && !r.says_text().contains("Other line")
         let (x, y) = r.block_spot(h, "New")
-        r.drag_between(mut h, (x, y), (x + 20.0, y + 15.0))
+        r.drag_between(mut h, (x, y), (x + 40.0, y + 30.0))
         let _ = pump(mut r, mut h, mut w)
         let (nx, ny) = r.block_spot(h, "New")
-        assert (nx - x - 20.0).abs() < 2.0 && (ny - y - 15.0).abs() < 2.0
+        assert (nx - x - 40.0).abs() < 4.0 && (ny - y - 30.0).abs() < 4.0
     }
 }
 
@@ -169,7 +169,7 @@ test "a web link is followed by a click, others are not" {
         r.click_at(mut h, x, y)
         assert pump(mut r, mut h, mut w).contains(.Follow("https://example.org/"))
         // A drag from the link selects and follows nothing.
-        r.drag_between(mut h, (x, y), (x + 40.0, y))
+        r.drag_between(mut h, (x, y), (x + 80.0, y))
         assert !pump(mut r, mut h, mut w).contains(.Follow("https://example.org/"))
         let (x, y) = r.middle(h, r.links[r.links_of(0) ?? 0].list[1].rect)
         r.click_at(mut h, x, y)

@@ -402,7 +402,7 @@ fn Reader.block_width(r: Reader, host: ovel.host.HeadlessHost) -> Option<f32> {
     let .Some((_, _, rect)) = r.block(Part { page: w.page, n }) else { return .None }
     let (left, _) = r.on_window(host, w.page, rect.x0, rect.y0)
     let (right, _) = r.on_window(host, w.page, rect.x1, rect.y1)
-    .Some(right - left + 8.0)
+    .Some(right - left + 16.0)
 }
 
 /// A key for the picked block or link. False for one it has no use for.
@@ -456,7 +456,7 @@ fn Reader.press_link(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32
 fn Reader.follow(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
     let .Some(f) = std.mem.replace(mut r.pressed_link, .None) else { return }
     // A drag selects the words of the link instead.
-    if (x - f.x).abs() > 3.0 || (y - f.y).abs() > 3.0 { return }
+    if (x - f.x).abs() > 6.0 || (y - f.y).abs() > 6.0 { return }
     match f.target {
         .Page(p) => r.go_to(host, p)
         .Web(address) => {
@@ -481,11 +481,11 @@ fn Reader.place_address(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.address, on)
     if !on { return }
     let (_, h) = host.size()
-    let x = r.view_start(host) + 4.0
+    let x = r.view_start(host) + 8.0
     let line = ovel.widgets.text_height(host.tree, 1)
-    let y = h - line - 8.0
-    let wide = write_note(mut host.tree, r.n.address, r.over_link, x + 4.0, y + 2.0, r.view_end(host) - x - 12.0)
-    let _ = host.tree.set_rect(r.n.address_back, x, y, wide + 8.0, line + 4.0)
+    let y = h - line - 16.0
+    let wide = write_note(mut host.tree, r.n.address, r.over_link, x + 8.0, y + 4.0, r.view_end(host) - x - 24.0)
+    let _ = host.tree.set_rect(r.n.address_back, x, y, wide + 16.0, line + 8.0)
 }
 
 /// Outline the boxes of the pages that show, and ask for what is missing.
@@ -507,12 +507,12 @@ fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
                 }
                 let locked = r.mode == .Text && r.block(Part { page, n }) is .Some((_, why, _)) && !why.is_empty()
                 let color = if here { BLOCK_INK } else if locked { LOCKED_INK } else { ovel.display.with_alpha(BLOCK_INK, 0x66) }
-                shapes.push((page, rect, color, if here { 1.5 } else { 0.5 }))
+                shapes.push((page, rect, color, if here { 3.0 } else { 1.0 }))
             }
         }
         // The link that is being drawn.
         if r.mode == .Links && r.sweep is .Some(s) {
-            shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, BLOCK_INK, 1.0))
+            shapes.push((s.page, octavo.Rect { x0: s.x0.min(s.x1), y0: s.y0.min(s.y1), x1: s.x0.max(s.x1), y1: s.y0.max(s.y1) }, BLOCK_INK, 2.0))
         }
     }
     host.tree.set_visible(r.n.part_fill, false)
@@ -521,12 +521,12 @@ fn Reader.place_content(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if used == PARTS { break }
         let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
         let (bx, by) = r.on_window(host, page, f.x1, f.y1)
-        let (x, y) = (ax - 1.0, ay - 1.0)
-        if thick == 1.5 {
+        let (x, y) = (ax - 2.0, ay - 2.0)
+        if thick == 3.0 {
             host.tree.set_visible(r.n.part_fill, true)
-            let _ = host.tree.set_rect(r.n.part_fill, x, y.max(BAR), bx - ax + 2.0, (by + 1.0 - y.max(BAR)).max(0.0))
+            let _ = host.tree.set_rect(r.n.part_fill, x, y.max(BAR), bx - ax + 4.0, (by + 2.0 - y.max(BAR)).max(0.0))
         }
-        let (w, t) = (bx - ax + 2.0, by - ay + 2.0)
+        let (w, t) = (bx - ax + 4.0, by - ay + 4.0)
         if x + w <= from || x >= to || y + t <= BAR || y >= h { continue }
         let sides: [(f32, f32, f32, f32); 4] = [(x, y, w, thick), (x, y + t - thick, w, thick), (x, y, thick, t), (x + w - thick, y, thick, t)]
         for k in 0..4u64 {

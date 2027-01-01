@@ -5,18 +5,18 @@ namespace octavo_app
 
 /// The panel, and the least that is left of the view beside both panels before
 /// one of them gives way.
-const TOOLS: f32 = 124.0
-const LEAST_SIDE: f32 = 80.0
+const TOOLS: f32 = 248.0
+const LEAST_SIDE: f32 = 160.0
 /// A row, the name of a group, and the gap between groups.
-const TOOL_ROW: f32 = 15.0
-const TOOL_HEAD: f32 = 12.0
-const TOOL_GAP: f32 = 9.0
+const TOOL_ROW: f32 = 30.0
+const TOOL_HEAD: f32 = 24.0
+const TOOL_GAP: f32 = 18.0
 /// Where the rows begin, under the title and the line that says what holds.
-const TOOL_TOP: f32 = 33.0
+const TOOL_TOP: f32 = 66.0
 /// More rows than any tool has.
 const TOOL_ROWS: u64 = 40
 /// A window at least this wide opens its tools with a file.
-const WIDE: f32 = 500.0
+const WIDE: f32 = 1000.0
 
 @derive(Copy, Eq, Show)
 enum Tool {
@@ -156,10 +156,9 @@ fn sign_lines(s: Sign) -> str {
 }
 
 fn sign_path(s: Sign) -> ovel.path.Path {
-    let p = ovel.path.Path.new()
     let lines = sign_lines(s)
-    if !lines.is_empty() { p.svg(lines, 24.0, 24.0, ICON, ICON, 1.7) }
-    p
+    if lines.is_empty() { return ovel.path.Path.new() }
+    svg_path(lines, 24.0, 24.0, ICON, ICON, 1.7)
 }
 
 @derive(Copy)
@@ -204,8 +203,8 @@ fn tools(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Tools {
     let height = ovel.widgets.text_height(t, 1)
     for _ in 0..TOOL_ROWS {
         let node = t.add_node(view, ovel.core.KIND_BUTTON, layer, 0.0, 0.0, TOOLS, TOOL_ROW, 0, theme.text)
-        t.set_radius(node, 3.5)
-        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.5, TOOL_ROW - 7.0, theme.accent, 0)
+        t.set_radius(node, 7.0)
+        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 3.0, TOOL_ROW - 14.0, theme.accent, 0)
         let icon = ovel.display.smooth_icon(mut t, node, layer, ovel.icons.DOT, 0.0, 0.0, ICON, theme.text)
         let label = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text)
         let tail = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text_muted)
@@ -225,7 +224,7 @@ fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     // The grid of pages has a panel of its own where there is room.
     if r.organizing { return if w >= SMALL { TOOLS } else { 0.0 } }
     if r.n.tools.open is .None { return 0.0 }
-    TOOLS.min(w - r.rail_w(host) - LEAST_VIEW).max(1.0)
+    TOOLS.min(w - r.rail_w(host) - LEAST_VIEW).max(2.0)
 }
 
 /// Whether the window has room for both panels and a view between them.
@@ -316,21 +315,21 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let theme = theme_of(r.dark)
     let left = r.rail_w(host)
     if on {
-        let _ = host.tree.set_rect(r.n.tools.back_box, left, BAR, wide - 0.5, (h - BAR).max(1.0))
-        let _ = host.tree.set_rect(r.n.tools.line, left + wide - 0.5, BAR, 0.5, (h - BAR).max(1.0))
-        let cy = BAR + 15.0
-        let shut_x = left + wide - BUTTON - 3.0
+        let _ = host.tree.set_rect(r.n.tools.back_box, left, BAR, wide - 1.0, (h - BAR).max(1.0))
+        let _ = host.tree.set_rect(r.n.tools.line, left + wide - 1.0, BAR, 1.0, (h - BAR).max(1.0))
+        let cy = BAR + 30.0
+        let shut_x = left + wide - BUTTON - 6.0
         r.n.tools.shut.move_to(mut host.tree, shut_x, cy - BUTTON / 2.0)
         if deeper { r.n.tools.back.move_to(mut host.tree, shut_x - BUTTON, cy - BUTTON / 2.0) }
-        let room = wide - 14.0 - if deeper { 2.0 * BUTTON } else { BUTTON }
-        let _ = write_at(mut host.tree, r.n.tools.heading, if pages { "Pages" } else { tool_title(under) }, left + 9.5, cy, room)
-        let _ = write_at(mut host.tree, r.n.tools.hint, if pages { "Drag a page to move it" } else { tool_hint(under) }, left + 9.5, BAR + 28.0, wide - 14.0)
+        let room = wide - 28.0 - if deeper { 2.0 * BUTTON } else { BUTTON }
+        let _ = write_at(mut host.tree, r.n.tools.heading, if pages { "Pages" } else { tool_title(under) }, left + 19.0, cy, room)
+        let _ = write_at(mut host.tree, r.n.tools.hint, if pages { "Drag a page to move it" } else { tool_hint(under) }, left + 19.0, BAR + 56.0, wide - 28.0)
     }
     let below = BAR + TOOL_TOP
     let view_h = (h - below).max(1.0)
-    let _ = host.tree.set_rect(r.n.tools.view, left, below, (wide - 0.5).max(1.0), view_h)
+    let _ = host.tree.set_rect(r.n.tools.view, left, below, (wide - 1.0).max(1.0), view_h)
     r.n.tools.scroll = r.n.tools.scroll.min(rows_height(r.n.tools.entries) - view_h).max(0.0)
-    let y = below + 2.0 - r.n.tools.scroll
+    let y = below + 4.0 - r.n.tools.scroll
     let off = faded(theme.text, 0x66)
     for i in 0..TOOL_ROWS {
         let row = r.n.tools.rows[i].node
@@ -346,13 +345,13 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let heads = r.n.tools.entries[i].deed is .Head
         let tall = if heads { TOOL_HEAD } else { TOOL_ROW }
         let cy = y + tall / 2.0
-        let _ = host.tree.set_rect(row, left + 4.5, y, wide - 10.0, tall)
+        let _ = host.tree.set_rect(row, left + 9.0, y, wide - 20.0, tall)
         host.tree.set_path(parts.icon, sign_path(item))
-        host.tree.move_to(parts.icon, left + 9.5, cy - ICON / 2.0)
+        host.tree.move_to(parts.icon, left + 19.0, cy - ICON / 2.0)
         let enabled = r.n.tools.entries[i].enabled
         let lit = r.n.tools.entries[i].lit
         host.tree.set_visible(parts.bar, lit)
-        host.tree.move_to(parts.bar, left + 4.5, y + 3.5)
+        host.tree.move_to(parts.bar, left + 9.0, y + 7.0)
         host.tree.set_face(parts.label, if heads || lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
         host.tree.set_text_size(parts.label, if heads { HEADING } else { 1.0 })
         let deed = r.n.tools.entries[i].deed
@@ -364,9 +363,9 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.set_bg(row, if lit { chosen_tint(theme) } else { 0 })
         host.tree.set_focusable(row, enabled)
         let keys = r.n.tools.entries[i].tail.clone()
-        let keys_w = write_end(mut host.tree, parts.tail, keys, left + wide - 9.5, cy)
-        let from = left + if heads { 9.5 } else { 22.5 }
-        let room = left + wide - 9.5 - keys_w - from - if keys.is_empty() { 0.0 } else { 3.0 }
+        let keys_w = write_end(mut host.tree, parts.tail, keys, left + wide - 19.0, cy)
+        let from = left + if heads { 19.0 } else { 45.0 }
+        let room = left + wide - 19.0 - keys_w - from - if keys.is_empty() { 0.0 } else { 6.0 }
         let label = r.n.tools.entries[i].label.clone()
         let _ = write_at(mut host.tree, parts.label, label, from, cy, room.max(1.0))
         y += tall
@@ -376,7 +375,7 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn entry_height(e: Entry) -> f32 { if e.deed is .Gap { TOOL_GAP } else if e.deed is .Head { TOOL_HEAD } else { TOOL_ROW } }
 
 fn rows_height(entries: [Entry]) -> f32 {
-    let h = 4.0f32
+    let h = 8.0f32
     for e in entries { h += entry_height(e) }
     h
 }
@@ -452,8 +451,8 @@ fn Reader.tools_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) -
 
 /// Scroll the list as little as shows row `i`.
 fn Reader.reveal_row(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
-    let top = 2.0
+    let top = 4.0
     for k in 0..i { top += entry_height(r.n.tools.entries[k]) }
     let view_h = host.tree.h[r.n.tools.view.to_u64()]
-    if top < r.n.tools.scroll { r.n.tools.scroll = top - 2.0 } else if top + TOOL_ROW > r.n.tools.scroll + view_h { r.n.tools.scroll = top + TOOL_ROW + 2.0 - view_h }
+    if top < r.n.tools.scroll { r.n.tools.scroll = top - 4.0 } else if top + TOOL_ROW > r.n.tools.scroll + view_h { r.n.tools.scroll = top + TOOL_ROW + 4.0 - view_h }
 }

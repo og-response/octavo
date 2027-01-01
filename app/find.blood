@@ -115,9 +115,9 @@ fn Reader.show_hit(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     r.scroll_to(host, across, down)
 }
 
-const QUERY_W: f32 = 90.0
-const PANEL_W: f32 = 196.0
-const PANEL_H: f32 = 24.0
+const QUERY_W: f32 = 180.0
+const PANEL_W: f32 = 392.0
+const PANEL_H: f32 = 48.0
 
 fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.find.open
@@ -130,20 +130,20 @@ fn Reader.place_find(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let two = w < PANEL_W
     let tall: f32 = if two { PANEL_H + BUTTON } else { PANEL_H }
     let _ = host.tree.set_rect(r.n.panel, start, BAR, w, tall)
-    let _ = host.tree.set_rect(r.n.panel_edge, start, BAR + tall, w, 0.5)
-    let field_x = if two { start + 4.0 } else { (end - 192.0).max(start + 4.0) }
+    let _ = host.tree.set_rect(r.n.panel_edge, start, BAR + tall, w, 1.0)
+    let field_x = if two { start + 8.0 } else { (end - 384.0).max(start + 8.0) }
     let field = r.n.query.box_id.to_u64()
     move_field(r.n.query, mut host.tree, field_x, BAR + (PANEL_H - host.tree.h[field]) / 2.0)
     // The row of the count and the buttons.
     let row = if two { BAR + BUTTON } else { BAR }
     let says = r.find.says()
-    let key_x = if two { end - 3.0 * BUTTON - 4.0 } else { field_x + 140.0 }
-    let says_x = if two { start + 5.0 } else { field_x + QUERY_W + 8.0 }
-    let _ = write_at(mut host.tree, r.n.says, says, says_x, row + PANEL_H / 2.0, (key_x - says_x - 2.0).max(1.0))
+    let key_x = if two { end - 3.0 * BUTTON - 8.0 } else { field_x + 280.0 }
+    let says_x = if two { start + 10.0 } else { field_x + QUERY_W + 16.0 }
+    let _ = write_at(mut host.tree, r.n.says, says, says_x, row + PANEL_H / 2.0, (key_x - says_x - 4.0).max(2.0))
     let key_y = row + (PANEL_H - BUTTON) / 2.0
     r.n.hit_before.move_to(mut host.tree, key_x, key_y)
     r.n.hit_after.move_to(mut host.tree, key_x + BUTTON, key_y)
-    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON + 4.0, key_y)
+    r.n.close.move_to(mut host.tree, key_x + 2.0 * BUTTON + 8.0, key_y)
     let some = r.find.hits.len() > 1
     r.n.hit_before.set_enabled(mut host.tree, theme, some)
     r.n.hit_after.set_enabled(mut host.tree, theme, some)

@@ -56,7 +56,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// Where the views of the pages ends below: at the bar of pages and zoom.
 fn Reader.view_bottom(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let (_, h) = host.size()
-    if r.has_pages() { (h - DOCK).max(BAR + 1.0) } else { h }
+    if r.has_pages() { (h - DOCK).max(BAR + 2.0) } else { h }
 }
 
 /// The one row: the mark, the menus, the tabs, what saves and finds, and in a
@@ -65,29 +65,29 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, _) = host.size()
     let theme = theme_of(r.dark)
     let small = w < SMALL
-    let cy = BAR_TOP + (BAR - 0.5) / 2.0
+    let cy = BAR_TOP + (BAR - 1.0) / 2.0
     let y = cy - BUTTON / 2.0
     let start = r.view_start(host)
     let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (r.view_bottom(host) - BAR).max(1.0))
-    let _ = host.tree.set_rect(r.n.bar, 0.0, BAR_TOP, w, BAR - 0.5)
-    let _ = host.tree.set_rect(r.n.line, 0.0, BAR - 0.5, w, 0.5)
+    let _ = host.tree.set_rect(r.n.bar, 0.0, BAR_TOP, w, BAR - 1.0)
+    let _ = host.tree.set_rect(r.n.line, 0.0, BAR - 1.0, w, 1.0)
     let on = r.has_pages()
     host.tree.set_visible(r.n.mark_plate, !small)
     host.tree.set_visible(r.n.mark_icon, !small)
-    let _ = host.tree.set_rect(r.n.mark_plate, 6.0, cy - 6.5, 13.0, 13.0)
-    host.tree.move_to(r.n.mark_icon, 8.0, cy - 4.5)
+    let _ = host.tree.set_rect(r.n.mark_plate, 12.0, cy - 13.0, 26.0, 26.0)
+    host.tree.move_to(r.n.mark_icon, 16.0, cy - 9.0)
     let words = r.place_words(mut host)
     host.tree.set_visible(r.n.sep, !small)
-    let _ = host.tree.set_rect(r.n.sep, words + 3.0, cy - 5.0, 0.5, 10.0)
-    let from = if small { words + 3.0 } else { words + 8.0 }
+    let _ = host.tree.set_rect(r.n.sep, words + 6.0, cy - 10.0, 1.0, 20.0)
+    let from = if small { words + 6.0 } else { words + 16.0 }
 
     // From the right end: the buttons of the window, the theme, the search,
     // and save, undo and redo once there is something to do with them.
-    place_window_key(r.n.min_key, mut host.tree, w - 3.0 * 23.0, r.framed)
-    place_window_key(r.n.max_key, mut host.tree, w - 2.0 * 23.0, r.framed)
-    place_window_key(r.n.close_key, mut host.tree, w - 23.0, r.framed)
+    place_window_key(r.n.min_key, mut host.tree, w - 3.0 * 46.0, r.framed)
+    place_window_key(r.n.max_key, mut host.tree, w - 2.0 * 46.0, r.framed)
+    place_window_key(r.n.close_key, mut host.tree, w - 46.0, r.framed)
     if r.framed { host.tree.set_path(r.n.max_key.icon, icon_path(if r.maximized { I_RESTORE } else { I_MAX }, ICON)) }
-    let right = if r.framed { w - 3.0 * 23.0 - 4.0 } else { w - 4.0 }
+    let right = if r.framed { w - 3.0 * 46.0 - 8.0 } else { w - 8.0 }
     let x = right
     // The button of the tools lies over the mark, and in a small window it is a pencil.
     let tools = r.n.tools.toggle
@@ -96,20 +96,20 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if small && on {
         x -= BUTTON
         tools.move_to(mut host.tree, x, y)
-        x -= 2.0
+        x -= 4.0
     } else {
-        tools.move_to(mut host.tree, 4.5, y)
+        tools.move_to(mut host.tree, 9.0, y)
     }
     let lit = r.n.tools.open is .Some(_)
     host.tree.set_bg(tools.node, if lit && small { chosen_tint(theme) } else { 0 })
     r.n.light.show(mut host.tree, !small)
     if !small {
-        x -= BUTTON + 2.0
+        x -= BUTTON + 4.0
         r.n.light.move_to(mut host.tree, x, y)
-        x -= 3.0
+        x -= 6.0
     }
     let edits = on && (r.dirty || r.can_undo || r.can_redo)
-    let worded = !small && right - from >= 280.0
+    let worded = !small && right - from >= 560.0
     let find_w = if worded { FIND_W } else { BUTTON }
     r.n.search.show(mut host.tree, on)
     host.tree.set_visible(r.n.find_box, on && worded)
@@ -120,29 +120,29 @@ fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let (node, sign) = (r.n.search.node, r.n.search.icon)
         let _ = host.tree.set_rect(node, x, y, find_w, BUTTON)
         let _ = host.tree.set_rect(r.n.find_box, x, y, find_w, BUTTON)
-        host.tree.move_to(sign, x + if worded { 5.0 } else { (BUTTON - ICON) / 2.0 }, cy - ICON / 2.0)
+        host.tree.move_to(sign, x + if worded { 10.0 } else { (BUTTON - ICON) / 2.0 }, cy - ICON / 2.0)
         host.tree.set_fg(sign, if worded { theme.text_muted } else { theme.text })
         if worded {
-            let _ = write_at(mut host.tree, r.n.find_word, "Find", x + 17.0, cy, 20.0)
-            let _ = write_end(mut host.tree, r.n.find_keys, "Ctrl F", x + find_w - 5.0, cy)
+            let _ = write_at(mut host.tree, r.n.find_word, "Find", x + 34.0, cy, 40.0)
+            let _ = write_end(mut host.tree, r.n.find_keys, "Ctrl F", x + find_w - 10.0, cy)
         }
-        x -= 5.0
+        x -= 10.0
     }
     // A small window has no room for redo, which its menu has.
     let redo = edits && !small
-    if redo { x -= BUTTON + 1.0 }
+    if redo { x -= BUTTON + 2.0 }
     place_edit_key(r.n.redo, mut host.tree, theme, x, y, redo, r.can_redo)
-    if edits { x -= BUTTON + 1.0 }
+    if edits { x -= BUTTON + 2.0 }
     place_edit_key(r.n.undo, mut host.tree, theme, x, y, edits, r.can_undo)
-    if edits { x -= BUTTON + 1.0 }
+    if edits { x -= BUTTON + 2.0 }
     place_edit_key(r.n.store, mut host.tree, theme, x, y, edits, r.dirty)
-    r.place_strip(mut host, from, x - 4.0)
+    r.place_strip(mut host, from, x - 8.0)
 }
 
 priv fn place_window_key(k: Key, mut t: ovel.core.Tree, x: f32, on: bool) {
     k.show(mut t, on)
     if !on { return }
-    let _ = t.set_rect(k.node, x, 0.0, 23.0, BAR - 0.5)
+    let _ = t.set_rect(k.node, x, 0.0, 46.0, BAR - 1.0)
     k.move_to(mut t, x, 0.0)
 }
 
@@ -168,7 +168,7 @@ fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let small = w < SMALL
     let (left, right) = (r.view_start(host), r.view_end(host))
     let top = h - DOCK
-    let cy = top + 0.5 + (DOCK - 0.5) / 2.0
+    let cy = top + 1.0 + (DOCK - 1.0) / 2.0
     let y = cy - BUTTON / 2.0
     // With the column closed its two buttons are here.
     let closed = on && !r.side_shows() && !small
@@ -178,56 +178,56 @@ fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         return
     }
     let _ = host.tree.set_rect(r.n.dock, left, top, (right - left).max(1.0), DOCK)
-    let _ = host.tree.set_rect(r.n.dock_line, left, top, (right - left).max(1.0), 0.5)
+    let _ = host.tree.set_rect(r.n.dock_line, left, top, (right - left).max(1.0), 1.0)
     let pages = r.sheets.sizes.len()
     let count = "of $pages"
     let count_w = text_box(host.tree, r.n.count, count).0
     // Select and Move are chosen while reading, in two words where there is
     // room for them and with one button where there is not.
     let reads = !r.organizing && (r.n.tools.open is .None || r.n.tools.open == .Some(.Menu))
-    let taken: f32 = if closed { 2.0 * BUTTON + 4.0 } else { 0.0 }
+    let taken: f32 = if closed { 2.0 * BUTTON + 8.0 } else { 0.0 }
     // A narrow bar has no room for the number of pages and the fit.
-    let tight = right - left < 172.0 || reads && left + BUTTON + 6.0 + 60.0 + count_w + 8.0 > right - 80.0 - taken
+    let tight = right - left < 344.0 || reads && left + BUTTON + 12.0 + 120.0 + count_w + 16.0 > right - 160.0 - taken
     // The narrowest has none for the keys of the zoom beside that button
     // either; its number still opens the menu of them.
-    let narrowest = reads && right - left < 152.0
-    let zx = right - if tight { 58.0 } else { 80.0 } - taken
-    let (minus_at, zoom_at, plus_at) = if narrowest { (right, right - 36.0, right) } else if tight { (right - 67.0, right - 50.0, right - 17.0) } else { (zx - BUTTON / 2.0 + 1.0, zx + 10.0, zx + 43.0) }
+    let narrowest = reads && right - left < 304.0
+    let zx = right - if tight { 116.0 } else { 160.0 } - taken
+    let (minus_at, zoom_at, plus_at) = if narrowest { (right, right - 72.0, right) } else if tight { (right - 134.0, right - 100.0, right - 34.0) } else { (zx - BUTTON / 2.0 + 2.0, zx + 20.0, zx + 86.0) }
     r.n.smaller.show(mut host.tree, !narrowest)
     r.n.larger.show(mut host.tree, !narrowest)
     r.n.smaller.move_to(mut host.tree, minus_at, y)
     let zoom = r.sheets.zoom
-    let _ = host.tree.set_rect(r.n.zoom, zoom_at, cy - 7.0, 32.0, 14.0)
+    let _ = host.tree.set_rect(r.n.zoom, zoom_at, cy - 14.0, 64.0, 28.0)
     host.tree.set_text(r.n.zoom, "${(zoom * 100.0).round().to_u64()} %")
     r.n.larger.move_to(mut host.tree, plus_at, y)
-    r.n.fit.move_to(mut host.tree, zx + 61.0, y)
+    r.n.fit.move_to(mut host.tree, zx + 122.0, y)
     r.n.smaller.set_enabled(mut host.tree, theme, zoom > MIN_ZOOM)
     r.n.larger.set_enabled(mut host.tree, theme, zoom < MAX_ZOOM)
 
     let page = r.page(host)
-    let group = 16.0 + 26.0 + 18.0 + if tight { 0.0 } else { count_w }
-    let px = ((left + right) / 2.0 - group / 2.0).min(zx - group - 10.0).max(left + 2.0)
-    let words = reads && px > left + 2.0 * SEG_W + 12.0
+    let group = 32.0 + 52.0 + 36.0 + if tight { 0.0 } else { count_w }
+    let px = ((left + right) / 2.0 - group / 2.0).min(zx - group - 20.0).max(left + 4.0)
+    let words = reads && px > left + 2.0 * SEG_W + 24.0
     let one = reads && !words
-    if one { px = px.max(left + BUTTON + 6.0) }
+    if one { px = px.max(left + BUTTON + 12.0) }
     r.n.move_key.show(mut host.tree, one)
     if one {
-        r.n.move_key.move_to(mut host.tree, left + 3.0, y)
+        r.n.move_key.move_to(mut host.tree, left + 6.0, y)
         host.tree.set_bg(r.n.move_key.node, if r.hand { chosen_tint(theme) } else { 0 })
     }
     host.tree.set_visible(r.n.count, !tight)
     r.n.fit.show(mut host.tree, !tight)
     r.n.back.move_to(mut host.tree, px, y)
     let field = field_box.to_u64()
-    move_field(r.n.field, mut host.tree, px + if tight { 16.0 } else { 17.0 }, cy - host.tree.h[field] / 2.0)
-    let _ = write_at(mut host.tree, r.n.count, count, px + 44.0, cy, count_w)
-    r.n.forward.move_to(mut host.tree, px + group - BUTTON - if tight { 5.0 } else { 0.0 }, y)
+    move_field(r.n.field, mut host.tree, px + if tight { 32.0 } else { 34.0 }, cy - host.tree.h[field] / 2.0)
+    let _ = write_at(mut host.tree, r.n.count, count, px + 88.0, cy, count_w)
+    r.n.forward.move_to(mut host.tree, px + group - BUTTON - if tight { 10.0 } else { 0.0 }, y)
     r.n.back.set_enabled(mut host.tree, theme, page > 0)
     r.n.forward.set_enabled(mut host.tree, theme, page + 1 < pages)
     let digits = "${page + 1}"
     if host.input.focused != field_box && r.n.field.content() != digits { r.n.field.set_content(mut host.tree, digits) }
 
-    r.place_palette(mut host, words, left + 6.0, cy)
+    r.place_palette(mut host, words, left + 12.0, cy)
 }
 
 /// The number of the page stands in the middle of its field, and from its
@@ -236,7 +236,7 @@ fn Reader.center_number(r: Reader, mut host: ovel.host.HeadlessHost) {
     let field = r.n.field.box_id
     if host.input.focused == field { return }
     let spare = host.tree.w[field.to_u64()] - ovel.widgets.text_width(host.tree, r.n.field.content())
-    let want = -(spare / 2.0).floor().max(0.0)
+    let want = -kit_floor(spare / 2.0).max(0.0)
     let was = host.tree.layers[r.n.field.layer.to_u64()].scroll_x
     if want != was { host.tree.scroll_layer(r.n.field.layer, want - was, 0.0) }
 }
@@ -262,20 +262,20 @@ fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if why.is_empty() { return }
     let (w, h) = host.size()
     let middle = BAR + (h - BAR) / 2.0
-    let room = (w - 16.0).max(1.0)
+    let room = (w - 32.0).max(1.0)
     if r.state is .Opening {
-        r.n.motif.place_paper(mut host.tree, ((w - 320.0) / 2.0).floor(), BAR + 12.0)
+        r.n.motif.place_paper(mut host.tree, kit_floor((w - 640.0) / 2.0), BAR + 24.0)
         let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle, room)
         return
     }
     // The sheet needs room over the words.
-    let sheet = h - BAR >= 250.0 && w >= 160.0
-    if sheet { r.n.motif.place(mut host.tree, ((w - 4.0 * LEAF_W) / 2.0).floor(), middle - 118.0, r.state is .Failed(_)) }
-    let _ = write_mid(mut host.tree, r.n.say, say, w / 2.0, middle + 8.0, room)
-    let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle + 24.0, room)
+    let sheet = h - BAR >= 500.0 && w >= 320.0
+    if sheet { r.n.motif.place(mut host.tree, kit_floor((w - 4.0 * LEAF_W) / 2.0), middle - 236.0, r.state is .Failed(_)) }
+    let _ = write_mid(mut host.tree, r.n.say, say, w / 2.0, middle + 16.0, room)
+    let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle + 48.0, room)
     host.tree.set_text(r.n.choose, button)
-    let wide = text_box(host.tree, r.n.choose, button).0 + 24.0
-    let _ = host.tree.set_rect(r.n.choose, ((w - wide) / 2.0).floor(), middle + 38.0, wide, 19.0)
+    let wide = text_box(host.tree, r.n.choose, button).0 + 48.0
+    let _ = host.tree.set_rect(r.n.choose, kit_floor((w - wide) / 2.0), middle + 76.0, wide, 38.0)
 }
 
 fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
@@ -328,7 +328,7 @@ fn Reader.place_page(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64,
     let shown = top < h * px && top + height > 0.0
     let left = left + r.view_start(host).to_f64() * px
     for id in [s.shade, s.paper, s.sheet] { host.tree.set_visible(id, shown) }
-    lay_shadow(mut host.tree, s.shade, (left / px).to_f32(), (bar + top / px).to_f32(), (width / px).to_f32(), (height / px).to_f32(), 14.0)
+    lay_shadow(mut host.tree, s.shade, (left / px).to_f32(), (bar + top / px).to_f32(), (width / px).to_f32(), (height / px).to_f32(), 28.0)
     let _ = host.tree.set_rect(s.paper, (left / px).to_f32(), (bar + top / px).to_f32(), (width / px).to_f32(), (height / px).to_f32())
     if s.shows.page == page {
         let grown = scale / s.shows.scale
@@ -394,7 +394,7 @@ fn Reader.slot_of(mut r: Reader, page: u64) -> u64 {
     free
 }
 
-const LEAST_THUMB: f64 = 12.0
+const LEAST_THUMB: f64 = 24.0
 
 /// The height of the scroll bar's thumb in a view `h` high.
 fn Reader.thumb_height(r: Reader, h: f64) -> f64 { (h * h / r.sheets.height()).max(LEAST_THUMB).min(h) }
@@ -405,5 +405,5 @@ fn Reader.place_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.thumb, r.has_pages() && most > 0.0)
     if !r.has_pages() || most <= 0.0 { return }
     let height = r.thumb_height(h)
-    let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 5.0, (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 3.0, height.to_f32())
+    let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 10.0, (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 6.0, height.to_f32())
 }

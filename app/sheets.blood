@@ -2,9 +2,9 @@
 /// window. Only numbers, so a document of any length costs the same to scroll.
 namespace octavo_app
 
-/// Units for a point at 100 %: 96 pixels to an inch, 2 pixels to a unit.
-const UNITS_PER_POINT: f64 = 96.0 / 72.0 / 2.0
-const GAP: f64 = 8.0
+/// Units for a point at 100 %: 96 pixels to an inch, a pixel to a unit.
+const UNITS_PER_POINT: f64 = 96.0 / 72.0
+const GAP: f64 = 16.0
 
 const MIN_ZOOM: f64 = 0.1
 const MAX_ZOOM: f64 = 16.0

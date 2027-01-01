@@ -2,10 +2,10 @@
 /// right. Only the rows in view have nodes.
 namespace octavo_app
 
-const ROW: f32 = 16.0
-const INDENT: f32 = 9.0
+const ROW: f32 = 32.0
+const INDENT: f32 = 18.0
 /// The room of the sign that folds, before a title.
-const FOLD_W: f32 = 11.0
+const FOLD_W: f32 = 22.0
 const NO_ENTRY: u64 = 18446744073709551615
 
 struct Contents {
@@ -31,7 +31,7 @@ struct Contents {
 }
 
 fn contents(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Contents {
-    let spec = ovel.list.ListSpec { row_h: ROW, gap: 0.0, pad: 3.0, overscan: 2 }
+    let spec = ovel.list.ListSpec { row_h: ROW, gap: 0.0, pad: 6.0, overscan: 2 }
     // As high as a window may be, so that no row is made after the menu.
     let list = ovel.list.virtual_list(mut t, NONE, 0, theme, ovel.layout.Rect { x: 0.0, y: 0.0, w: SIDE, h: TALLEST }, spec, [])
     list.row_bg = 0
@@ -50,8 +50,8 @@ fn contents(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Contents {
         titles.push(t.add_node(row, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text))
         pages.push(t.add_node(row, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, ovel.widgets.text_height(t, 1), 0, theme.text_muted))
     }
-    let thumb = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 3.0, 1.0, (theme.text_muted & 0xFFFFFF00) | 0x80, 0)
-    t.set_radius(thumb, 1.5)
+    let thumb = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 6.0, 2.0, (theme.text_muted & 0xFFFFFF00) | 0x80, 0)
+    t.set_radius(thumb, 3.0)
     t.set_visible(thumb, false)
     Contents { list, mark, thumb, folds, titles, pages, names: [], numbers: [], depth: [], open: [], shown: [], blank: [], selected: 0 }
 }
@@ -141,17 +141,17 @@ fn Contents.paint(mut c: Contents, mut t: ovel.core.Tree) {
         let number = c.numbers[i]
         let number_w = ovel.widgets.text_width(t, number)
         // A very deep entry stops indenting while there is still room to read it.
-        let deepest = ((w - FOLD_W - 50.0) / INDENT).floor().max(0.0)
-        let left = x + 1.0 + c.depth[i].to_f32().min(deepest) * INDENT
+        let deepest = ((w - FOLD_W - 100.0) / INDENT).floor().max(0.0)
+        let left = x + 2.0 + c.depth[i].to_f32().min(deepest) * INDENT
         let fold = c.folds[k]
         t.move_to(fold, left, y + (ROW - ICON) / 2.0)
         ovel.display.set_smooth_icon(mut t, fold, if c.open[i] { ovel.icons.CHEVRON_DOWN } else { ovel.icons.CHEVRON_RIGHT })
         t.set_visible(fold, c.has_kids(i))
         let line_y = y + (ROW - line) / 2.0
-        let room = (x + w - number_w - 6.0 - left - FOLD_W).max(1.0)
+        let room = (x + w - number_w - 12.0 - left - FOLD_W).max(2.0)
         let _ = write_note(mut t, c.titles[k], c.names[i], left + FOLD_W, line_y, room)
         t.set_text(c.pages[k], number)
-        let _ = t.set_rect(c.pages[k], x + w - number_w - 3.0, line_y, number_w, line)
+        let _ = t.set_rect(c.pages[k], x + w - number_w - 6.0, line_y, number_w, line)
     }
     // In a closed branch, what hides the entry has the mark.
     let at = c.selected
@@ -165,8 +165,8 @@ fn Contents.paint(mut c: Contents, mut t: ovel.core.Tree) {
     t.set_visible(c.thumb, shows)
     if shows {
         let h = t.h[view]
-        let tall = (h * h / c.list.content_h()).max(12.0).min(h)
-        let _ = t.set_rect(c.thumb, t.x[view] + t.w[view] - 3.5, t.y[view] + c.list.scroll_px / most * (h - tall), 3.0, tall)
+        let tall = (h * h / c.list.content_h()).max(24.0).min(h)
+        let _ = t.set_rect(c.thumb, t.x[view] + t.w[view] - 7.0, t.y[view] + c.list.scroll_px / most * (h - tall), 6.0, tall)
     }
 }
 
