@@ -13,38 +13,29 @@ struct Ask3 {
     save: u32
     drop: u32
     cancel: u32
-    /// The orange line round the button that loses something.
-    ring: u32
-    lost: u32
 }
 
 /// A question with three buttons, the first the one that Enter takes.
 /// `lost` is the button that loses something.
 fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3], widths: [f32; 3], lost: u64) -> Ask3 {
-    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
-    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 5.0)
-    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 4.0)
-    let head = note(mut t, theme.text)
+    let p = panel_nodes(mut t, theme)
+    let head = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, CARD_HEAD)
     let body = note(mut t, theme.text_muted)
     let more = note(mut t, theme.text_muted)
-    let ring = plate(mut t, theme.danger, theme.radius + 1.0)
-    let save = ovel.widgets.button(mut t, NONE, 0, theme, names[0], widths[0], 36.0).node_id
-    t.set_fg(save, theme.main_ink())
-    let drop = ovel.widgets.button(mut t, NONE, 0, theme, names[1], widths[1], 36.0).node_id
-    let cancel = ovel.widgets.button(mut t, NONE, 0, theme, names[2], widths[2], 36.0).node_id
-    for id in [drop, cancel] {
-        t.set_bg(id, theme.surface_alt)
-        t.set_fg(id, theme.text)
-    }
-    destroys(mut t, theme, if lost == 0 { save } else { drop })
-    for id in [dim, edge, back, head, body, more, save, drop, cancel, ring] { t.set_visible(id, false) }
-    Ask3 { dim, edge, back, head, body, more, save, drop, cancel, ring, lost: if lost == 0 { save } else { drop } }
+    let first: Press = if lost == 0 { .Loses } else { .Main }
+    let second: Press = if lost == 1 { .Loses } else { .Quiet }
+    let save = capsule_button(mut t, theme, names[0], widths[0], CONTROL_H, first)
+    let drop = capsule_button(mut t, theme, names[1], widths[1], CONTROL_H, second)
+    let cancel = capsule_button(mut t, theme, names[2], widths[2], CONTROL_H, .Quiet)
+    for id in [head, body, more, save, drop, cancel] { t.set_visible(id, false) }
+    Ask3 { dim: p.dim, edge: p.shadow, back: p.back, head, body, more, save, drop, cancel }
 }
 
 fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to ${r.name}?", ["Otherwise they are lost.", ""])
+    // A long name is cut in its middle, so that the question stays one.
+    let room = question_width(host) - 2.0 * SHEET_PAD - text_box(host.tree, r.n.ask.head, "Save changes to ?").0
+    let name = middle_cut(host.tree, r.n.ask.head, r.name, room)
+    place_question(mut host, r.n.ask, r.confirm is .Some(_), "Save changes to $name?", ["Otherwise they are lost.", ""])
     // Both ask whether to replace a file, on one card.
     let locked = r.locked_ask is .Some(_)
     let (head, body) = if locked {
@@ -57,29 +48,31 @@ fn Reader.place_confirm(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_unsigned(mut host)
 }
 
+fn question_width(host: ovel.host.HeadlessHost) -> f32 { (host.size().0 - 32.0).min(420.0) }
+
 fn place_question(mut host: ovel.host.HeadlessHost, a: Ask3, on: bool, head: str, body: [str; 2]) {
-    for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel, a.ring] { host.tree.set_visible(id, on) }
+    for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel] { host.tree.set_visible(id, on) }
     if !on { return }
     let (w, h) = host.size()
     let line = ovel.widgets.text_height(host.tree, 1)
+    let title = text_box(host.tree, a.head, head).1
     let second = if body[1].is_empty() { 0.0 } else { line }
     host.tree.set_visible(a.more, second > 0.0)
-    let (wide, tall) = ((w - 32.0).min(380.0), 2.0 * line + second + 92.0)
-    let (x, y) = ((w - wide) / 2.0, (h - tall) / 2.0)
-    let _ = host.tree.set_rect(a.dim, 0.0, 0.0, w, h)
-    let _ = host.tree.set_rect(a.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
-    let _ = host.tree.set_rect(a.back, x, y, wide, tall)
-    let _ = write_note(mut host.tree, a.head, head, x + 18.0, y + 16.0, wide - 36.0)
-    let _ = write_note(mut host.tree, a.body, body[0], x + 18.0, y + 20.0 + line, wide - 36.0)
-    if second > 0.0 { let _ = write_note(mut host.tree, a.more, body[1], x + 18.0, y + 20.0 + 2.0 * line, wide - 36.0) }
-    let by = y + tall - 50.0
-    let right = x + wide - 16.0
+    let (wide, tall) = (question_width(host), 22.0 + title + 8.0 + line + second + 20.0 + CONTROL_H + 22.0)
+    let (x, y) = (((w - wide) / 2.0).round(), ((h - tall) / 2.0).round())
+    lay_panel(mut host.tree, a.dim, a.edge, a.back, w, h, x, y, wide, tall)
+    let (left, room) = (x + SHEET_PAD, wide - 2.0 * SHEET_PAD)
+    let _ = write_note(mut host.tree, a.head, head, left, y + 22.0, room)
+    let under = y + 22.0 + title + 8.0
+    let _ = write_note(mut host.tree, a.body, body[0], left, under, room)
+    if second > 0.0 { let _ = write_note(mut host.tree, a.more, body[1], left, under + line, room) }
+    let by = y + tall - 22.0 - CONTROL_H
+    let right = x + wide - SHEET_PAD + 6.0
     let cancel_x = right - host.tree.w[a.cancel.to_u64()]
     let drop_x = cancel_x - 8.0 - host.tree.w[a.drop.to_u64()]
     host.tree.move_to(a.cancel, cancel_x, by)
     host.tree.move_to(a.drop, drop_x, by)
     host.tree.move_to(a.save, drop_x - 8.0 - host.tree.w[a.save.to_u64()], by)
-    ring_round(mut host.tree, a.ring, a.lost)
 }
 
 /// An event while a question is open: only its buttons answer.

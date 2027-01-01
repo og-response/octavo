@@ -1,0 +1,100 @@
+/// The cards that ask and tell: where they stand in the smallest window, what
+/// the keys show on them, and where a failure is said.
+namespace octavo_app
+
+/// A window of the smallest size.
+fn least_window() -> ovel.host.HeadlessHost {
+    let h = ovel.host.HeadlessHost.new(ovel.host.WindowSpec { width: 480, height: 420, clear_rgba: 0, transparent_glass: false })
+    set_units(mut h.tree)
+    h
+}
+
+/// Whether node `id` shows and lies whole in the window.
+fn in_window(h: ovel.host.HeadlessHost, id: u32) -> bool {
+    let i = id.to_u64()
+    let (w, high) = h.size()
+    h.tree.shown(id) && h.tree.x[i] >= 0.0 && h.tree.y[i] >= 0.0 && h.tree.x[i] + h.tree.w[i] <= w && h.tree.y[i] + h.tree.h[i] <= high
+}
+
+/// Whether the corners of node `id` are as round as its height allows.
+fn is_capsule(h: ovel.host.HeadlessHost, id: u32) -> bool {
+    let i = id.to_u64()
+    h.tree.radius[i] == h.tree.h[i] / 2.0
+}
+
+test "every question stands in the smallest window, with buttons that are capsules" {
+    let h = least_window()
+    let r = reading(mut h, 2)
+    r.name = "A very long name of a document that does not end anywhere soon.pdf"
+    let req = SaveReq { path: "a.pdf", fresh: false, flatten: false, allow: .{} }
+    let asks: [Question] = [
+        .Confirm(.Quit),
+        .Over(req.clone()),
+        .Locked(req.clone()),
+        .Erase(req.clone()),
+        .Sign(.Fix(req.clone())),
+        .Sign(.Part { path: "p.pdf", pages: [0u64], fresh: true, source: "a.pdf", allow: .{} }),
+    ]
+    for q in asks {
+        r.confirm = .None
+        r.over_ask = .None
+        r.locked_ask = .None
+        r.erase_ask = .None
+        r.sign_ask = .None
+        r.open_question(mut h, q.clone())
+        r.settle(mut h)
+        let shown = 0u64
+        for a in [r.n.ask, r.n.over, r.n.erase, r.n.fix, r.n.part] {
+            if !h.tree.shown(a.back) { continue }
+            shown += 1
+            assert in_window(h, a.back) && in_window(h, a.save) && in_window(h, a.cancel)
+            assert is_capsule(h, a.save) && is_capsule(h, a.cancel)
+        }
+        assert shown == 1
+    }
+}
+
+test "what is wrong with a dialog's answers is said on it, and goes with it" {
+    let h = least_window()
+    let r = reading(mut h, 2)
+    r.open_dialog(mut h, .Watermark)
+    r.n.dialog.fields[1].set_content(mut h.tree, "large")
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.dialog is .Some(.Watermark) && h.tree.text(r.n.dialog.says).eq(b"Size, opacity and angle are numbers.")
+    assert h.tree.fg[r.n.dialog.says.to_u64()] == theme_of(r.dark).danger && !h.tree.shown(r.n.notice.back)
+    // The card and what it holds still fit in the smallest window.
+    assert in_window(h, r.n.dialog.back) && in_window(h, r.n.dialog.apply) && in_window(h, r.n.dialog.plates[0])
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.dialog is .None && r.notice is .None && !h.tree.shown(r.n.dialog.plates[0])
+}
+
+test "the signature card fits the smallest window, and the keys show on it and on Help" {
+    let h = least_window()
+    let r = reading(mut h, 2)
+    r.open_signing(mut h, false)
+    r.settle(mut h)
+    for id in [r.n.sign.back, r.n.sign.pad, r.n.sign.use_it, r.n.sign.wipe, r.n.sign.cancel] { assert in_window(h, id) }
+    r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    for _ in 0..8 {
+        assert r.by_key && h.input.focused != NONE && h.tree.shown(h.input.focused)
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    }
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    for which in [0u8, 1] {
+        r.show_card(mut h, which)
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        assert r.by_key && h.input.focused == r.n.card.shut && in_window(h, r.n.card.back) && in_window(h, r.n.card.shut)
+        r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+        assert r.card is .None && !h.tree.shown(r.n.card.dim)
+    }
+}
+
+test "a notice stands over the bar under the pages" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.say(.Done, "Saved", .None)
+    r.settle(mut h)
+    let (card, bar) = (r.n.notice.back.to_u64(), r.n.pill.back.to_u64())
+    assert h.tree.shown(r.n.notice.back) && h.tree.shown(r.n.pill.back)
+    assert h.tree.y[card] + h.tree.h[card] <= h.tree.y[bar]
+}

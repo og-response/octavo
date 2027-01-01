@@ -33,14 +33,13 @@ struct NoticeNodes {
 }
 
 fn notice_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> NoticeNodes {
-    let frame = float_card(mut t, theme, bar_fill(theme), 16.0, true)
+    let frame = float_card(mut t, theme, bar_fill(theme), SHEET_ROUND, true)
     let back = frame.back
     let cells: Vec<u32> = []
     for _ in 0..8 { cells.push(plate(mut t, theme.text, 0.0)) }
     let mark = icon(mut t, NONE, 0, I_CHECK, ICON, theme.text)
     let text = note(mut t, theme.text)
-    let show = ovel.widgets.button(mut t, NONE, 0, theme, "Show folder", 104.0, 32.0).node_id
-    t.set_fg(show, theme.main_ink())
+    let show = capsule_button(mut t, theme, "Show folder", 112.0, SMALL_H, .Main)
     let shut = key(mut t, theme, I_CLOSE, "Dismiss")
     for id in [mark, text, show, shut.node, shut.icon] { t.set_visible(id, false) }
     for id in cells { t.set_visible(id, false) }
@@ -65,6 +64,12 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
         return
     }
+    // A dialog says what is wrong with its answers under them.
+    if r.dialog is .Some(_) && said.mood == .Bad {
+        n.frame.hide(mut host.tree)
+        for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
+        return
+    }
     // The Export screen tells how far it is itself.
     if said.mood == .Busy && r.export_shows() && r.ex.out is .Running(_) {
         n.frame.hide(mut host.tree)
@@ -83,7 +88,9 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let two = folder && 24.0 + words + 180.0 > wide
     let tall: f32 = if two { 88.0 } else { 48.0 }
     // It stands over the bar of the picked pages.
-    let y = if r.org_bar(host) is .Some((bar, _)) { bar.y - tall - 8.0 } else { r.view_bottom(host) - tall - 4.0 }
+    // And over the bar under the pages.
+    let dock = r.n.pill.back
+    let y = if r.org_bar(host) is .Some((bar, _)) { bar.y - tall - 8.0 } else if host.tree.shown(dock) { host.tree.y[dock.to_u64()] - tall - 8.0 } else { r.view_bottom(host) - tall - 4.0 }
     let cy = y + 24.0
     n.frame.place(mut host.tree, start, y, wide, tall)
     let busy = said.mood == .Busy
@@ -99,14 +106,15 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     } else {
         let bad = said.mood == .Bad
         host.tree.set_path(n.mark, icon_path(if bad { I_WARN } else { I_CHECK }, ICON))
-        host.tree.set_fg(n.mark, if bad { theme.danger } else { theme.text })
+        // Done is green and a failure orange, each with its own sign.
+        host.tree.set_fg(n.mark, if bad { theme.danger } else { theme.ok })
         host.tree.move_to(n.mark, start + 12.0, cy - ICON / 2.0)
     }
-    let taken: f32 = if folder && !two { 200.0 } else { 80.0 }
+    let taken: f32 = if folder && !two { 208.0 } else { 80.0 }
     let _ = write_at(mut host.tree, n.text, said.text, start + 48.0, cy, (wide - taken).max(1.0))
     n.shut.move_to(mut host.tree, end - 36.0 - BUTTON / 2.0, cy - BUTTON / 2.0)
     if folder {
-        let (bx, by) = if two { (start + 44.0, y + 46.0) } else { (end - 164.0, cy - 16.0) }
+        let (bx, by) = if two { (start + 44.0, y + 46.0) } else { (end - 172.0, cy - 16.0) }
         host.tree.move_to(n.show, bx, by)
     }
 }

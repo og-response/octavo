@@ -52,7 +52,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.field.show_focus(mut host.tree, focused)
     r.n.query.show_focus(mut host.tree, focused)
     r.center_number(mut host)
-    r.n.ring.follow(mut host.tree, if r.by_key { focused } else { NONE })
+    r.n.ring.follow(mut host.tree, if r.by_key { r.ring_on(focused) } else { NONE })
 }
 
 /// Where what one reads ends below: over the bar of pages and zoom, which
@@ -226,6 +226,15 @@ fn move_field(f: ovel.controls.TextInput, mut t: ovel.core.Tree, x: f32, y: f32)
     for id in f.box_id..=f.caret { t.move_to(id, t.x[id.to_u64()] + dx, t.y[id.to_u64()] + dy) }
 }
 
+/// What the ring goes round for the keys at `focused`: nothing where a field
+/// in a capsule has them.
+fn Reader.ring_on(r: Reader, focused: u32) -> u32 {
+    // The accent line of the capsule says it there.
+    if focused == r.n.sign.name.box_id { return NONE }
+    for i in 0..DIALOG_FIELDS { if focused == r.n.dialog.fields[i].box_id { return NONE } }
+    focused
+}
+
 fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (say, why, button) = if r.home_shows() { ("", "", "") } else { match r.state {
         .Empty => ("Drop a PDF here", "or", "Open a PDF")
@@ -391,8 +400,8 @@ fn Reader.place_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// Where the light from above ends.
 const GLOW_H: f32 = 340.0
 
-/// The faint light from the top while one works with a document, green once
-/// it was written as another kind of file. The picture of it is made only
+/// The light from the top: of the accent on Home and while reading, faint
+/// beside the tools, and green once a file was written as another kind. The picture of it is made only
 /// when it changes.
 fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.has_pages() || r.on_home()
@@ -412,7 +421,7 @@ fn Reader.place_light(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32, 
 /// The picture of the light as it is now.
 fn Reader.light(mut r: Reader, mut host: ovel.host.HeadlessHost) -> u32 {
     let theme = theme_of(r.dark)
-    let (glow, amount): (u32, f32) = if r.on_home() { (theme.accent, if r.dark { 0.24f32 } else { 0.26 }) } else if r.exported { (0x5ACD8CFFu32, 0.42) } else { (0xAAAAC8FFu32, 0.2) }
+    let (glow, amount): (u32, f32) = if r.on_home() || r.mode_at() == 0 && !r.exported { (theme.accent, if r.dark { 0.24f32 } else { 0.26 }) } else if r.exported { (0x5ACD8CFFu32, 0.42) } else { (0xAAAAC8FFu32, 0.2) }
     let key = (theme.bg.to_u64() << 32) | glow.to_u64()
     if r.glow_of != key {
         if r.glow_of != 0 { let _ = host.draw_list.images.remove(r.glow_image) }

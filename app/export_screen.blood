@@ -309,7 +309,8 @@ fn Reader.draw_formats(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.
             ovel.calm.badge(mut r.n.out, mut host.tree, k, right - n - 16.0, mid, .Good)
         } else {
             let says = if writes { "Writing…" } else { FORMAT_ENDINGS[i].clone() }
-            let _ = r.n.out.text(mut host.tree, right, mid, says, ovel.pen.Type { side: .Right, ..ovel.calm.small(k.quiet) })
+            // On the tint of the chosen row the grey would be hard to read.
+            let _ = r.n.out.text(mut host.tree, right, mid, says, ovel.pen.Type { side: .Right, ..ovel.calm.small(if chosen { k.ink } else { k.quiet }) })
         }
         r.n.out.spot(row, act, FORMAT_NAMES[i])
         r.ex.stops.push((act, row.y, row.y + row.h))

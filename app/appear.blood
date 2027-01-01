@@ -33,11 +33,12 @@ fn Reader.come_nodes(r: Reader, group: u64) -> Vec<u32> {
         let d = r.n.dialog
         for id in [d.dim, d.edge, d.back, d.head, d.track, d.top, d.bottom, d.says, d.apply, d.cancel] { out.push(id) }
         for id in d.labels { out.push(id) }
+        for id in d.plates { out.push(id) }
         for f in d.fields { for id in f.box_id..=f.caret { out.push(id) } }
     } else if group == 1 {
         for id in r.n.sign.all() { out.push(id) }
     } else if group == 2 {
-        for a in [r.n.ask, r.n.erase] { for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel] { out.push(id) } }
+        for a in [r.n.ask, r.n.over, r.n.erase, r.n.fix, r.n.part] { for id in [a.dim, a.edge, a.back, a.head, a.body, a.more, a.save, a.drop, a.cancel] { out.push(id) } }
     } else {
         let n = r.n.notice
         for id in [n.frame.soft, n.frame.near.0, n.frame.near.1, n.back, n.mark, n.text, n.show, n.shut.node, n.shut.icon] { out.push(id) }
@@ -53,7 +54,7 @@ fn Reader.fade(r: Reader, mut host: ovel.host.HeadlessHost, group: u64) {
 
 /// Note what has just shown, and give it the opacity it has come to.
 fn Reader.place_appear(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let shows = [r.dialog is .Some(_), r.signing is .Some(_), host.tree.shown(r.n.ask.back) || host.tree.shown(r.n.erase.back), r.notice is .Some(_)]
+    let shows = [r.dialog is .Some(_), r.signing is .Some(_), [r.n.ask, r.n.over, r.n.erase, r.n.fix, r.n.part].any { a => host.tree.shown(a.back) }, r.notice is .Some(_)]
     for i in 0..COMES {
         let was = r.appear.comes[i].on
         if was == shows[i] && !shows[i] { continue }

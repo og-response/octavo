@@ -73,6 +73,7 @@ fn red_ink(t: ovel.visual.Theme) -> u32 { t.accent }
 /// A button that destroys something: orange words, which start with a cross,
 /// inside an orange line. `ring` is a plate made before the button.
 fn destroys(mut t: ovel.core.Tree, theme: ovel.visual.Theme, id: u32) {
+    t.set_radius(id, 17.0)
     t.set_bg(id, theme.surface)
     t.set_fg(id, theme.danger)
     t.set_sheen(id, 0)
@@ -311,6 +312,93 @@ fn flat_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, main:
 fn dress(mut t: ovel.core.Tree, theme: ovel.visual.Theme, id: u32, main: bool) {
     t.set_bg(id, if main { theme.main_fill() } else { theme.surface_alt })
     t.set_fg(id, if main { theme.main_ink() } else { theme.text })
-    t.set_radius(id, 8.0)
-    t.set_sheen(id, theme.sheen)
+    t.set_radius(id, 17.0)
+    t.set_sheen(id, 0)
+}
+
+// What asks or tells: a white card with round corners and a soft shadow over
+// a dimmed window, and buttons and fields that are capsules.
+
+const SHEET_ROUND: f32 = 20.0
+const SHEET_PAD: f32 = 24.0
+const SHEET_REACH: f32 = 34.0
+/// The height of a button, and of a small one and of a field.
+const CONTROL_H: f32 = 38.0
+const SMALL_H: f32 = 32.0
+
+/// The dim over the window while a card waits for an answer.
+fn scrim_ink(t: ovel.visual.Theme) -> u32 { if t.bg == 0x000000FF { 0x000000A8 } else { 0x0B0B1052 } }
+
+/// The parts under a card: the dim, the shadow and the card.
+@derive(Copy)
+struct Panel {
+    dim: u32
+    shadow: u32
+    back: u32
+}
+
+fn panel_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Panel {
+    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, scrim_ink(theme), 0)
+    // In the dark a card has no shadow.
+    let shadow = soft_node(mut t, NONE, 0, if theme.bg == 0x000000FF { 0 } else { 0x0B0B1040 }, SHEET_REACH)
+    let back = plate(mut t, theme.surface, SHEET_ROUND)
+    for id in [dim, shadow, back] { t.set_visible(id, false) }
+    Panel { dim, shadow, back }
+}
+
+/// Put the card at (`x`, `y`) in a window of `w` by `h`.
+fn lay_panel(mut t: ovel.core.Tree, dim: u32, shadow: u32, back: u32, w: f32, h: f32, x: f32, y: f32, wide: f32, tall: f32) {
+    let _ = t.set_rect(dim, 0.0, 0.0, w, h)
+    // A soft one has square corners: it stays inside the card at both sides,
+    // and only what fades out below shows.
+    let inside = SHEET_REACH * 0.7
+    lay_shadow(mut t, shadow, x + inside, y + inside, (wide - 2.0 * inside).max(1.0), (tall - 2.0 * inside + 12.0).max(1.0), SHEET_REACH)
+    let _ = t.set_rect(back, x, y, wide, tall)
+}
+
+/// What a button does: the one main action, another, or what loses something.
+@derive(Copy, Eq, Show)
+enum Press { Main, Quiet, Loses }
+
+/// A button that is a capsule.
+fn capsule_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, label: str, w: f32, h: f32, what: Press) -> u32 {
+    let id = ovel.widgets.button(mut t, NONE, 0, theme, label, w, h).node_id
+    t.set_face(id, ovel.core.FONT_STRONG)
+    t.set_radius(id, h / 2.0)
+    t.set_sheen(id, 0)
+    match what {
+        .Main => {
+            t.set_bg(id, theme.main_fill())
+            t.set_fg(id, theme.main_ink())
+        }
+        .Quiet => {
+            t.set_bg(id, theme.surface_alt)
+            t.set_fg(id, theme.text)
+        }
+        .Loses => {
+            t.set_bg(id, ovel.render.lerp_rgba(theme.surface, theme.danger, 18))
+            t.set_fg(id, theme.danger)
+        }
+    }
+    id
+}
+
+/// A field in a capsule: the plate under it takes the fill and the ring of
+/// the field, which has neither of its own.
+fn field_plate(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> u32 {
+    let id = plate(mut t, theme.surface_alt, SMALL_H / 2.0)
+    t.set_visible(id, false)
+    id
+}
+
+/// Put the field `f` with its text `x` from the left of a capsule `wide` at (`x`, `y`).
+fn lay_field(mut t: ovel.core.Tree, theme: ovel.visual.Theme, capsule: u32, mut f: ovel.controls.TextInput, focused: u32, x: f32, y: f32, wide: f32) {
+    t.set_visible(capsule, true)
+    let _ = t.set_rect(capsule, x, y, wide, SMALL_H)
+    for id in [f.box_id, f.text_id] { t.set_visible(id, true) }
+    move_field(f, mut t, x + 14.0, y + ((SMALL_H - t.h[f.box_id.to_u64()]) / 2.0).round())
+    f.show_focus(mut t, focused)
+    t.set_bg(f.box_id, 0)
+    t.set_edge(f.box_id, 0)
+    t.set_edge(capsule, if focused == f.box_id { theme.accent } else { 0 })
 }

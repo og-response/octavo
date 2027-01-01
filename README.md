@@ -29,15 +29,23 @@ Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but
 
 ## A look around
 
+![Home: the last file, its sections, recent files and what to start with](docs/screenshots/home.png)
+
 | Edit | Fill and sign |
 | --- | --- |
 | ![The tools for editing](docs/screenshots/edit.png) | ![The tools for filling and signing](docs/screenshots/sign.png) |
 | **Order pages** | **Export** |
 | ![All pages at once](docs/screenshots/pages.png) | ![The formats to export to](docs/screenshots/export.png) |
 
-A light theme is one press away:
+A dark theme is one press away:
 
-![Octavo in its light theme](docs/screenshots/light.png)
+![Octavo in its dark theme](docs/screenshots/dark.png)
+
+## The window
+
+The top row has the logo, which opens the menu, the tabs of the open files, the modes (Home, Read, Edit, Sign, Pages, Export), and the buttons for search and the theme. Undo, Redo and Save appear there once there are changes. The bar with the page and the zoom floats over the pages, and the panel at the right shows small pages or bookmarks.
+
+In a narrow window the modes become one button, and tabs without room are counted; the window goes down to 480 by 420. On Windows the top row is the title bar: drag it to move the window. Where the system keeps its own frame, as on Linux and macOS, the row stands under it.
 
 ## Build
 
@@ -81,7 +89,8 @@ The titles, sections and small pictures on Home are read from the files each tim
 | --- | --- |
 | Ctrl+O | Open a file in a new tab. Dropping one on the window does the same. |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W, Ctrl+Q | The next tab, the one before, close the tab, close the window. |
-| F10 or Alt and a letter, then arrows and Enter | The menus: File, Edit, View, Sign, Help. |
+| F10, then arrows and Enter | The menu of the logo. Alt+E, Alt+V and Alt+S open its Edit, View and Sign parts. |
+| Tab, Shift+Tab, then Enter or Space | Go to each button, tab and box, which shows a ring, and press it. |
 | F1 | The keys. |
 | Up, Down, Page Up, Page Down, Space, Home, End | Scroll. |
 | Left, Right | The page before, the next page. They scroll while the page is wider than the window. |
@@ -90,20 +99,20 @@ The titles, sections and small pictures on Home are read from the files each tim
 | Drag, double click, triple click, Ctrl+A, Ctrl+C | Select letters, words, lines or everything, and copy. |
 | Ctrl with the wheel, + or - | Zoom. Ctrl+0 fits the page, Ctrl+2 its width, and Ctrl+1 is 100 %. |
 | F4 | Show or hide the panel beside the pages. |
-| Ctrl+E | Show or hide the tools at the left. |
+| Ctrl+E | Show or hide the card of tools at the left. |
 | Ctrl+S, Ctrl+Shift+S | Save, save as. |
 | Ctrl+Z, Ctrl+Y | Undo, redo. |
 | Del, arrows | Take away or move what is picked on a page. |
-| Tab, Space | Go through the boxes of a form, and tick or choose. |
+| Tab, Space in a form | Go through its boxes, and tick or choose. |
 
 ## The tools
 
-Editing and signing open their tools beside the rail; exporting has a screen of its own:
+Edit and Sign open a card of tools at the left; Pages and Export have screens of their own:
 
-- **Export PDF** opens a screen of its own: the formats at the left (Word, PowerPoint, PNG pictures, HTML, RTF, plain text), the pages at the right. Take all pages, this one, or click the ones you want (Shift for a range). The same screen shows how far it is, lets you cancel, and then opens the file or its folder.
+- **Export** opens a screen of its own: the formats at the left (Word, PowerPoint, PNG pictures, HTML, RTF, plain text), the pages at the right. Take all pages, this one, or click the ones you want (Shift for a range). The same screen shows how far it is, lets you cancel, and then opens the file or its folder.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
-- **Edit PDF** has a row of buttons that rotate, insert, extract and delete pages, moves pages, and adds text and pictures. **Edit text** puts a box around each block of text of a page: click one, then type over it, drag it or press Del; a double click or Enter opens it, and Ctrl+Enter closes a block of several lines. **Links** shows the links, adds one on a dragged rectangle and removes the picked one. It also adds and removes a watermark, a header and a footer, and inserts pages from another file. While reading, a click follows a web, mail or page link.
-- **Organize pages**, also in the View menu, shows all pages at once: pick them with a click, Ctrl or Shift, drag one to another place or move it with Alt and the arrows, rotate or delete them. A double click or Enter opens a page.
+- **Edit** adds text, pictures, links, watermarks, headers, footers and blank pages, and rotates, moves, inserts, extracts and deletes the page that is read. **Edit text** puts a box around each block of text of a page: click one, then type over it, drag it or press Del; a double click or Enter opens it, and Ctrl+Enter closes a block of several lines. **Link** shows the links, adds one on a dragged rectangle and removes the picked one. The same card removes a watermark, a header and a footer. While reading, a click follows a web, mail or page link.
+- **Pages**, also Organize pages in the View menu, shows all pages at once: pick them with a click, Ctrl or Shift, drag one to another place or move it with Alt and the arrows, rotate or delete them. A double click or Enter opens a page.
 
 Every file has its own tab, with its page, zoom, changes and undo. Nothing is written before it is saved, and closing a tab or the window asks first. What was put on the pages can be moved until the file is saved; after that it is a part of the page. A save adds to the end of the file. After text, pages, links or marks were taken out it writes the whole file anew instead, so that they are really gone.
 
@@ -111,7 +120,7 @@ A file that is locked asks for its password, that of the user or that of the own
 
 ## The look of what is added
 
-The foot of the column has the colors, and for text the size and the face; it changes the picked item, too. In a window without the column a small bar over the page does the same. The handles at the corners of a picked item change its size.
+The foot of the card has the colors, and for text the size and the face; it changes the picked item, too. In a window without the card a small bar over the page does the same. The handles at the corners of a picked item change its size.
 
 ## Command line
 

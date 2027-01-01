@@ -168,8 +168,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let say = note(mut t, theme.text)
     t.set_face(say, ovel.core.FONT_TITLE)
     let why = note(mut t, theme.text_muted)
-    let choose = ovel.widgets.button(mut t, NONE, 0, theme, "Open a PDF", 152.0, 36.0).node_id
-    t.set_fg(choose, theme.main_ink())
+    let choose = capsule_button(mut t, theme, "Open a PDF", 152.0, CONTROL_H, .Main)
     let insp = insp_nodes(mut t, theme)
     let drop_line = drop_line_node(mut t, theme)
     let frame: Vec<u32> = []
@@ -244,6 +243,12 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let fix = confirm_nodes(mut t, theme, ["× Fix it", "Don't fix", "Cancel"], [104.0, 96.0, 96.0], 0)
     let part = confirm_nodes(mut t, theme, ["× Extract", "", "Cancel"], [104.0, 96.0, 96.0], 0)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
+    // Its corners are as round as those of the other menu.
+    t.set_radius(menu.popup.frame, 14.0)
+    t.set_edge(menu.popup.frame, if theme.bg == 0x000000FF { theme.border } else { 0 })
+    for row in menu.popup.rows { t.set_radius(row, 8.0) }
+    // Its shadow has square corners, so it is a faint one.
+    t.set_bg(menu.popup.shadow, if theme.bg == 0x000000FF { 0 } else { 0x0B0B1024 })
     let card = card_nodes(mut t, theme)
     let drop = ready_pen<Head>(mut t, DROP_NODES)
     // What the tip of a part of the header hangs under.
