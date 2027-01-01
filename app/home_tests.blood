@@ -1,0 +1,277 @@
+/// Home: what it shows of the recent files, what its presses do, and what is
+/// noted of the files that are open.
+namespace octavo_app
+
+const NOON: i64 = 1_800_000_000
+
+fn kept_of(path: str, page: u64, pages: u64) -> Recent { Recent { path: path.clone(), page, pages, opened: NOON - 720, locked: false } }
+
+/// A program with a window of 1120 × 740 and this list.
+fn listed(move list: Vec<Recent>) -> Shell {
+    let s = shell()
+    s.screen.resize(1120, 740)
+    s.t.now = NOON
+    s.t.recent = move list
+    s.t.told += 1
+    s.t.share(mut s.screen)
+    s
+}
+
+fn home_has(r: Reader, act: HomeAct) -> bool { r.hv.stops.any { s => s.0 == act } }
+
+fn home_says(s: Shell, what: str) -> bool {
+    let t: view ovel.core.Tree = s.screen.tree
+    for i in 0..t.len() {
+        let id = i.to_u32()
+        if t.shown(id) && t.kinds[i] == ovel.core.KIND_TEXT && std.text.from_utf8_lossy(t.text(id)).contains(what) { return true }
+    }
+    false
+}
+
+/// A point of the part that does `act`.
+fn home_point(mut r: Reader, w: f32, act: HomeAct) -> (f32, f32) {
+    for s in r.hv.stops {
+        if s.0 != act { continue }
+        let y = s.1
+        while y < s.2 {
+            let x = 4.0f32
+            while x < w {
+                let _ = r.n.home.point(.Some((x, y)))
+                if r.n.home.is_hot(act) {
+                    let _ = r.n.home.point(.None)
+                    return (x, y)
+                }
+                x += 12.0
+            }
+            y += 6.0
+        }
+    }
+    assert false
+    (0.0, 0.0)
+}
+
+fn send(mut s: Shell, e: ovel.host.Event) {
+    s.t.on_event(mut s.screen, e)
+}
+
+/// What the tabs ask of the worker and of the window after an event.
+fn asked(mut s: Shell) -> Vec<Wish> { [x.wish.clone() for x in s.t.take(mut s.screen)] }
+
+fn a_key(mut s: Shell, key: u32, mods: u8) { send(mut s, .KeyDown { key, mods, repeat: false }) }
+
+fn heard_open(mut s: Shell, pages: u64, locked: bool) {
+    let sizes = [octavo.PageSize { width: 612.0, height: 792.0 } for _ in 0..pages]
+    let id = s.t.list[s.t.at].id
+    let path = s.t.list[s.t.at].reader.path.clone()
+    s.t.hear(mut s.screen, id, .Opened { path, title: .None, sizes, fields: [], locked })
+}
+
+fn no_list_and_no_file_asks_for_one() {
+    let s = listed([])
+    let r: view Reader = s.t.list[0].reader
+    assert !r.home_shows() && r.on_home()
+    assert !r.head_has(.Mode(0)) && !r.head_has(.Home)
+}
+
+test "with no file at all the window asks for one" { provide { octavo.SystemFonts.None, std.sys.MemFs } { no_list_and_no_file_asks_for_one() } }
+
+fn the_list_is_shown() {
+    let s = listed([kept_of("C:\\docs\\folding.pdf", 4, 8), kept_of("C:\\docs\\order.pdf", 0, 2)])
+    assert s.t.list[0].reader.home_shows()
+    assert home_says(s, "Where you stopped, 12 minutes ago") && home_says(s, "Page 5 of 8") && home_says(s, "folding.pdf · docs")
+    assert home_says(s, "order.pdf") && home_says(s, "Start with") && home_says(s, "Drop a PDF here") && home_says(s, "Clear list")
+    let r: view Reader = s.t.list[0].reader
+    assert r.head_has(.Home) && r.head_has(.Mode(0)) && !r.head_has(.Save) && !r.head_has(.Search)
+    assert home_has(r, .Continue) && home_has(r, .Row(0)) && home_has(r, .Row(1)) && home_has(r, .Start(3)) && home_has(r, .Choose)
+}
+
+test "Home says where one stopped and lists the recent files" { provide { octavo.SystemFonts.None, std.sys.MemFs } { the_list_is_shown() } }
+
+fn continue_opens_at_the_page() {
+    let s = listed([kept_of("C:\\docs\\folding.pdf", 4, 8)])
+    let (x, y) = home_point(mut s.t.list[0].reader, 1120.0, .Continue)
+    send(mut s, .PointerMove { x, y })
+    send(mut s, .PointerDown { x, y, button: .Left, mods: 0, time: 0 })
+    send(mut s, .PointerUp { x, y, button: .Left, mods: 0 })
+    let wishes = asked(mut s)
+    assert wishes.any { w => w == .Open("C:\\docs\\folding.pdf") }
+    heard_open(mut s, 8, false)
+    let r: view Reader = s.t.list[s.t.at].reader
+    assert r.has_pages() && !r.on_home() && r.page(s.screen) == 4
+    let _ = asked(mut s)
+    assert s.t.recent[0].page == 4 && s.t.recent[0].opened == NOON
+}
+
+test "Continue opens the last file at the page where it was left" { provide { octavo.SystemFonts.None, std.sys.MemFs } { continue_opens_at_the_page() } }
+
+fn home_and_back() {
+    let s = listed([])
+    s.t.open(mut s.screen, "C:\\docs\\a.pdf")
+    let _ = asked(mut s)
+    heard_open(mut s, 20, false)
+    s.t.list[0].reader.go_to(s.screen, 7)
+    s.t.list[0].reader.go_home(mut s.screen)
+    let _ = asked(mut s)
+    assert s.t.list[0].reader.home_shows() && s.t.recent.len() == 1 && s.t.recent[0].page == 7
+    assert s.t.ops.len() >= 1
+    // A mode of the header goes back to the file, in that mode.
+    assert s.t.list[0].reader.click_head(mut s.screen, .Mode(3))
+    let _ = asked(mut s)
+    let r: view Reader = s.t.list[0].reader
+    assert !r.on_home() && r.organizing
+    // Closing the last tab is Home.
+    s.t.list[0].reader.close_tab(mut s.screen)
+    let _ = asked(mut s)
+    assert s.t.list.len() == 1 && s.t.list[0].reader.home_shows()
+}
+
+test "going to Home notes the page, its modes lead back, and the last tab closes to it" { provide { octavo.SystemFonts.None, std.sys.MemFs } { home_and_back() } }
+
+fn locked_files_keep_to_themselves() {
+    let s = listed([])
+    s.t.open(mut s.screen, "C:\\docs\\secret.pdf")
+    let _ = asked(mut s)
+    heard_open(mut s, 20, true)
+    s.t.list[0].reader.go_to(s.screen, 7)
+    s.t.list[0].reader.go_home(mut s.screen)
+    let _ = asked(mut s)
+    assert s.t.recent[0].locked && s.t.recent[0].page == 0
+    assert encode_recent(s.t.recent).eq("$LIST_HEAD\n$NOON\t0\t20\t1\tC:\\docs\\secret.pdf\n")
+    assert home_says(s, "Locked") && !home_says(s, "Page 8")
+}
+
+test "of a locked file no page is kept, and Home shows nothing of it" { provide { octavo.SystemFonts.None, std.sys.MemFs } { locked_files_keep_to_themselves() } }
+
+fn the_list_is_cleared() {
+    let s = listed([kept_of("C:\\a.pdf", 0, 2), kept_of("C:\\b.pdf", 0, 2)])
+    s.t.list[0].reader.home_act(mut s.screen, .Clear)
+    let _ = asked(mut s)
+    assert s.t.recent.is_empty() && s.t.ops.contains(.Clear) && !s.t.list[0].reader.home_shows()
+}
+
+test "the list can be cleared from Home" { provide { octavo.SystemFonts.None, std.sys.MemFs } { the_list_is_cleared() } }
+
+fn a_file_that_is_gone() needs { octavo.SystemFonts, std.sys.Fs } {
+    let s = listed([kept_of("C:\\a.pdf", 0, 2), kept_of("C:\\b.pdf", 0, 2)])
+    let wishes = asked(mut s)
+    assert wishes.any { w => w is .Peek { .. } }
+    // One file is looked at at a time.
+    assert !(asked(mut s).any { w => w is .Peek { .. } })
+    let id = s.t.list[0].id
+    s.t.hear(mut s.screen, id, .Peeked(peek("C:\\a.pdf", 100)))
+    assert home_says(s, "Not found") && home_has(s.t.list[0].reader, .Forget(0))
+    assert asked(mut s).any { w => w is .Peek { .. } }
+    // The Delete key takes the row that has the keys off the list.
+    for _ in 0..20 {
+        a_key(mut s, ovel.input.KEY_TAB, 0)
+        if s.t.list[0].reader.n.home.is_focused(.Row(0)) { break }
+    }
+    a_key(mut s, ovel.input.KEY_DELETE, 0)
+    let _ = asked(mut s)
+    assert s.t.recent.len() == 1 && s.t.recent[0].path.eq("C:\\b.pdf")
+}
+
+test "a file that is gone is said so, and can be taken off the list" { provide { octavo.SystemFonts.None, std.sys.MemFs } { a_file_that_is_gone() } }
+
+fn the_keys_reach_everything() {
+    let s = listed([kept_of("C:\\a.pdf", 0, 2)])
+    for (w, h) in [(1120u32, 740u32), (480, 420)] {
+        s.screen.resize(w, h)
+        send(mut s, .Resize { width: w.to_f32(), height: h.to_f32() })
+        let stops = [x.0 for x in s.t.list[0].reader.hv.stops]
+        let seen: Vec<HomeAct> = []
+        for _ in 0..80 {
+            a_key(mut s, ovel.input.KEY_TAB, 0)
+            for a in stops {
+                if !s.t.list[0].reader.n.home.is_focused(a) || seen.contains(a) { continue }
+                seen.push(a)
+                // It is in view.
+                let (_, y) = home_point(mut s.t.list[0].reader, w.to_f32(), a)
+                assert y > BAR && y < h.to_f32()
+            }
+        }
+        assert seen.len() == stops.len()
+    }
+}
+
+test "Tab reaches every part of Home, also in a small window" { provide { octavo.SystemFonts.None, std.sys.MemFs } { the_keys_reach_everything() } }
+
+fn the_strip_of_sections() {
+    let s = listed([kept_of("C:\\a.pdf", 5, 40)])
+    let _ = asked(mut s)
+    let look = bare("C:\\a.pdf", .Ready)
+    look.title = "A long title ".repeat(20)
+    for i in 0..30u64 { look.sections.push(Section { name: "Part number $i", page: i }) }
+    let id = s.t.list[0].id
+    s.t.hear(mut s.screen, id, .Peeked(look))
+    let r: view Reader = s.t.list[0].reader
+    let strip = r.strip_of(8)
+    assert strip.pages == [1u64, 2, 3, 4, 5, 6, 7, 8] && strip.at == .Some(4)
+    assert home_has(r, .Section(5))
+    // Without sections it is the pages, in as many parts as fit.
+    let look = bare("C:\\a.pdf", .Ready)
+    s.t.hear(mut s.screen, id, .Peeked(look))
+    let strip = s.t.list[0].reader.strip_of(8)
+    assert strip.names.len() == 8 && strip.names[1].eq("Pages 6–10") && strip.at == .Some(1)
+}
+
+test "the strip shows the sections around the page, or else the pages" { provide { octavo.SystemFonts.None, std.sys.MemFs } { the_strip_of_sections() } }
+
+fn nothing_is_drawn_again_when_idle() {
+    let s = listed([kept_of("C:\\a.pdf", 0, 2)])
+    for _ in 0..4 { let _ = s.t.list[0].reader.tick(mut s.screen, 0.5) }
+    assert !s.t.list[0].reader.tick(mut s.screen, 0.016)
+    assert s.t.ops.is_empty()
+}
+
+test "Home at rest asks for no more frames and writes nothing" { provide { octavo.SystemFonts.None, std.sys.MemFs } { nothing_is_drawn_again_when_idle() } }
+
+fn a_look_at_files() needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError } {
+    let file = octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 90 60] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ])
+    std.sys.Fs.write("two.pdf", file)?
+    std.sys.Fs.write("locked.pdf", octavo.locked_file())?
+    std.sys.Fs.write("note.pdf", std.bytes.of_str("Buy bread"))?
+    let w = Worker.new()
+    let Option.Some(.Peeked(two)) = w.take(.Peek { path: "two.pdf", percent: 200 }) else { assert false; return }
+    assert two.state == .Ready && two.sections.is_empty() && two.fields == 0
+    let Option.Some(small) = copied(two.small) else { assert false; return }
+    assert small.width == 64
+    // Nothing of what is in a locked file is taken, not its title either.
+    let locked = peek("locked.pdf", 100)
+    assert locked.state == .Locked && locked.title.is_empty() && locked.small is .None && locked.large is .None
+    assert peek("note.pdf", 100).state == .Unread && peek("gone.pdf", 100).state == .Gone
+    // Another computer is not called without being asked.
+    assert peek("\\\\server\\share\\a.pdf", 100).state == .Unread
+}
+
+test "a look at a file gives a picture, and nothing of a locked one" { provide { octavo.SystemFonts.None, std.sys.MemFs } { try { a_look_at_files()? } catch { std.sys.IoError { .. } => { assert false } } } }
+
+fn closing_keeps_the_order() {
+    let s = listed([])
+    for path in ["C:\\a.pdf", "C:\\b.pdf", "C:\\c.pdf"] {
+        s.t.open(mut s.screen, path)
+        let _ = asked(mut s)
+        heard_open(mut s, 2, false)
+    }
+    s.t.select(mut s.screen, 1)
+    send(mut s, .CloseRequest)
+    let wishes: Vec<Wish> = []
+    for _ in 0..6 { for x in s.t.take(mut s.screen) { wishes.push(x.wish.clone()) } }
+    assert wishes.any { w => w == .Quit }
+    assert [e.path.clone() for e in s.t.recent] == ["C:\\b.pdf", "C:\\c.pdf", "C:\\a.pdf"]
+}
+
+test "closing the window keeps the file that showed at the front" { provide { octavo.SystemFonts.None, std.sys.MemFs } { closing_keeps_the_order() } }
+
+test "the data folder is the one that the system names" {
+    assert folder_in("C:\\Users\\a\\AppData\\Roaming", "", "", false) == .Some("C:\\Users\\a\\AppData\\Roaming/Octavo")
+    assert folder_in("", "/d", "/h", false) == .Some("/d/octavo")
+    assert folder_in("", "", "/h", false) == .Some("/h/.local/share/octavo")
+    assert folder_in("", "", "/h", true) == .Some("/h/Library/Application Support/Octavo")
+    assert folder_in("", "", "", false) == .None
+}

@@ -1,10 +1,14 @@
-/// The five modes of the header: read, edit, sign, pages, export.
+/// The header's Home, and the five modes of a document: read, edit, sign,
+/// pages, export.
 namespace octavo_app
 
 const MODE_NAMES: [str; 5] = ["Read", "Edit", "Sign", "Pages", "Export"]
 const MODE_TIPS: [str; 5] = ["Read", "Edit PDF", "Fill and sign", "Organize pages", "Export PDF"]
-/// The one sign of the mode in a window too narrow for the names.
-const MODE_ICONS: [str; 5] = [I_BOOK, I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
+
+/// Home and the modes, as the header has them.
+const HEAD_NAMES: [str; 6] = ["Home", "Read", "Edit", "Sign", "Pages", "Export"]
+const HEAD_TIPS: [str; 6] = ["Home", "Read", "Edit PDF", "Fill and sign", "Organize pages", "Export PDF"]
+const HEAD_ICONS: [str; 6] = [I_HOME, I_BOOK, I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
 
 /// The mode that one is in.
 fn Reader.mode_at(r: Reader) -> u64 {
@@ -22,6 +26,8 @@ fn Reader.mode_at(r: Reader) -> u64 {
 
 /// Go to mode `i`. The one that is lit goes back to reading.
 fn Reader.pick_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    // On Home it is a mode of the last file.
+    if r.on_home() { return r.wishes.push(.Resume(i)) }
     if !r.has_pages() { return }
     r.end_writing(mut host, true)
     let was = r.mode_at()

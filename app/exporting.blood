@@ -159,10 +159,10 @@ fn with_ending(path: str, ending: str) -> (str, bool) {
 }
 
 /// Whether the Export screen has the window.
-fn Reader.export_shows(r: Reader) -> bool { r.has_pages() && !r.organizing && r.n.tools.open == .Some(.Export) }
+fn Reader.export_shows(r: Reader) -> bool { r.has_pages() && !r.home && !r.organizing && r.n.tools.open == .Some(.Export) }
 
 /// Whether a screen of its own lies over the pages.
-fn Reader.covered(r: Reader) -> bool { r.organizing || r.export_shows() }
+fn Reader.covered(r: Reader) -> bool { r.organizing || r.export_shows() || r.home_shows() }
 
 /// Make the screen ready as it comes to show.
 fn Reader.enter_export(mut r: Reader, mut host: ovel.host.HeadlessHost) {

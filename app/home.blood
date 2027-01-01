@@ -1,0 +1,700 @@
+/// The Home screen, drawn with a pen over the whole window below the header:
+/// the last file said large with the page where it was left, a strip of its
+/// sections, the files that were open lately, what one can start with, and a
+/// place to drop a file. A small window has them below each other and scrolls.
+namespace octavo_app
+
+/// What a press on the screen means.
+@derive(Copy, Eq, Show)
+enum HomeAct {
+    Continue
+    /// Ask for a file, from the place to drop one, and from the top where
+    /// there is no file to go on with.
+    Choose
+    Another
+    /// Open the last file at this page.
+    Section(u64)
+    Row(u64)
+    Forget(u64)
+    All
+    Clear
+    Start(u64)
+}
+
+/// Nodes that the screen takes, made before what must lie over it.
+const HOME_NODES: u64 = 700
+
+/// A window smaller than this has the cards below each other.
+const HOME_WIDE: f32 = 880.0
+const HOME_HIGH: f32 = 660.0
+const HOME_MOST_W: f32 = 1240.0
+
+const START_NAMES: [str; 4] = ["Edit a PDF", "Fill and sign", "Put files together", "Export"]
+const START_NOTES: [str; 4] = ["Text, pictures, links", "Forms, dates, a signature", "Order, rotate, extract", "Word, PowerPoint, PNG"]
+const START_TOPS: [u32; 4] = [0xF4576FFF, 0xB08CFFFF, 0x6E9BFFFF, 0x46CBD0FF]
+const START_LOWS: [u32; 4] = [0xCF1637FF, 0x7443E0FF, 0x2F5FE6FF, 0x128A93FF]
+
+/// The pictures of one file, in the window that draws them.
+struct Faces {
+    path: str
+    stamp: u64
+    small: u32
+    large: u32
+}
+
+struct HomeView {
+    /// All of the list, over the whole screen.
+    all: bool = false
+    scroll: f32 = 0.0
+    /// What the keys go through, and from where to where each stands.
+    stops: Vec<(HomeAct, f32, f32)> = []
+    tiles: Vec<u32> = []
+    pictures: Vec<Faces> = []
+    /// Rows of the list that show, and so want to be looked at.
+    rows: u64 = 0
+}
+
+fn Reader.on_home(r: Reader) -> bool { r.home || r.state is .Empty }
+
+/// Whether the screen is drawn. A program with no list and no file has the
+/// plain words that ask for one.
+fn Reader.home_shows(r: Reader) -> bool { r.home || r.state is .Empty && !r.recent.is_empty() }
+
+fn Reader.look_of(r: Reader, path: str) -> Option<u64> {
+    for i in 0..r.looks.len() { if same_name(r.looks[i].path, path) { return .Some(i) } }
+    .None
+}
+
+/// Go to Home from the document that is open.
+fn Reader.go_home(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.home_shows() { return }
+    r.end_writing(mut host, true)
+    r.close_find(mut host)
+    r.close_menus(mut host)
+    r.leave_organize(mut host, .None)
+    r.field_at = .None
+    r.choosing = .None
+    r.placing = .None
+    r.picked = 0
+    r.n.tip.hide(mut host.tree)
+    r.rest = 0.0
+    host.input.focus(NONE)
+    r.home = true
+    r.hv.scroll = 0.0
+    r.hv.all = false
+    r.wishes.push(.AtHome)
+    r.settle(mut host)
+}
+
+/// Back to the document.
+fn Reader.leave_home(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.home { return }
+    r.home = false
+    r.blur_home()
+    r.settle(mut host)
+}
+
+/// Be in mode `i`, which leaves Home.
+fn Reader.be_in_mode(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+    r.leave_home(mut host)
+    if r.mode_at() != i { r.pick_mode(mut host, i) }
+}
+
+fn Reader.place_home(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.home_shows() {
+        if !r.hv.stops.is_empty() {
+            r.n.home.begin()
+            let _ = r.n.home.end(mut host.tree)
+            r.hv.stops.clear()
+            r.hv.rows = 0
+        }
+        return
+    }
+    // What lies under the pointer may be another thing once it is drawn.
+    if r.draw_home(mut host) { let _ = r.draw_home(mut host) }
+}
+
+/// The pictures of the files, as images of this window.
+fn Reader.home_pictures(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.hv.tiles.is_empty() {
+        for i in 0..4u64 {
+            let (pw, ph, pixels) = ovel.calm.slope_picture(START_TOPS[i], START_LOWS[i])
+            r.hv.tiles.push(host.draw_list.images.add(pw, ph, move pixels))
+        }
+    }
+    let kept: Vec<Faces> = []
+    for f in r.hv.pictures {
+        if r.look_of(f.path) is .Some(i) && r.looks[i].small is .Some(_) && r.looks[i].stamp == f.stamp {
+            kept.push(Faces { path: f.path.clone(), stamp: f.stamp, small: f.small, large: f.large })
+        } else {
+            let _ = host.draw_list.images.remove(f.small)
+            let _ = host.draw_list.images.remove(f.large)
+        }
+    }
+    r.hv.pictures = kept
+    for i in 0..r.looks.len() {
+        let path = r.looks[i].path.clone()
+        let there = r.hv.pictures.any { f => f.path == path }
+        if there { continue }
+        let (.Some(small), .Some(large)) = (copied(r.looks[i].small), copied(r.looks[i].large)) else { continue }
+        let s = host.draw_list.images.add(small.width, small.height, move small.pixels)
+        let l = host.draw_list.images.add(large.width, large.height, move large.pixels)
+        r.hv.pictures.push(Faces { path, stamp: r.looks[i].stamp, small: s, large: l })
+    }
+}
+
+/// The small picture of the file, or the large one, with its width over its
+/// height.
+fn Reader.face_of(r: Reader, path: str, large: bool) -> (u32, f32) {
+    for f in r.hv.pictures {
+        if !same_name(f.path, path) { continue }
+        let .Some(i) = r.look_of(path) else { break }
+        let ratio = if r.looks[i].small is .Some(p) { p.width.to_f32() / std.num.max(p.height, 1).to_f32() } else { 0.72 }
+        return (if large { f.large } else { f.small }, ratio)
+    }
+    (ovel.image.NO_IMAGE, 0.72)
+}
+
+/// Where the parts stand.
+struct HomePlan {
+    one_column: bool
+    /// The top of the lines about the last file.
+    top: f32
+    strip: ovel.layout.Rect
+    recent: ovel.layout.Rect
+    start: ovel.layout.Rect
+    drop: ovel.layout.Rect
+    /// The height of all of it, from the header down.
+    tall: f32
+}
+
+const HERO_H: f32 = 190.0
+const START_H: f32 = 302.0
+const DROP_H: f32 = 270.0
+
+fn Reader.home_plan(r: Reader, host: ovel.host.HeadlessHost, strip: bool) -> HomePlan {
+    let (w, h) = host.size()
+    let list = r.recent.len()
+    if w >= HOME_WIDE && h >= HOME_HIGH {
+        let wide = (w - 48.0).min(HOME_MOST_W)
+        let x = ((w - wide) / 2.0).floor()
+        let roomy = h >= 730.0
+        let strip_y = BAR + if roomy { 228.0 } else { 204.0 }
+        let cards_y = if strip { strip_y + if roomy { 94.0 } else { 78.0 } } else { strip_y + 30.0 }
+        let high = (h - 28.0 - cards_y).min(420.0)
+        let inner = wide - 32.0
+        let a = (inner * 0.435).floor()
+        let b = (inner * 0.31).floor()
+        return HomePlan {
+            one_column: false
+            top: BAR
+            strip: ovel.pen.rect(x, strip_y, wide, 52.0)
+            recent: ovel.pen.rect(x, cards_y, a, high)
+            start: ovel.pen.rect(x + a + 16.0, cards_y, b, high)
+            drop: ovel.pen.rect(x + a + b + 32.0, cards_y, inner - a - b, high)
+            tall: h - BAR
+        }
+    }
+    let wide = (w - 24.0).min(560.0)
+    let x = ((w - wide) / 2.0).floor()
+    let top = BAR - r.hv.scroll
+    let y = top + HERO_H
+    let strip_r = ovel.pen.rect(x, y + 4.0, wide, 52.0)
+    if strip { y += 72.0 }
+    let rows = std.num.min(list, 5)
+    let recent = ovel.pen.rect(x, y, wide, if rows == 0 { 0.0 } else { ovel.calm.card_height(rows) })
+    if rows > 0 { y += recent.h + 12.0 }
+    let start = ovel.pen.rect(x, y, wide, START_H)
+    y += START_H + 12.0
+    let drop = ovel.pen.rect(x, y, wide, DROP_H)
+    y += DROP_H + 12.0
+    HomePlan { one_column: true, top, strip: strip_r, recent, start, drop, tall: y - top }
+}
+
+/// The page strip of the last file: what it names, the page each leads to, and
+/// where one is. Nothing of a file that is locked, gone or not yet looked at.
+struct Strip1 {
+    names: Vec<str>
+    notes: Vec<str>
+    pages: Vec<u64>
+    at: Option<u64>
+}
+
+fn Reader.strip_of(r: Reader, most: u64) -> Strip1 {
+    let none = Strip1 { names: [], notes: [], pages: [], at: .None }
+    if r.recent.is_empty() || r.recent[0].locked { return none }
+    let e = r.recent[0].clone()
+    let .Some(i) = r.look_of(e.path) else { return none }
+    let state = r.looks[i].state
+    if state == .Locked || state == .Gone { return none }
+    let out = Strip1 { names: [], notes: [], pages: [], at: .None }
+    let count = r.looks[i].sections.len()
+    if count > 0 {
+        // The one that begins last at or before the page where one is.
+        let now: Option<u64> = .None
+        for k in 0..count { if r.looks[i].sections[k].page <= e.page { now = .Some(k) } }
+        let shown = std.num.min(count, most)
+        let from = std.num.min((now ?? 0).saturating_sub(shown / 2), count - shown)
+        for k in from..from + shown {
+            let s = r.looks[i].sections[k].clone()
+            out.names.push(ovel.calm.one_line(s.name))
+            out.notes.push("Page ${s.page + 1}")
+            out.pages.push(s.page)
+        }
+        if now is .Some(k) { out.at = .Some(k - from) }
+        return out
+    }
+    if e.pages < 2 { return none }
+    let each = (e.pages + most - 1) / most
+    let from = 0u64
+    while from < e.pages {
+        let to = std.num.min(from + each, e.pages)
+        out.names.push(if each == 1 { "Page ${from + 1}" } else { "Pages ${from + 1}–$to" })
+        out.notes.push("")
+        out.pages.push(from)
+        from = to
+    }
+    out.at = .Some(e.page / each)
+    out
+}
+
+fn Reader.draw_home(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
+    let (w, h) = host.size()
+    let k = calm_look(r.dark)
+    let light = r.light(mut host)
+    r.home_pictures(mut host)
+    r.hv.stops.clear()
+    r.n.home.begin()
+    let below = ovel.pen.rect(0.0, BAR, w.max(1.0), (h - BAR).max(1.0))
+    r.n.home.clip_to(mut host.tree, below)
+    r.n.home.fill(mut host.tree, below, .{ color: k.ground })
+    r.n.home.picture(mut host.tree, ovel.pen.rect(0.0, 0.0, w, home_glow(h)), light, 0.0)
+    if r.hv.all && !r.recent.is_empty() {
+        r.draw_all(mut host, k)
+        r.n.home.unclip()
+        return r.n.home.end(mut host.tree)
+    }
+    let wide = w >= HOME_WIDE && h >= HOME_HIGH
+    let across = if wide { (w - 48.0).min(HOME_MOST_W) } else { (w - 24.0).min(560.0) }
+    let most = std.num.max(std.num.min(((across + 11.0) / 134.0).floor().to_u64(), 8), 1)
+    let strip = r.strip_of(most)
+    let plan = r.home_plan(host, !strip.names.is_empty())
+    let scrolls = (plan.tall - (h - BAR)).max(0.0)
+    if plan.one_column && r.hv.scroll > scrolls {
+        r.hv.scroll = scrolls
+        r.n.home.unclip()
+        let _ = r.n.home.end(mut host.tree)
+        return r.draw_home(mut host)
+    }
+    r.draw_hero(mut host, k, plan.top, w)
+    if !strip.names.is_empty() { r.draw_strip(mut host, k, plan.strip, strip) }
+    if !r.recent.is_empty() { r.draw_recent(mut host, k, plan.recent) }
+    r.draw_start(mut host, k, plan.start)
+    r.draw_drop(mut host, k, plan.drop)
+    if plan.one_column && scrolls > 0.0 {
+        let high = h - BAR
+        let thumb = (high * high / plan.tall).max(32.0)
+        r.n.home.fill(mut host.tree, ovel.pen.rect(w - 8.0, BAR + r.hv.scroll / scrolls * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+    }
+    r.n.home.unclip()
+    r.n.home.end(mut host.tree)
+}
+
+/// How far down the light of Home goes.
+fn home_glow(h: f32) -> f32 { (h * 0.74).min(620.0) }
+
+fn Reader.home_button(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, cx: f32, mid: f32, label: str, icon: str, act: HomeAct, how: ovel.calm.ButtonLook) {
+    let wide = ovel.calm.button_width(host.tree, label, icon, how)
+    let _ = ovel.calm.button(mut r.n.home, mut host.tree, k, cx - wide / 2.0, mid, label, icon, act, how)
+    r.hv.stops.push((act, mid - 24.0, mid + 24.0))
+}
+
+/// The lines about the last file and the button that goes on with it.
+fn Reader.draw_hero(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, top: f32, w: f32) {
+    let room = (w - 32.0).max(1.0)
+    let cx = w / 2.0
+    let how_go: ovel.calm.ButtonLook = .{ kind: .Main, pad: 30.0 }
+    if r.recent.is_empty() {
+        r.hero_words(mut host, k, cx, top + 67.0, "Drop a PDF here", room)
+        let _ = r.n.home.text(mut host.tree, cx, top + 109.0, "or press Ctrl+O", .{ color: k.quiet, side: .Center, room })
+        r.home_button(mut host, k, cx, top + 153.0, "Open a PDF", "", .Another, how_go)
+        return
+    }
+    let e = r.recent[0].clone()
+    let look = r.look_of(e.path)
+    let state = if look is .Some(i) { r.looks[i].state } else { Seen1.Unread }
+    let locked = e.locked || state == .Locked
+    let when = lower_first(when_words(e.opened, r.now, r.offset))
+    let _ = r.n.home.text(mut host.tree, cx, top + 27.0, "Where you stopped, $when", .{ color: k.quiet, side: .Center, room })
+    let file = ovel.calm.one_line(name_of(e.path))
+    let title = if !locked && look is .Some(i) { ovel.calm.one_line(r.looks[i].title) } else { "" }
+    let big = if title.is_empty() { stem_of(file) } else { title }
+    r.hero_words(mut host, k, cx, top + 67.0, big, room)
+    let folder = if folder_of(e.path) is .Some(f) { ovel.calm.one_line(name_of(f)) } else { "" }
+    let first = if state == .Gone { "Not found" } else if locked { "Locked" } else { "Page ${e.page + 1} of ${e.pages}" }
+    let rest = if folder.is_empty() { file.clone() } else { "$file · $folder" }
+    r.home_line(mut host, k, cx, top + 109.0, w, first, rest)
+    if state == .Gone {
+        r.home_button(mut host, k, cx, top + 153.0, "Open another PDF", "", .Another, how_go)
+    } else {
+        r.home_button(mut host, k, cx, top + 153.0, "Continue", I_BOOK, .Continue, how_go)
+    }
+}
+
+/// One large line, made smaller and then cut where it does not fit.
+fn Reader.hero_words(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, cx: f32, y: f32, text: str, room: f32) {
+    let full: f32 = if room >= 600.0 { HERO_PX } else { 34.0 }
+    let how = ovel.pen.Type { face: ovel.core.FONT_TITLE, size: full, color: k.ink, side: .Center, track: -0.035, room: room + 1.0 }
+    let wide = ovel.pen.width(host.tree, text, how)
+    let size = if wide > room { (full * room / wide * 0.998).max(full * 0.6) } else { full }
+    let said = middle_name(host.tree, text, ovel.pen.Type { size, ..how }, room)
+    let _ = r.n.home.text(mut host.tree, cx, y, said, ovel.pen.Type { size, ..how })
+}
+
+/// "Page 5 of 8" strong, and the file and folder quiet, in the middle.
+fn Reader.home_line(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, cx: f32, y: f32, w: f32, first: str, rest: str) {
+    let a: ovel.pen.Type = ovel.calm.strong(k.ink)
+    let b: ovel.pen.Type = ovel.calm.plain(k.quiet)
+    let tail = " · $rest"
+    let room = (w - 32.0).max(1.0)
+    let n = ovel.pen.width(host.tree, first, a)
+    let tail = middle_name(host.tree, tail, b, room - n)
+    let m = ovel.pen.width(host.tree, tail, b)
+    let at = cx - (n + m) / 2.0
+    let _ = r.n.home.text(mut host.tree, at, y, first, a)
+    let _ = r.n.home.text(mut host.tree, at + n, y, tail, ovel.pen.Type { room: m + 1.0, ..b })
+}
+
+fn Reader.draw_strip(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, area: ovel.layout.Rect, strip: Strip1) {
+    let n = strip.names.len()
+    let gap = 11.0f32
+    let each = (area.w - gap * (n - 1).to_f32()) / n.to_f32()
+    for i in 0..n {
+        let x = area.x + i.to_f32() * (each + gap)
+        let act = HomeAct.Section(strip.pages[i])
+        let here = strip.at == .Some(i)
+        let before = strip.at is .Some(at) && i < at
+        let bar = if here { k.accent } else if before { ovel.calm.mix(k.ground, k.accent, 0.22) } else { k.track }
+        let box_ = ovel.pen.rect(x - 4.0, area.y - 6.0, each + 8.0, area.h + 6.0)
+        if r.n.home.is_hot(act) { r.n.home.fill(mut host.tree, box_, .{ color: k.hover, radius: 10.0 }) }
+        if r.n.home.is_ringed(act) { head_ring<HomeAct>(mut r.n.home, mut host.tree, box_, 10.0, k.accent) }
+        r.n.home.fill(mut host.tree, ovel.pen.rect(x, area.y, each, 6.0), .{ color: bar, radius: 3.0 })
+        let ink = if here { k.accent } else if before { k.ink } else { k.quiet }
+        let how = ovel.pen.Type { face: ovel.core.FONT_STRONG, size: 13.0, color: ink, room: each.max(1.0) }
+        let _ = r.n.home.text(mut host.tree, x, area.y + 25.0, cut_name(host.tree, strip.names[i], how, each), how)
+        let _ = r.n.home.text(mut host.tree, x, area.y + 43.0, strip.notes[i], .{ size: 13.0, color: k.quiet, room: each.max(1.0) })
+        r.n.home.spot(box_, act, "${strip.names[i]}, ${if strip.notes[i].is_empty() { "open" } else { strip.notes[i].clone() }}")
+        r.hv.stops.push((act, box_.y, box_.y + box_.h))
+    }
+}
+
+/// The row of entry `i` of the list, in a card as wide as `card` at `y`.
+fn Reader.draw_row(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect, y: f32, i: u64) {
+    let e = r.recent[i].clone()
+    let look = r.look_of(e.path)
+    let state = if look is .Some(j) { r.looks[j].state } else { Seen1.Unread }
+    let locked = e.locked || state == .Locked
+    let gone = state == .Gone
+    let value = if gone {
+        "Not found"
+    } else if locked {
+        "Locked"
+    } else if look is .Some(j) && r.looks[j].signed {
+        "Signed"
+    } else if look is .Some(j) && r.looks[j].fields > 0 {
+        "${r.looks[j].filled} of ${r.looks[j].fields} filled"
+    } else {
+        ""
+    }
+    let mark: Option<ovel.calm.State> = if gone { .Some(.Bad) } else if value.eq("Signed") { .Some(.Good) } else { .None }
+    let (image, ratio): (u32, f32) = if locked || gone { (ovel.image.NO_IMAGE, 0.72) } else { r.face_of(e.path, false) }
+    let row = ovel.pen.rect(card.x, y, card.w, ovel.calm.ROW_H)
+    let when = when_words(e.opened, r.now, r.offset)
+    let taken = std.f32.max(ovel.pen.width(host.tree, value, ovel.calm.plain(k.ink)), ovel.pen.width(host.tree, when, ovel.calm.small(k.quiet)))
+    let title_how: ovel.pen.Type = ovel.calm.strong(k.ink)
+    let remove = gone && card.w >= 460.0
+    let room = card.w - 40.0 - 46.0 - taken - 44.0 - if remove { 110.0 } else { 0.0 }
+    let title = cut_name(host.tree, ovel.calm.named(name_of(e.path)), title_how, room.max(card.w * 0.3))
+    let w = ovel.calm.Row { lead: .Picture { image, ratio }, title, note: pages_word(e.pages), value: value.clone(), when, state: mark }
+    let button: Option<ovel.calm.RowButton<HomeAct>> = if gone { .Some(ovel.calm.RowButton { label: "Remove", act: .Forget(i) }) } else { .None }
+    ovel.calm.row(mut r.n.home, mut host.tree, k, row, w, .Some(.Row(i)), button)
+    // A word and a sign: the lock.
+    if value.eq("Locked") && card.w >= 300.0 {
+        let n = ovel.pen.width(host.tree, value, ovel.calm.plain(k.ink))
+        r.n.home.icon(mut host.tree, ovel.pen.rect(card.x + card.w - 20.0 - n - 20.0, y + 13.0, 15.0, 15.0), ovel.calm.ICON_LOCK, 24.0, 2.0, k.ink)
+    }
+    r.hv.stops.push((.Row(i), y, y + ovel.calm.ROW_H))
+    if gone { r.hv.stops.push((.Forget(i), y, y + ovel.calm.ROW_H)) }
+}
+
+/// The title of the card of the list, with the links that clear it and show
+/// all of it.
+fn Reader.draw_list_head(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect, more: bool) {
+    ovel.calm.card(mut r.n.home, mut host.tree, k, card)
+    let _ = r.n.home.text(mut host.tree, card.x + 20.0, card.y + 29.0, "Recent", ovel.calm.strong(k.ink))
+    let how: ovel.calm.ButtonLook = .{ kind: .Link }
+    let right = card.x + card.w - 20.0
+    let mid = card.y + 29.0
+    if more {
+        let label = if r.hv.all { "Show less" } else { "See all" }
+        let wide = ovel.calm.button_width(host.tree, label, "", how)
+        let _ = ovel.calm.button(mut r.n.home, mut host.tree, k, right - wide, mid, label, "", .All, how)
+        r.hv.stops.push((.All, card.y, card.y + 50.0))
+        right = right - wide - 24.0
+    }
+    let wide = ovel.calm.button_width(host.tree, "Clear list", "", how)
+    let _ = ovel.calm.button(mut r.n.home, mut host.tree, k, right - wide, mid, "Clear list", "", .Clear, how)
+    r.hv.stops.push((.Clear, card.y, card.y + 50.0))
+}
+
+fn Reader.draw_recent(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect) {
+    let fit = std.num.max(((card.h - ovel.calm.CARD_TOP - 8.0) / ovel.calm.ROW_H).max(0.0).floor().to_u64(), 1)
+    let count = std.num.min(r.recent.len(), fit)
+    r.hv.rows = count
+    r.draw_list_head(mut host, k, card, r.recent.len() > count)
+    for i in 0..count { r.draw_row(mut host, k, card, card.y + ovel.calm.CARD_TOP + i.to_f32() * ovel.calm.ROW_H, i) }
+}
+
+/// The whole list, which scrolls inside its card.
+fn Reader.draw_all(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look) {
+    let (w, h) = host.size()
+    let wide = (w - 24.0).min(620.0)
+    let all = ovel.calm.card_height(r.recent.len())
+    let card = ovel.pen.rect(((w - wide) / 2.0).floor(), BAR + 12.0, wide, all.min((h - BAR - 32.0).max(110.0)))
+    r.draw_list_head(mut host, k, card, true)
+    let area = ovel.pen.rect(card.x, card.y + ovel.calm.CARD_TOP, card.w, (card.h - ovel.calm.CARD_TOP - 8.0).max(1.0))
+    let most = (r.recent.len().to_f32() * ovel.calm.ROW_H - area.h).max(0.0)
+    r.hv.scroll = r.hv.scroll.min(most).max(0.0)
+    r.hv.rows = r.recent.len()
+    r.n.home.clip_to(mut host.tree, area)
+    for i in 0..r.recent.len() { r.draw_row(mut host, k, card, area.y + i.to_f32() * ovel.calm.ROW_H - r.hv.scroll, i) }
+    r.n.home.unclip()
+    if most > 0.0 {
+        let thumb = (area.h * area.h / (most + area.h)).max(24.0)
+        r.n.home.fill(mut host.tree, ovel.pen.rect(card.x + card.w - 9.0, area.y + r.hv.scroll / most * (area.h - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+    }
+}
+
+fn Reader.draw_start(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect) {
+    ovel.calm.card(mut r.n.home, mut host.tree, k, card)
+    let _ = r.n.home.text(mut host.tree, card.x + 20.0, card.y + 29.0, "Start with", ovel.calm.strong(k.ink))
+    let pitch = ((card.h - ovel.calm.CARD_TOP - 8.0) / 4.0).min(ovel.calm.ROW_H).max(46.0)
+    let signs: Vec<str> = [I_PENCIL, I_SIGN, I_PAGES, I_EXPORT]
+    for i in 0..4u64 {
+        let y = card.y + ovel.calm.CARD_TOP + i.to_f32() * pitch
+        let act = HomeAct.Start(i)
+        let w = ovel.calm.Row { lead: .Tile { face: r.hv.tiles[i], icon: signs[i].clone() }, title: START_NAMES[i], note: if card.w >= 260.0 { START_NOTES[i] } else { "" } }
+        let row = ovel.pen.rect(card.x, y, card.w - 20.0, pitch)
+        ovel.calm.row(mut r.n.home, mut host.tree, k, row, w, .Some(act), .None)
+        r.n.home.icon(mut host.tree, ovel.pen.rect(card.x + card.w - 34.0, y + pitch / 2.0 - 7.0, 14.0, 14.0), I_RIGHT, 24.0, 2.0, k.quiet)
+        r.hv.stops.push((act, y, y + pitch))
+    }
+}
+
+/// A page of the picture of papers, at the middle `cx`.
+fn Reader.draw_leaf(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, cx: f32, y: f32, w: f32, h: f32, image: u32) {
+    let page = ovel.pen.rect(cx - w / 2.0, y, w, h)
+    if !r.dark { r.n.home.soft(mut host.tree, ovel.pen.rect(page.x - 14.0, page.y - 8.0, page.w + 28.0, page.h + 28.0), 0x14122826, 28.0) }
+    r.n.home.fill(mut host.tree, ovel.pen.inset(page, -1.0), .{ color: if r.dark { 0x44444CFF } else { 0xD6D5DEFF }, radius: 7.0 })
+    r.n.home.fill(mut host.tree, page, .{ color: 0xFFFFFFFF, radius: 6.0 })
+    if image != ovel.image.NO_IMAGE {
+        r.n.home.picture(mut host.tree, page, image, 6.0)
+        return
+    }
+    // Lines of writing, where there is no picture.
+    for i in 0..6u64 {
+        let line = w * if i == 0 { 0.5 } else if i == 3 { 0.55 } else { 0.72 }
+        r.n.home.fill(mut host.tree, ovel.pen.rect(page.x + w * 0.14, page.y + h * 0.16 + i.to_f32() * h * 0.11, line, 3.0), .{ color: if i == 0 { k.accent } else { 0xC9C8D2FF }, radius: 1.5 })
+    }
+}
+
+fn Reader.draw_drop(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect) {
+    ovel.calm.card(mut r.n.home, mut host.tree, k, card)
+    let cx = card.x + card.w / 2.0
+    let room = (card.w - 24.0).max(1.0)
+    // The papers have what is over the words.
+    let high = (card.h - 150.0).min(150.0)
+    if high >= 60.0 {
+        let (image, ratio): (u32, f32) = if r.recent.is_empty() || r.recent[0].locked { (ovel.image.NO_IMAGE, 0.72) } else { r.face_of(r.recent[0].path, true) }
+        let (pw, ph) = (if image == ovel.image.NO_IMAGE { high * 0.72 } else { (high * ratio).min(card.w * 0.6) }, high)
+        let side = high * 0.72
+        let y = card.y + 20.0
+        r.draw_leaf(mut host, k, cx - 30.0, y + 10.0, side, high - 14.0, ovel.image.NO_IMAGE)
+        r.draw_leaf(mut host, k, cx + 30.0, y + 10.0, side, high - 14.0, ovel.image.NO_IMAGE)
+        r.draw_leaf(mut host, k, cx, y, pw, ph, image)
+    }
+    let foot = card.y + card.h
+    let _ = r.n.home.text(mut host.tree, cx, foot - 106.0, "Drop a PDF here", .{ face: ovel.core.FONT_STRONG, size: 16.0, color: k.ink, side: .Center, room })
+    let _ = r.n.home.text(mut host.tree, cx, foot - 84.0, "or press Ctrl+O", .{ size: 13.0, color: k.quiet, side: .Center, room })
+    r.home_button(mut host, k, cx, foot - 40.0, "Choose a file", "", .Choose, .{ kind: .Quiet, h: 40.0 })
+}
+
+fn lower_first(s: str) -> str {
+    if s.starts_with("Just") || s.starts_with("Yester") { std.text.lower(s) } else { s.clone() }
+}
+
+fn Reader.home_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: HomeAct) {
+    let last: Option<Recent> = if r.recent.is_empty() { .None } else { .Some(r.recent[0].clone()) }
+    match act {
+        .Continue => {
+            if last is .Some(e) { r.wishes.push(.OpenRecent { path: e.path.clone(), page: e.page, jump: false }) }
+        }
+        .Choose | .Another => r.wishes.push(.Choose)
+        .Section(page) => {
+            if last is .Some(e) { r.wishes.push(.OpenRecent { path: e.path.clone(), page, jump: true }) }
+        }
+        .Row(i) => {
+            if i < r.recent.len() { r.wishes.push(.OpenRecent { path: r.recent[i].path.clone(), page: r.recent[i].page, jump: false }) }
+        }
+        .Forget(i) => {
+            if i < r.recent.len() { r.wishes.push(.ForgetRecent(r.recent[i].path.clone())) }
+        }
+        .All => {
+            r.hv.all = !r.hv.all
+            r.hv.scroll = 0.0
+        }
+        .Clear => r.clear_recent()
+        .Start(i) => r.wishes.push(.ChooseFor(i + 1))
+    }
+}
+
+fn Reader.clear_recent(mut r: Reader) {
+    r.hv.all = false
+    r.wishes.push(.ClearRecent)
+}
+
+/// The keys leave the screen's parts.
+fn Reader.blur_home(mut r: Reader) {
+    let _ = r.n.home.point(.None)
+    let _ = r.n.home.press()
+    let _ = r.n.home.release()
+}
+
+/// Tab goes through the screen, and from its ends to the header.
+fn Reader.walk_home(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
+    let n = r.hv.stops.len()
+    let at: Option<u64> = .None
+    for i in 0..n { if r.n.home.is_focused(r.hv.stops[i].0) { at = .Some(i) } }
+    let next: Option<u64> = match at {
+        .Some(i) => if back { if i == 0 { .None } else { .Some(i - 1) } } else if i + 1 >= n { .None } else { .Some(i + 1) }
+        .None => if n == 0 { .None } else { .Some(if back { n - 1 } else { 0 }) }
+    }
+    let .Some(to) = next else {
+        r.blur_home()
+        return r.enter_head(back)
+    }
+    // It is brought into view first: what is cut off is passed over.
+    let (w, h) = host.size()
+    if r.hv.all || !(w >= HOME_WIDE && h >= HOME_HIGH) {
+        let (_, top, foot) = r.hv.stops[to]
+        let above = if r.hv.all { BAR + 12.0 + ovel.calm.CARD_TOP } else { BAR + 8.0 }
+        let below = if r.hv.all { h - 28.0 } else { h - 12.0 }
+        let head = r.hv.all && (r.hv.stops[to].0 == .All || r.hv.stops[to].0 == .Clear)
+        if !head {
+            if foot > below { r.hv.scroll += foot - below } else if top < above { r.hv.scroll = (r.hv.scroll - (above - top)).max(0.0) }
+            r.settle(mut host)
+        }
+    }
+    r.n.home.tab(back)
+}
+
+/// What the screen does with the pointer and the wheel. False when it is for
+/// the rest of the window.
+fn Reader.home_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) -> bool {
+    if r.open_menu_at() is .Some(_) { return false }
+    match e {
+        .PointerMove { x, y } => {
+            if y < BAR || r.on_notice(host, x, y) {
+                let _ = r.n.home.point(.None)
+                return false
+            }
+            let _ = r.n.home.point(.Some((x, y)))
+            let _ = host.input.pointer_move(host.tree, x, y)
+            r.hover(mut host, NONE)
+            host.cursor = r.n.home.cursor()
+            true
+        }
+        .PointerLeave => {
+            let _ = r.n.home.point(.None)
+            false
+        }
+        .PointerDown { x, y, button, .. } => {
+            if y < BAR || r.on_notice(host, x, y) { return false }
+            r.by_key = false
+            r.blur_head()
+            if button != .Left { return true }
+            host.input.focus(NONE)
+            let _ = r.n.home.point(.Some((x, y)))
+            let _ = r.n.home.press()
+            true
+        }
+        .PointerUp { x, y, button, .. } => {
+            if y < BAR || r.on_notice(host, x, y) { return false }
+            if button != .Left { return true }
+            let _ = r.n.home.point(.Some((x, y)))
+            if r.n.home.release() is .Some(act) { r.home_act(mut host, act) }
+            true
+        }
+        .Wheel { y, dy, .. } => {
+            if y < BAR { return false }
+            r.hv.scroll = (r.hv.scroll + dy).max(0.0)
+            true
+        }
+        // Nothing is typed here.
+        .Text(_) | .ImeCommit(_) => true
+        _ => false
+    }
+}
+
+/// A key on the screen. False for one that is for the rest of the window.
+fn Reader.home_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods: u8) -> bool {
+    let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
+    if ctrl {
+        let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+        // Opening, saving, closing the window and the tabs work from here.
+        if letter == 'o' || letter == 't' || letter == 'q' || letter == 's' || key == ovel.input.KEY_TAB { return false }
+        // What is behind is not seen, so the first press only shows it.
+        if letter == 'w' && r.home && r.has_pages() {
+            r.leave_home(mut host)
+            return true
+        }
+        r.leave_home(mut host)
+        return false
+    }
+    if key == ovel.input.KEY_TAB || key == ovel.input.KEY_F1 || key == ovel.input.KEY_F1 + 9 || (mods & ovel.input.MOD_ALT) != 0 { return false }
+    if key >= ovel.input.KEY_F1 && key < ovel.input.KEY_F1 + 12 {
+        r.leave_home(mut host)
+        return false
+    }
+    if key == ovel.input.KEY_ESCAPE {
+        if r.notice is .Some(_) {
+            r.notice = .None
+        } else if r.hv.all {
+            r.hv.all = false
+            r.hv.scroll = 0.0
+        } else {
+            r.leave_home(mut host)
+        }
+        return true
+    }
+    if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE {
+        if r.n.home.on_key(key, mods, false) is .Some(act) { r.home_act(mut host, act) }
+        return true
+    }
+    if key == ovel.input.KEY_DELETE {
+        for i in 0..r.recent.len() { if r.n.home.is_focused(.Row(i)) { r.home_act(mut host, .Forget(i)) } }
+        return true
+    }
+    let (_, h) = host.size()
+    let step: f32 = match key {
+        ovel.input.KEY_UP => -48.0
+        ovel.input.KEY_DOWN => 48.0
+        ovel.input.KEY_PAGE_UP => -(h - BAR - 80.0)
+        ovel.input.KEY_PAGE_DOWN => h - BAR - 80.0
+        ovel.input.KEY_HOME => -1.0e9
+        ovel.input.KEY_END => 1.0e9
+        _ => 0.0
+    }
+    r.hv.scroll = (r.hv.scroll + step).max(0.0)
+    true
+}

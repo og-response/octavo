@@ -73,6 +73,19 @@ enum Wish {
     Forget
     /// Close the window, once nothing would be lost.
     Exit
+    /// Home shows: where one was in the document is to be noted.
+    AtHome
+    /// Go on with the last file, in this mode.
+    Resume(u64)
+    /// Show a file of the list, at `page` when it is not open yet, and with
+    /// `jump` also when it is.
+    OpenRecent { path: str, page: u64, jump: bool }
+    ForgetRecent(str)
+    ClearRecent
+    /// Ask for a file, and then be in this mode.
+    ChooseFor(u64)
+    /// Look at a file for Home, with pictures for this percent of a screen.
+    Peek { path: str, percent: u32 }
 }
 
 enum State {
@@ -292,6 +305,25 @@ struct Reader {
     exported: bool = false
     /// The pictures on the faces of the tiles, from the first time one shows.
     faces: Vec<u32> = []
+    /// Home is over the document.
+    home: bool = false
+    /// The files that were open lately, and what was seen of them, as the
+    /// program tells them.
+    recent: Vec<Recent> = []
+    looks: Vec<Look> = []
+    /// What of the program's list this one has.
+    told_recent: u64 = 0
+    /// Seconds since 1970, and what the clock here is ahead of them.
+    now: i64 = 0
+    offset: i64 = 0
+    hv: HomeView = HomeView {}
+    /// The page to show, and the mode to be in, once the file is open.
+    resume: Option<u64> = .None
+    then_mode: Option<u64> = .None
+    /// The file is locked with a password.
+    locked: bool = false
+    /// The user took the file off the list, so it is not put back.
+    unlisted: bool = false
     /// The picture of the light, and what it is of.
     glow_image: u32 = 0
     glow_of: u64 = 0
@@ -544,6 +576,13 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.inserting = false
     r.removed = false
     r.exported = false
+    r.home = false
+    r.hv.scroll = 0.0
+    r.hv.all = false
+    r.resume = .None
+    r.then_mode = .None
+    r.locked = false
+    r.unlisted = false
     // What is told late about an export of the last document counts no more.
     r.ex = ExportView { number: r.ex.number, faces: std.mem.take(mut r.ex.faces), ..ExportView.new() }
     r.forget_lists()
@@ -610,7 +649,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
     // Before the last file is open, all that comes is from the ones that were left.
     if r.waits > 0 { return }
     match told {
-        .Opened { sizes, title, fields, repaired, lost, .. } => {
+        // The tabs keep what Home shows.
+        .Peeked(_) => {}
+        .Opened { sizes, title, fields, repaired, lost, locked, .. } => {
+            r.locked = locked
             r.fields = fields.clone()
             r.sheets = Sheets.new(move sizes)
             r.state = .Pages
@@ -627,6 +669,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             // wide page further down makes the document wider than that.
             let (w, _) = r.view_size(host)
             r.scroll_to(host, (r.sheets.width() - w) / 2.0, 0.0)
+            if std.mem.replace(mut r.resume, .None) is .Some(page) && page > 0 { r.go_to(host, page) }
+            if std.mem.replace(mut r.then_mode, .None) is .Some(mode) { r.be_in_mode(mut host, mode) }
             if lost > 0 {
                 r.say(.Bad, "${r.name} is damaged, and parts of it could not be read", .None)
             } else if repaired {

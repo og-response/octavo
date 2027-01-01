@@ -39,6 +39,20 @@ fn today() -> str needs { std.sys.Clock } {
     }
 }
 
+/// Seconds since 1970, and what the clock here is ahead of them.
+fn clock() -> (i64, i64) needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let now = wall.ns / 1_000_000_000
+    try {
+        let here = std.time.local(wall)?
+        let day = std.time.days_from_civil(here.date)
+        let local = day * 86400 + here.time.hour.to_i64() * 3600 + here.time.minute.to_i64() * 60 + here.time.second.to_i64()
+        (now, local - now)
+    } catch {
+        std.sys.IoError { .. } => (now, 0i64)
+    }
+}
+
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
 fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
@@ -54,11 +68,17 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     tabs.strong = strong
     tabs.framed = window.is_frameless()
     tabs.today = today()
+    let (now, offset) = clock()
+    tabs.now = now
+    tabs.offset = offset
     if data_folder() is .Some(folder) {
         tabs.signature = kept_signature(folder, false)
         tabs.initials = kept_signature(folder, true)
+        tabs.recent = load_recent(folder)
+        tabs.told += 1
     }
     tabs.furnish()
+    tabs.share(mut window.host)
     if path is .Some(p) { tabs.open(mut window.host, p) }
     let asks = std.sync.Channel.unbounded<Job>()
     defer asks.release()
@@ -75,14 +95,26 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>) needs { ovel_window.Native, std.sys.Env, std.sys.Fs } {
+/// Write what changed in the list of recent files.
+fn keep_list(mut tabs: Tabs) needs { std.sys.Env, std.sys.Fs } {
+    if tabs.ops.is_empty() { return }
+    let ops = std.mem.take(mut tabs.ops)
+    // A list that can't be written is still shown for as long as this runs.
+    if data_folder() is .Some(folder) { let _ = change_recent(folder, ops) }
+}
+
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>) needs { ovel_window.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
-        for sent in tabs.take(mut window.host) {
+        let sends = tabs.take(mut window.host)
+        keep_list(mut tabs)
+        for sent in sends {
             let tab = sent.tab
             if sent.wish is .Quit { return }
             match sent.wish {
                 .Quit | .PickTab(_) | .CloseTab(_) | .NewTab | .Exit => {}
+                .AtHome | .Resume(_) | .OpenRecent { .. } | .ForgetRecent(_) | .ClearRecent | .ChooseFor(_) => {}
+                .Peek { path, percent } => { let _ = asks.send(Job { tab, ask: .Some(.Peek { path: path.clone(), percent }) }) }
                 .Forget => { let _ = asks.send(Job { tab, ask: .None }) }
                 .Change(c) => { let _ = asks.send(Job { tab, ask: .Some(.Change(c.clone())) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
@@ -145,7 +177,11 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
         }
         window.set_frame_areas(tabs.list[tabs.at].reader.frame_areas(window.host))
         let _ = window.frame()
-        for e in window.poll(true) {
+        let events = window.poll(true)
+        let (time, offset) = clock()
+        tabs.now = time
+        tabs.offset = offset
+        for e in events {
             tabs.on_event(mut window.host, e)
         }
         while told.try_recv() is .Ok(a) {

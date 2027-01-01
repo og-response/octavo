@@ -43,10 +43,12 @@ enum Ask {
     /// The blocks of text, or the links, of these pages.
     Blocks(u64)
     Links(u64)
+    /// What Home shows of a file, which need not be the one of any tab.
+    Peek { path: str, percent: u32 }
 }
 
 enum Told {
-    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize>, fields: Vec<octavo.Field>, repaired: bool = false, lost: u64 = 0 }
+    Opened { path: str, title: Option<str>, sizes: Vec<octavo.PageSize>, fields: Vec<octavo.Field>, repaired: bool = false, lost: u64 = 0, locked: bool = false }
     /// The file is locked, and `wrong` tells that another password was given.
     NeedsPassword { path: str, wrong: bool }
     Failed { path: str, reason: str }
@@ -81,6 +83,7 @@ enum Told {
     Picture(Result<Vec<u8>, str>)
     Sample { initials: bool, key: str, picture: octavo.Bitmap }
     Blocks { page: u64, stamp: u64, list: Result<Vec<Block>, str> }
+    Peeked(Look)
     Links { page: u64, stamp: u64, list: Vec<octavo.Link> }
 }
 
@@ -214,6 +217,7 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
             w.copying = .Some(Copying { all, page: all.from.page, text: "" })
             .None
         }
+        .Peek { path, percent } => .Some(.Peeked(peek(path, percent)))
     }
 }
 
@@ -254,7 +258,8 @@ fn Worker.open(mut w: Worker, path: str, password: str) -> Told needs { std.sys.
         w.anew = ready.repaired || ready.lock is .Some(_)
         let (repaired, lost) = (ready.repaired, ready.lost)
         w.lock = ready.lock
-        .Opened { path: path.clone(), title, sizes, fields, repaired, lost }
+        let locked = w.lock is .Some(_)
+        .Opened { path: path.clone(), title, sizes, fields, repaired, lost, locked }
     } catch {
         std.sys.IoError { kind, .. } => {
             let reason = match kind {
@@ -432,6 +437,8 @@ fn Desks.take(mut d: Desks, move job: Job) -> Option<Answer> needs { octavo.Syst
         d.list = kept
         return .None
     }
+    // It needs no document of its own.
+    if ask is .Peek { path, percent } { return .Some(Answer { tab, told: .Peeked(peek(path, percent)) }) }
     if d.at(tab) is .None { d.list.push(Desk { tab, w: Worker.new() }) }
     let i = d.at(tab)?
     d.last = tab

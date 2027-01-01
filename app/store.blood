@@ -3,15 +3,21 @@ namespace octavo_app
 
 /// The folder of the user's data for this program, when the system names one.
 fn data_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("APPDATA") is .Some(roaming) && !roaming.is_empty() { return .Some("$roaming/Octavo") }
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) && !data.is_empty() { return .Some("$data/octavo") }
-    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
-    if home.is_empty() { return .None }
-    let support = "$home/Library/Application Support"
-    let mac = std.sys.Fs.exists(support) catch {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let mac = !home.is_empty() && (std.sys.Fs.exists(support_of(home)) catch {
         std.sys.IoError { .. } => false
-    }
-    .Some(if mac { "$support/Octavo" } else { "$home/.local/share/octavo" })
+    })
+    folder_in(std.sys.Env.var("APPDATA") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", home, mac)
+}
+
+fn support_of(home: str) -> str { "$home/Library/Application Support" }
+
+/// The folder, by what the system names: each is "" when it does not.
+fn folder_in(roaming: str, data: str, home: str, mac: bool) -> Option<str> {
+    if !roaming.is_empty() { return .Some("$roaming/Octavo") }
+    if !data.is_empty() { return .Some("$data/octavo") }
+    if home.is_empty() { return .None }
+    .Some(if mac { "${support_of(home)}/Octavo" } else { "$home/.local/share/octavo" })
 }
 
 fn kept_path(folder: str, initials: bool) -> str { "$folder/${if initials { "initials" } else { "signature" }}" }
