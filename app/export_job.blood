@@ -89,7 +89,12 @@ fn Worker.start_export(mut w: Worker, move job: ExportJob) -> Option<Told> needs
 fn take_back(written: Vec<str>) needs { std.sys.Fs } {
     for path in written {
         // One that cannot be taken away stays: there is no more to do.
-        let _ = try std.sys.Fs.remove(path)
+        let _gone = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
     }
 }
 
