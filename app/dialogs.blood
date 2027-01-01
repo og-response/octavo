@@ -32,7 +32,7 @@ struct Words {
 const DIALOG_FIELDS: u64 = 5
 const DIALOG_W: f32 = 428.0
 const DIALOG_LABEL: f32 = 112.0
-const DIALOG_ROW: f32 = 36.0
+const DIALOG_ROW: f32 = 40.0
 
 struct DialogNodes {
     dim: u32
@@ -40,6 +40,8 @@ struct DialogNodes {
     back: u32
     head: u32
     labels: Vec<u32>
+    /// The capsules that the fields stand in.
+    plates: Vec<u32>
     fields: Vec<ovel.controls.TextInput>
     /// Header or footer.
     /// What "Header" and "Footer" stand in.
@@ -52,30 +54,26 @@ struct DialogNodes {
 }
 
 fn dialog_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> DialogNodes {
-    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
-    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 5.0)
-    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 4.0)
-    let head = note(mut t, theme.text)
+    let p = panel_nodes(mut t, theme)
+    let head = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, CARD_HEAD)
     let labels: Vec<u32> = []
+    let plates: Vec<u32> = []
     let fields: Vec<ovel.controls.TextInput> = []
     for _ in 0..DIALOG_FIELDS {
         labels.push(note(mut t, theme.text_muted))
-        fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 32.0))
+        plates.push(field_plate(mut t, theme))
+        fields.push(ovel.controls.text_input(mut t, NONE, 0, theme, "", 0.0, 0.0, DIALOG_W - DIALOG_LABEL - 2.0 * SHEET_PAD - 28.0))
     }
-    let track = plate(mut t, theme.bg, 10.0)
-    t.set_edge(track, theme.border)
-    let top = plain_button(mut t, theme, "Header", 88.0)
-    let bottom = plain_button(mut t, theme, "Footer", 88.0)
+    let track = plate(mut t, theme.surface_alt, 18.0)
+    let top = capsule_button(mut t, theme, "Header", 96.0, SMALL_H, .Quiet)
+    let bottom = capsule_button(mut t, theme, "Footer", 96.0, SMALL_H, .Quiet)
     let says = note(mut t, theme.text_muted)
-    let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 84.0, 34.0).node_id
-    t.set_fg(apply, theme.main_ink())
-    let cancel = plain_button(mut t, theme, "Cancel", 88.0)
-    for id in [dim, edge, back, head, track, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
+    let apply = capsule_button(mut t, theme, "Apply", 96.0, CONTROL_H, .Main)
+    let cancel = capsule_button(mut t, theme, "Cancel", 96.0, CONTROL_H, .Quiet)
+    for id in [head, track, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
     for id in labels { t.set_visible(id, false) }
     for f in fields { for id in f.box_id..=f.caret { t.set_visible(id, false) } }
-    DialogNodes { dim, edge, back, head, labels, fields, track, top, bottom, says, apply, cancel }
+    DialogNodes { dim: p.dim, edge: p.shadow, back: p.back, head, labels, plates, fields, track, top, bottom, says, apply, cancel }
 }
 
 fn DialogNodes.buttons(n: DialogNodes) -> Vec<u32> { [n.top, n.bottom, n.apply, n.cancel] }
@@ -94,6 +92,8 @@ fn Reader.open_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost, move d: D
     if !r.has_pages() && !(d is .Password { .. }) { return }
     r.end_writing(mut host, true)
     r.secret = ""
+    // What failed before is not about these answers.
+    r.drop_failure()
     let words = r.dialog_words(d)
     for i in 0..words.values.len() { r.n.dialog.fields[i].set_content(mut host.tree, words.values[i]) }
     r.dialog = .Some(d)
@@ -152,6 +152,7 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let count = r.dialog_count()
     for i in 0..DIALOG_FIELDS {
         host.tree.set_visible(r.n.dialog.labels[i], i < count)
+        host.tree.set_visible(r.n.dialog.plates[i], i < count)
         for id in r.n.dialog.fields[i].box_id..=r.n.dialog.fields[i].caret { if i >= count { host.tree.set_visible(id, false) } }
     }
     let .Some(d) = r.dialog.clone() else { return }
@@ -159,42 +160,56 @@ fn Reader.place_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let theme = theme_of(r.dark)
     let (w, h) = host.size()
     let line = ovel.widgets.text_height(host.tree, 1)
-    let chips = if running { DIALOG_ROW } else { 0.0 }
+    let chips = if running { CONTROL_H + 8.0 } else { 0.0 }
     let wide = (w - 16.0).min(DIALOG_W)
-    let tall = 2.0 * line + 84.0 + chips + count.to_f32() * DIALOG_ROW
-    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(2.0))
-    let _ = host.tree.set_rect(r.n.dialog.dim, 0.0, 0.0, w, h)
-    let _ = host.tree.set_rect(r.n.dialog.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
-    let _ = host.tree.set_rect(r.n.dialog.back, x, y, wide, tall)
-    let _ = write_note(mut host.tree, r.n.dialog.head, words.head, x + 16.0, y + 12.0, wide - 32.0)
-    let at = y + 20.0 + line
+    let title = text_box(host.tree, r.n.dialog.head, words.head).1
+    // What is wrong with the answers is said under them, and may take two lines.
+    let wrong = if r.notice is .Some(said) && said.mood == .Bad { said.text.clone() } else { "" }
+    let below = if wrong.is_empty() { words.hint.clone() } else { wrong.clone() }
+    let tall = 22.0 + title + 14.0 + chips + count.to_f32() * DIALOG_ROW + line + 18.0 + CONTROL_H + 22.0
+    let (x, y) = (((w - wide) / 2.0).round(), ((h - tall) / 2.0).max(2.0).round())
+    lay_panel(mut host.tree, r.n.dialog.dim, r.n.dialog.edge, r.n.dialog.back, w, h, x, y, wide, tall)
+    let (left, room) = (x + SHEET_PAD, wide - 2.0 * SHEET_PAD)
+    let head = if d is .Password { path, .. } {
+        // A long name is cut in its middle, so that what is asked still shows.
+        let rest = text_box(host.tree, r.n.dialog.head, " needs a password").0
+        "${middle_cut(host.tree, r.n.dialog.head, name_of(path), room - rest)} needs a password"
+    } else {
+        words.head.clone()
+    }
+    let _ = write_note(mut host.tree, r.n.dialog.head, head, left, y + 22.0, room)
+    let at = y + 22.0 + title + 14.0
     if d is .Running { footer } {
-        let _ = host.tree.set_rect(r.n.dialog.track, x + 16.0, at, 196.0, 34.0)
-        let left = x + 18.0
+        let _ = host.tree.set_rect(r.n.dialog.track, left, at, 196.0, CONTROL_H - 2.0)
+        let from = left + 2.0
         for (id, lit) in [(r.n.dialog.top, !footer), (r.n.dialog.bottom, footer)] {
-            let _ = host.tree.set_rect(id, left, at + 2.0, 96.0, 30.0)
-            host.tree.set_bg(id, if lit { chosen_tint(theme) } else { 0 })
+            let _ = host.tree.set_rect(id, from, at + 2.0, 96.0, SMALL_H)
+            host.tree.set_bg(id, if lit { thumb_fill(theme) } else { 0 })
             host.tree.set_fg(id, if lit { theme.text } else { theme.text_muted })
-            left += 96.0
+            from += 96.0
         }
         at += chips
     }
     for i in 0..count {
-        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], x + 16.0, at + 2.0, DIALOG_LABEL - 8.0)
-        for id in [r.n.dialog.fields[i].box_id, r.n.dialog.fields[i].text_id] { host.tree.set_visible(id, true) }
-        move_field(r.n.dialog.fields[i], mut host.tree, x + 16.0 + DIALOG_LABEL, at)
-        r.n.dialog.fields[i].show_focus(mut host.tree, host.input.focused)
+        let _ = write_note(mut host.tree, r.n.dialog.labels[i], words.labels[i], left, at + (SMALL_H - line) / 2.0, DIALOG_LABEL - 8.0)
+        lay_field(mut host.tree, theme, r.n.dialog.plates[i], mut r.n.dialog.fields[i], host.input.focused, left + DIALOG_LABEL, at, room - DIALOG_LABEL)
         at += DIALOG_ROW
     }
-    let _ = write_note(mut host.tree, r.n.dialog.says, words.hint, x + 16.0, at + 2.0, wide - 32.0)
-    let by = y + tall - 44.0
+    host.tree.set_fg(r.n.dialog.says, if wrong.is_empty() { theme.text_muted } else { theme.danger })
+    let _ = write_note(mut host.tree, r.n.dialog.says, below, left, at + 2.0, room)
+    let by = y + tall - 22.0 - CONTROL_H
     host.tree.set_text(r.n.dialog.apply, if r.asks_password() { "Open" } else { "Apply" })
-    let cancel_x = x + wide - 16.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
+    let cancel_x = x + wide - SHEET_PAD + 6.0 - host.tree.w[r.n.dialog.cancel.to_u64()]
     host.tree.move_to(r.n.dialog.cancel, cancel_x, by)
     host.tree.move_to(r.n.dialog.apply, cancel_x - 8.0 - host.tree.w[r.n.dialog.apply.to_u64()], by)
 }
 
+fn Reader.drop_failure(mut r: Reader) {
+    if r.notice is .Some(said) && said.mood == .Bad { r.notice = .None }
+}
+
 fn Reader.close_dialog(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.drop_failure()
     r.dialog = .None
     r.secret = ""
     host.input.focus(NONE)
@@ -222,12 +237,14 @@ fn Reader.dialog_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
             }
             let over = host.input.hovered
             let writes = false
-            for i in 0..count { if over == r.n.dialog.fields[i].box_id || over == r.n.dialog.fields[i].text_id { writes = true } }
+            for i in 0..count { if over == r.n.dialog.fields[i].box_id || over == r.n.dialog.fields[i].text_id || over == r.n.dialog.plates[i] { writes = true } }
             host.cursor = if r.n.dialog.buttons().contains(over) { .Pointer } else if writes { .Text } else { .Default }
         }
         .PointerDown { x, y, button, mods, time } => {
-            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(_) && button is .Left {
+            if host.input.pointer_down(host.tree, x, y, button, mods, time) is .Some(hit) && button is .Left {
                 for i in 0..count {
+                    // The ends of the capsule are the field's too.
+                    if hit == r.n.dialog.plates[i] { r.focus_field(mut host, i) }
                     if r.n.dialog.fields[i].on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, (mods & ovel.input.MOD_SHIFT) != 0) {
                         host.input.capture(r.n.dialog.fields[i].box_id, 0.0)
                     }

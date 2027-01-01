@@ -66,7 +66,7 @@ fn insp_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> InspNodes {
     for _ in 0..INSP_LINES { lines.push(note(mut t, theme.text)) }
     let left = flat_button(mut t, theme, "Smaller", false)
     let right = flat_button(mut t, theme, "Larger", false)
-    let ring = plate(mut t, theme.danger, 9.0)
+    let ring = plate(mut t, theme.danger, 18.0)
     let one = flat_button(mut t, theme, "Delete item", false)
     destroys(mut t, theme, one)
     let n = InspNodes { back, line, title, hint, lines, left, right, one, ring }

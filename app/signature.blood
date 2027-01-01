@@ -124,6 +124,8 @@ struct SignNodes {
     tabs: Vec<u32>
     pad: u32
     ink: u32
+    /// The capsule of the field for a name.
+    plate: u32
     name: ovel.controls.TextInput
     choose: u32
     says: u32
@@ -134,36 +136,26 @@ struct SignNodes {
     cancel: u32
 }
 
-fn plain_button(mut t: ovel.core.Tree, theme: ovel.visual.Theme, text: str, w: f32) -> u32 {
-    let id = ovel.widgets.button(mut t, NONE, 0, theme, text, w, 34.0).node_id
-    t.set_bg(id, theme.surface_alt)
-    t.set_fg(id, theme.text)
-    id
-}
-
 fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
-    let dim = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, 0x00000090, 0)
-    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 5.0)
-    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 4.0)
-    let head = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, HEADING)
-    let track = plate(mut t, theme.bg, 10.0)
-    t.set_edge(track, theme.border)
-    let tabs: Vec<u32> = [plain_button(mut t, theme, "Draw", 80.0), plain_button(mut t, theme, "Type", 80.0), plain_button(mut t, theme, "Picture", 88.0)]
+    let p = panel_nodes(mut t, theme)
+    let head = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, CARD_HEAD)
+    let track = plate(mut t, theme.surface_alt, 18.0)
+    let tabs: Vec<u32> = [capsule_button(mut t, theme, "Draw", 80.0, SMALL_H, .Quiet), capsule_button(mut t, theme, "Type", 80.0, SMALL_H, .Quiet), capsule_button(mut t, theme, "Picture", 88.0, SMALL_H, .Quiet)]
+    // Paper is white in the dark too, and the ink on it black.
     let pad = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, PAD_W, PAD_H, 0xFFFFFFFF, 0)
-    t.set_radius(pad, 8.0)
+    t.set_radius(pad, 14.0)
+    t.set_edge(pad, theme.border)
     let base = plate(mut t, 0xC9C6C0FF, 0.0)
     let ink = t.add_node(NONE, ovel.core.KIND_PATH, 0, 0.0, 0.0, PAD_W, PAD_H, 0, 0x000000FF)
-    let name = ovel.controls.text_input(mut t, NONE, 0, theme, "Your name", 0.0, 0.0, PAD_W - 20.0)
-    let choose = plain_button(mut t, theme, "Choose a file…", 148.0)
+    let plate = field_plate(mut t, theme)
+    let name = ovel.controls.text_input(mut t, NONE, 0, theme, "Your name", 0.0, 0.0, PAD_W - 28.0)
+    let choose = capsule_button(mut t, theme, "Choose a file…", 156.0, CONTROL_H, .Quiet)
     let says = note(mut t, theme.text_muted)
     let warn = icon(mut t, NONE, 0, I_WARN, ICON, theme.danger)
-    let use_it = ovel.widgets.button(mut t, NONE, 0, theme, "Use", 72.0, 34.0).node_id
-    t.set_fg(use_it, theme.main_ink())
-    let wipe = plain_button(mut t, theme, "Clear", 72.0)
-    let cancel = plain_button(mut t, theme, "Cancel", 88.0)
-    let n = SignNodes { dim, edge, back, head, track, base, tabs, pad, ink, name, choose, says, warn, use_it, wipe, cancel }
+    let use_it = capsule_button(mut t, theme, "Use", 80.0, CONTROL_H, .Main)
+    let wipe = capsule_button(mut t, theme, "Clear", 80.0, CONTROL_H, .Quiet)
+    let cancel = capsule_button(mut t, theme, "Cancel", 88.0, CONTROL_H, .Quiet)
+    let n = SignNodes { dim: p.dim, edge: p.shadow, back: p.back, head, track, base, tabs, pad, ink, plate, name, choose, says, warn, use_it, wipe, cancel }
     for id in n.all() { t.set_visible(id, false) }
     n
 }
@@ -171,7 +163,7 @@ fn sign_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> SignNodes {
 fn SignNodes.buttons(n: SignNodes) -> Vec<u32> { [n.tabs[0], n.tabs[1], n.tabs[2], n.choose, n.use_it, n.wipe, n.cancel] }
 
 fn SignNodes.all(n: SignNodes) -> Vec<u32> {
-    let out = [n.dim, n.edge, n.back, n.head, n.track, n.base, n.pad, n.ink, n.says, n.warn]
+    let out = [n.dim, n.edge, n.back, n.head, n.track, n.base, n.pad, n.ink, n.plate, n.says, n.warn]
     for id in n.buttons() { out.push(id) }
     for id in n.name.box_id..=n.name.caret { out.push(id) }
     out
@@ -204,29 +196,30 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     let theme = theme_of(r.dark)
     let (w, h) = host.size()
-    let (wide, tall) = (PAD_W + 40.0, PAD_H + 164.0)
+    // The smallest window has less room beside the pad.
+    let side = ((w - 16.0 - PAD_W) / 2.0).max(0.0).min(20.0).floor()
+    let (wide, tall) = (PAD_W + 2.0 * side, PAD_H + 180.0)
     let (x, y) = (kit_floor((w - wide) / 2.0), kit_floor((h - tall) / 2.0))
-    let _ = host.tree.set_rect(r.n.sign.dim, 0.0, 0.0, w, h)
-    let _ = host.tree.set_rect(r.n.sign.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
-    let _ = host.tree.set_rect(r.n.sign.back, x, y, wide, tall)
+    lay_panel(mut host.tree, r.n.sign.dim, r.n.sign.edge, r.n.sign.back, w, h, x, y, wide, tall)
     for id in [r.n.sign.dim, r.n.sign.edge, r.n.sign.back, r.n.sign.head, r.n.sign.track, r.n.sign.use_it, r.n.sign.wipe, r.n.sign.cancel] { host.tree.set_visible(id, true) }
-    let _ = write_at(mut host.tree, r.n.sign.head, if initials { "Initials" } else { "Signature" }, x + 20.0, y + 28.0, wide - 40.0)
-    let tabs_y = y + 48.0
-    let _ = host.tree.set_rect(r.n.sign.track, x + 20.0, tabs_y, 244.0, 34.0)
+    let _ = write_at(mut host.tree, r.n.sign.head, if initials { "Initials" } else { "Signature" }, x + side, y + 32.0, wide - 2.0 * side)
+    let tabs_y = y + 56.0
+    let _ = host.tree.set_rect(r.n.sign.track, x + side, tabs_y, 244.0, 36.0)
     for i in 0..3 {
         let tab = r.n.sign.tabs[i]
         let lit = (i == 0 && way == .Draw) || (i == 1 && way == .Type) || (i == 2 && way == .Image)
         host.tree.set_visible(tab, true)
-        let _ = host.tree.set_rect(tab, x + 22.0 + i.to_f32() * 80.0, tabs_y + 2.0, 80.0, 30.0)
-        host.tree.set_bg(tab, if lit { chosen_tint(theme) } else { 0 })
+        let _ = host.tree.set_rect(tab, x + side + 2.0 + i.to_f32() * 80.0, tabs_y + 2.0, 80.0, SMALL_H)
+        host.tree.set_bg(tab, if lit { thumb_fill(theme) } else { 0 })
         host.tree.set_fg(tab, if lit { theme.text } else { theme.text_muted })
     }
-    let pad_y = y + 92.0
+    let pad_y = y + 104.0
     let drawing = way == .Draw
     host.tree.set_visible(r.n.sign.pad, drawing)
     host.tree.set_visible(r.n.sign.ink, drawing)
     host.tree.set_visible(r.n.sign.base, drawing)
     for id in r.n.sign.name.box_id..=r.n.sign.name.caret { if way != .Type { host.tree.set_visible(id, false) } }
+    host.tree.set_visible(r.n.sign.plate, way == .Type)
     host.tree.set_visible(r.n.sign.choose, way == .Image)
     let says = match way {
         .Draw => if strokes.is_empty() { "Draw with the pointer." } else { "" }
@@ -235,9 +228,9 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     host.tree.set_visible(r.n.sign.says, !says.is_empty())
     if drawing {
-        host.tree.move_to(r.n.sign.pad, x + 20.0, pad_y)
-        host.tree.move_to(r.n.sign.ink, x + 20.0, pad_y)
-        let _ = host.tree.set_rect(r.n.sign.base, x + 44.0, pad_y + 134.0, PAD_W - 48.0, 1.0)
+        host.tree.move_to(r.n.sign.pad, x + side, pad_y)
+        host.tree.move_to(r.n.sign.ink, x + side, pad_y)
+        let _ = host.tree.set_rect(r.n.sign.base, x + side + 24.0, pad_y + 134.0, PAD_W - 48.0, 1.0)
         let path = ovel.path.Path.new()
         for stroke in strokes {
             for k in 0..stroke.len() {
@@ -251,15 +244,13 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         // Cut on the kit's unit and then grown, as the icons are.
         host.tree.set_path(r.n.sign.ink, path.times(KIT))
         host.tree.set_fg(r.n.sign.says, theme.text_muted)
-        let _ = write_at(mut host.tree, r.n.sign.says, says, x + 20.0, pad_y + PAD_H + 30.0, PAD_W)
+        let _ = write_at(mut host.tree, r.n.sign.says, says, x + side, pad_y + PAD_H + 30.0, PAD_W)
     } else if way == .Type {
-        for id in [r.n.sign.name.box_id, r.n.sign.name.text_id] { host.tree.set_visible(id, true) }
-        move_field(r.n.sign.name, mut host.tree, x + 20.0, pad_y + 16.0)
-        r.n.sign.name.show_focus(mut host.tree, host.input.focused)
+        lay_field(mut host.tree, theme, r.n.sign.plate, mut r.n.sign.name, host.input.focused, x + side, pad_y + 16.0, PAD_W)
     } else {
-        host.tree.move_to(r.n.sign.choose, x + 20.0, pad_y + 16.0)
+        host.tree.move_to(r.n.sign.choose, x + side, pad_y + 16.0)
         host.tree.set_fg(r.n.sign.says, theme.text_muted)
-        let _ = write_note(mut host.tree, r.n.sign.says, says, x + 20.0, pad_y + 64.0, PAD_W)
+        let _ = write_note(mut host.tree, r.n.sign.says, says, x + side, pad_y + 64.0, PAD_W)
     }
     // What went wrong is told in orange, after its sign.
     let wrong = !fault.is_empty() && host.tree.shown(r.n.sign.says)
@@ -271,10 +262,10 @@ fn Reader.place_signing(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         host.tree.move_to(r.n.sign.warn, sx, sy + (host.tree.h[i] - ICON) / 2.0)
         host.tree.move_to(r.n.sign.says, sx + ICON + 6.0, sy)
     }
-    let by = y + tall - 52.0
-    let _ = host.tree.set_rect(r.n.sign.cancel, x + wide - 92.0, by, 72.0, 34.0)
-    let _ = host.tree.set_rect(r.n.sign.wipe, x + wide - 168.0, by, 68.0, 34.0)
-    let _ = host.tree.set_rect(r.n.sign.use_it, x + wide - 248.0, by, 72.0, 34.0)
+    let by = y + tall - 20.0 - CONTROL_H
+    let _ = host.tree.set_rect(r.n.sign.cancel, x + wide - side - 88.0, by, 88.0, CONTROL_H)
+    let _ = host.tree.set_rect(r.n.sign.wipe, x + wide - side - 176.0, by, 80.0, CONTROL_H)
+    let _ = host.tree.set_rect(r.n.sign.use_it, x + wide - side - 264.0, by, 80.0, CONTROL_H)
 }
 
 /// A point of the window on the pad, kept on it.
@@ -300,6 +291,9 @@ fn Reader.signing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
     let drawing = if r.signing is .Some(s) { s.drawing } else { false }
     let way = if r.signing is .Some(s) { s.way } else { Way.Draw }
     let name = r.n.sign.name.box_id
+    // The ring shows where the keys are, however the card was opened.
+    if e is .KeyDown { .. } { r.by_key = true }
+    if e is .PointerDown { .. } { r.by_key = false }
     match e {
         .PointerMove { x, y } => {
             let _ = host.input.pointer_move(host.tree, x, y)
@@ -312,6 +306,8 @@ fn Reader.signing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
                 if way == .Draw && (hit == r.n.sign.pad || hit == r.n.sign.ink || hit == r.n.sign.says) {
                     r.add_dab(r.on_pad(host.tree, x, y), true)
                 } else if way == .Type {
+                    // The ends of the capsule are the field's too.
+                    if hit == r.n.sign.plate { host.input.focus(name) }
                     let _ = r.n.sign.name.on_press(mut host.tree, host.input.focused, x, y, host.input.clicks, false)
                 }
             }
@@ -335,7 +331,7 @@ fn Reader.signing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
             if key == ovel.input.KEY_ESCAPE { return r.close_signing(mut host) }
             if key == ovel.input.KEY_TAB {
                 // Tab goes round the card, and nowhere behind it.
-                let ring = r.signing_focus()
+                let ring = r.signing_focus(host.tree)
                 let at: u64 = 0
                 for i in 0..ring.len() { if ring[i] == host.input.focused { at = i } }
                 let step = if (mods & ovel.input.MOD_SHIFT) != 0 { ring.len() - 1 } else { 1 }
@@ -357,8 +353,10 @@ fn Reader.signing_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel
 }
 
 /// What Tab goes through while the card is open.
-fn Reader.signing_focus(r: Reader) -> Vec<u32> {
-    let out = r.n.sign.buttons()
+fn Reader.signing_focus(r: Reader, t: ovel.core.Tree) -> Vec<u32> {
+    // The button for a file is there only when a picture is wanted.
+    let out: Vec<u32> = []
+    for id in r.n.sign.buttons() { if t.shown(id) { out.push(id) } }
     if r.signing is .Some(s) && s.way == .Type { out.push(r.n.sign.name.box_id) }
     out
 }

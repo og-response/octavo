@@ -147,8 +147,10 @@ fn menu_items(which: u64) -> Vec<Item3> {
 
 /// The card of Help: 0 has the keys, 1 says what Octavo is.
 struct Card {
+    dim: u32
     edge: u32
     back: u32
+    title: u32
     lines: Vec<u32>
     shut: u32
 }
@@ -156,23 +158,20 @@ struct Card {
 const CARD_LINES: u64 = 15
 
 fn card_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Card {
-    let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
-    t.set_radius(edge, theme.radius + 5.0)
-    let back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
-    t.set_radius(back, theme.radius + 4.0)
+    let p = panel_nodes(mut t, theme)
+    let title = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, CARD_HEAD)
     let lines: Vec<u32> = []
     for _ in 0..CARD_LINES * 2 { lines.push(note(mut t, theme.text)) }
-    let shut = ovel.widgets.button(mut t, NONE, 0, theme, "Close", 84.0, 32.0).node_id
-    t.set_fg(shut, theme.main_ink())
-    for id in [edge, back, shut] { t.set_visible(id, false) }
+    let shut = capsule_button(mut t, theme, "Close", 96.0, CONTROL_H, .Main)
+    for id in [title, shut] { t.set_visible(id, false) }
     for id in lines { t.set_visible(id, false) }
-    Card { edge, back, lines, shut }
+    Card { dim: p.dim, edge: p.shadow, back: p.back, title, lines, shut }
 }
 
 /// Lines of the card, in two columns.
 fn card_text(which: u8) -> Vec<(str, str)> {
     if which == 1 {
-        return [("Octavo", ""), ("A PDF reader and editor,", ""), ("written in Blood with Ovel.", "")]
+        return [("A PDF reader and editor,", ""), ("written in Blood with Ovel.", "")]
     }
     [
         ("Open a file", "Ctrl+O"),
@@ -572,36 +571,42 @@ fn Reader.show_card(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u8) 
 
 fn Reader.place_card(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.card is .Some(_)
-    for id in [r.n.card.edge, r.n.card.back, r.n.card.shut] { host.tree.set_visible(id, on) }
+    for id in [r.n.card.dim, r.n.card.edge, r.n.card.back, r.n.card.title, r.n.card.shut] { host.tree.set_visible(id, on) }
     let lines: Vec<(str, str)> = if r.card is .Some(which) { card_text(which) } else { [] }
+    let heading = if r.card == .Some(1) { "Octavo" } else { "Keyboard shortcuts" }
     let (w, h) = host.size()
     let line = ovel.widgets.text_height(host.tree, 1)
-    let step = ((h - 80.0) / CARD_LINES.to_f32()).min(line + 2.0)
-    let wide = (w - 24.0).min(460.0)
-    let tall = step * lines.len().to_f32() + 72.0
-    let (x, y) = ((w - wide) / 2.0, ((h - tall) / 2.0).max(2.0))
+    let title = text_box(host.tree, r.n.card.title, heading).1
+    let around = 20.0 + title + 12.0 + 16.0 + CONTROL_H + 20.0
+    let step = ((h - around - 8.0) / CARD_LINES.to_f32()).min(line + 2.0)
+    let wide = (w - 24.0).min(440.0)
+    let tall = around + step * lines.len().to_f32()
+    let (x, y) = (((w - wide) / 2.0).round(), ((h - tall) / 2.0).max(2.0).round())
+    let (left, room) = (x + SHEET_PAD, wide - 2.0 * SHEET_PAD)
     if on {
-        let _ = host.tree.set_rect(r.n.card.edge, x - 1.0, y - 1.0, wide + 2.0, tall + 2.0)
-        let _ = host.tree.set_rect(r.n.card.back, x, y, wide, tall)
+        lay_panel(mut host.tree, r.n.card.dim, r.n.card.edge, r.n.card.back, w, h, x, y, wide, tall)
+        let _ = write_note(mut host.tree, r.n.card.title, heading, left, y + 20.0, room)
     }
     for k in 0..CARD_LINES {
-        let (left, right) = (r.n.card.lines[2 * k], r.n.card.lines[2 * k + 1])
+        let (a, b) = (r.n.card.lines[2 * k], r.n.card.lines[2 * k + 1])
         let shows = k < lines.len()
-        host.tree.set_visible(left, shows)
-        host.tree.set_visible(right, shows)
+        let (name, keys) = if shows { (lines[k].0.clone(), lines[k].1.clone()) } else { ("", "") }
+        host.tree.set_visible(a, shows)
+        host.tree.set_visible(b, shows && !keys.is_empty())
         if !shows { continue }
-        let at = y + 16.0 + k.to_f32() * step
-        let (name, keys) = (lines[k].0.clone(), lines[k].1.clone())
+        let at = y + 20.0 + title + 12.0 + k.to_f32() * step
         let kw = if keys.is_empty() { 0.0 } else { ovel.widgets.text_width(host.tree, keys) }
-        let _ = write_note(mut host.tree, left, name, x + 18.0, at, wide - kw - 48.0)
-        let _ = write_note(mut host.tree, right, keys, x + wide - 18.0 - kw, at, kw + 2.0)
-        host.tree.set_fg(right, theme_of(r.dark).text_muted)
+        let _ = write_note(mut host.tree, a, name, left, at, room - kw - 12.0)
+        if !keys.is_empty() { let _ = write_note(mut host.tree, b, keys, x + wide - SHEET_PAD - kw, at, kw + 2.0) }
+        host.tree.set_fg(b, theme_of(r.dark).text_muted)
     }
-    if on { host.tree.move_to(r.n.card.shut, x + wide - 100.0, y + tall - 44.0) }
+    if on { host.tree.move_to(r.n.card.shut, x + wide - SHEET_PAD + 6.0 - host.tree.w[r.n.card.shut.to_u64()], y + tall - 20.0 - CONTROL_H) }
 }
 
 /// An event while the card is open.
 fn Reader.card_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    if e is .KeyDown { .. } { r.by_key = true }
+    if e is .PointerDown { .. } { r.by_key = false }
     match e {
         .PointerMove { x, y } => {
             let _ = host.input.pointer_move(host.tree, x, y)

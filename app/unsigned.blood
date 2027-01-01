@@ -27,7 +27,6 @@ fn Reader.place_unsigned(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let a = r.n.part
     let x = host.tree.x[a.cancel.to_u64()] - 8.0 - host.tree.w[a.save.to_u64()]
     host.tree.move_to(a.save, x, host.tree.y[a.cancel.to_u64()])
-    ring_round(mut host.tree, a.ring, a.lost)
 }
 
 /// Button `which`: 0 goes on, 1 saves without fixing, 2 does nothing.

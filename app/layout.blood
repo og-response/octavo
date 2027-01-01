@@ -52,7 +52,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.field.show_focus(mut host.tree, focused)
     r.n.query.show_focus(mut host.tree, focused)
     r.center_number(mut host)
-    r.n.ring.follow(mut host.tree, if r.by_key { focused } else { NONE })
+    r.n.ring.follow(mut host.tree, if r.by_key { r.ring_on(focused) } else { NONE })
 }
 
 /// Where what one reads ends below: over the bar of pages and zoom, which
@@ -224,6 +224,15 @@ fn move_field(f: ovel.controls.TextInput, mut t: ovel.core.Tree, x: f32, y: f32)
     let (dx, dy) = (x - t.x[f.box_id.to_u64()], y - t.y[f.box_id.to_u64()])
     if dx == 0.0 && dy == 0.0 { return }
     for id in f.box_id..=f.caret { t.move_to(id, t.x[id.to_u64()] + dx, t.y[id.to_u64()] + dy) }
+}
+
+/// What the ring goes round for the keys at `focused`: nothing where a field
+/// in a capsule has them.
+fn Reader.ring_on(r: Reader, focused: u32) -> u32 {
+    // The accent line of the capsule says it there.
+    if focused == r.n.sign.name.box_id { return NONE }
+    for i in 0..DIALOG_FIELDS { if focused == r.n.dialog.fields[i].box_id { return NONE } }
+    focused
 }
 
 fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
