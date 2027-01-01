@@ -14,8 +14,8 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.drop_thumbs(mut host)
         r.side = false
     }
-    r.place_bar(mut host)
-    r.place_modes(mut host)
+    r.place_head(mut host)
+    r.place_glow(mut host)
     r.place_dock(mut host)
     r.place_message(mut host)
     if r.has_pages() {
@@ -57,100 +57,6 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.view_bottom(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let (_, h) = host.size()
     if r.has_pages() { (h - DOCK).max(BAR + 2.0) } else { h }
-}
-
-/// The one row: the mark, the menus, the tabs, what saves and finds, and in a
-/// window without the title bar of the system its three buttons.
-fn Reader.place_bar(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let (w, _) = host.size()
-    let theme = theme_of(r.dark)
-    let small = w < SMALL
-    let cy = BAR_TOP + (BAR - 1.0) / 2.0
-    let y = cy - BUTTON / 2.0
-    let start = r.view_start(host)
-    let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (r.view_bottom(host) - BAR).max(1.0))
-    let _ = host.tree.set_rect(r.n.bar, 0.0, BAR_TOP, w, BAR - 1.0)
-    let _ = host.tree.set_rect(r.n.line, 0.0, BAR - 1.0, w, 1.0)
-    let on = r.has_pages()
-    host.tree.set_visible(r.n.mark_plate, !small)
-    host.tree.set_visible(r.n.mark_icon, !small)
-    let _ = host.tree.set_rect(r.n.mark_plate, 12.0, cy - 13.0, 26.0, 26.0)
-    host.tree.move_to(r.n.mark_icon, 16.0, cy - 9.0)
-    let words = r.place_words(mut host)
-    host.tree.set_visible(r.n.sep, !small)
-    let _ = host.tree.set_rect(r.n.sep, words + 6.0, cy - 10.0, 1.0, 20.0)
-    let from = if small { words + 6.0 } else { words + 16.0 }
-
-    // From the right end: the buttons of the window, the theme, the search,
-    // and save, undo and redo once there is something to do with them.
-    place_window_key(r.n.min_key, mut host.tree, w - 3.0 * 46.0, r.framed)
-    place_window_key(r.n.max_key, mut host.tree, w - 2.0 * 46.0, r.framed)
-    place_window_key(r.n.close_key, mut host.tree, w - 46.0, r.framed)
-    if r.framed { host.tree.set_path(r.n.max_key.icon, icon_path(if r.maximized { I_RESTORE } else { I_MAX }, ICON)) }
-    let right = if r.framed { w - 3.0 * 46.0 - 8.0 } else { w - 8.0 }
-    let x = right
-    // The button of the tools lies over the mark, and in a small window it is a pencil.
-    let tools = r.n.tools.toggle
-    tools.show(mut host.tree, on)
-    host.tree.set_path(tools.icon, icon_path(if small { I_PENCIL } else { "" }, ICON))
-    if small && on {
-        x -= BUTTON
-        tools.move_to(mut host.tree, x, y)
-        x -= 4.0
-    } else {
-        tools.move_to(mut host.tree, 9.0, y)
-    }
-    let lit = r.n.tools.open is .Some(_)
-    host.tree.set_bg(tools.node, if lit && small { chosen_tint(theme) } else { 0 })
-    r.n.light.show(mut host.tree, !small)
-    if !small {
-        x -= BUTTON + 4.0
-        r.n.light.move_to(mut host.tree, x, y)
-        x -= 6.0
-    }
-    let edits = on && (r.dirty || r.can_undo || r.can_redo)
-    let worded = !small && right - from >= 560.0
-    let find_w = if worded { FIND_W } else { BUTTON }
-    r.n.search.show(mut host.tree, on)
-    host.tree.set_visible(r.n.find_box, on && worded)
-    host.tree.set_visible(r.n.find_word, on && worded)
-    host.tree.set_visible(r.n.find_keys, on && worded)
-    if on {
-        x -= find_w
-        let (node, sign) = (r.n.search.node, r.n.search.icon)
-        let _ = host.tree.set_rect(node, x, y, find_w, BUTTON)
-        let _ = host.tree.set_rect(r.n.find_box, x, y, find_w, BUTTON)
-        host.tree.move_to(sign, x + if worded { 10.0 } else { (BUTTON - ICON) / 2.0 }, cy - ICON / 2.0)
-        host.tree.set_fg(sign, if worded { theme.text_muted } else { theme.text })
-        if worded {
-            let _ = write_at(mut host.tree, r.n.find_word, "Find", x + 34.0, cy, 40.0)
-            let _ = write_end(mut host.tree, r.n.find_keys, "Ctrl F", x + find_w - 10.0, cy)
-        }
-        x -= 10.0
-    }
-    // A small window has no room for redo, which its menu has.
-    let redo = edits && !small
-    if redo { x -= BUTTON + 2.0 }
-    place_edit_key(r.n.redo, mut host.tree, theme, x, y, redo, r.can_redo)
-    if edits { x -= BUTTON + 2.0 }
-    place_edit_key(r.n.undo, mut host.tree, theme, x, y, edits, r.can_undo)
-    if edits { x -= BUTTON + 2.0 }
-    place_edit_key(r.n.store, mut host.tree, theme, x, y, edits, r.dirty)
-    r.place_strip(mut host, from, x - 8.0)
-}
-
-priv fn place_window_key(k: Key, mut t: ovel.core.Tree, x: f32, on: bool) {
-    k.show(mut t, on)
-    if !on { return }
-    let _ = t.set_rect(k.node, x, 0.0, 46.0, BAR - 1.0)
-    k.move_to(mut t, x, 0.0)
-}
-
-priv fn place_edit_key(k: Key, mut t: ovel.core.Tree, theme: ovel.visual.Theme, x: f32, y: f32, on: bool, enabled: bool) {
-    k.show(mut t, on)
-    if !on { return }
-    k.move_to(mut t, x, y)
-    k.set_enabled(mut t, theme, enabled)
 }
 
 /// The bar under the page: select or move, the page, and the zoom.
@@ -406,4 +312,28 @@ fn Reader.place_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !r.has_pages() || most <= 0.0 { return }
     let height = r.thumb_height(h)
     let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 10.0, (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 6.0, height.to_f32())
+}
+
+/// Where the light from above ends.
+const GLOW_H: f32 = 340.0
+
+/// The faint light from the top while one works with a document, green once
+/// it was written as another kind of file. The picture of it is made only
+/// when it changes.
+fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let on = r.has_pages()
+    host.tree.set_visible(r.n.glow, on)
+    if !on { return }
+    let (w, _) = host.size()
+    let theme = theme_of(r.dark)
+    let (glow, amount) = if r.exported { (0x5ACD8CFFu32, 0.42f32) } else { (0xAAAAC8FFu32, 0.2f32) }
+    let key = (theme.bg.to_u64() << 32) | glow.to_u64()
+    if r.glow_of != key {
+        if r.glow_of != 0 { let _ = host.draw_list.images.remove(r.glow_image) }
+        let (pw, ph, pixels) = ovel.calm.light_picture(theme.bg, glow, amount)
+        r.glow_image = host.draw_list.images.add(pw, ph, move pixels)
+        r.glow_of = key
+    }
+    host.tree.set_image(r.n.glow, r.glow_image)
+    let _ = host.tree.set_rect(r.n.glow, 0.0, 0.0, w, GLOW_H)
 }

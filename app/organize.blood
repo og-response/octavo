@@ -83,7 +83,7 @@ fn org_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> OrgNodes {
     let keys: Vec<Key> = []
     for d in ORG_DEEDS { keys.push(deed_key(mut t, theme, d)) }
     let done = ovel.widgets.button(mut t, NONE, 0, theme, "Done", 72.0, BUTTON).node_id
-    t.set_fg(done, theme.accent_ink())
+    t.set_fg(done, theme.main_ink())
     let view = t.add_node(NONE, ovel.core.KIND_SCROLL, 0, 0.0, BAR + ORG_HEAD, 1.0, 1.0, theme.bg, theme.text)
     t.set_focusable(view, false)
     let layer = t.add_scroll_layer(view)

@@ -29,7 +29,7 @@ test "the edit tool changes the page that one reads, one change at a time" {
     r.delete_pages()
     assert r.changes().is_empty()
     r.hear(mut h, .Changed(after_change(3)))
-    assert r.dirty && h.tree.shown(r.n.store.node)
+    assert r.dirty && r.head_has(.Save)
     assert r.changes() == [.Delete([0])]
     r.hear(mut h, .Changed(after_change(2)))
     r.press_key(mut h, 'z', ovel.input.MOD_CTRL)
@@ -44,12 +44,12 @@ test "Ctrl+S saves only what is unsaved, and the mark goes with it" {
     assert saves(r.wishes) == 0
     r.hear(mut h, .Changed(after_change(2)))
     assert r.label() == TabLabel { name: "bread.pdf", dirty: true }
-    assert std.text.from_utf8_lossy(h.tree.text(r.n.strip.chips[0].label)).eq("• bread.pdf")
+    assert r.head_said(.Tab(0)).eq("• bread.pdf")
     r.wishes.clear()
     r.press_key(mut h, 's', ovel.input.MOD_CTRL)
     assert r.wishes == [.Save { path: "C:\\books\\bread.pdf", fresh: false, flatten: false }]
     r.hear(mut h, .Saved("C:\\books\\bread.pdf"))
-    assert !r.dirty && h.tree.text(r.n.strip.chips[0].label).eq(b"bread.pdf")
+    assert !r.dirty && r.head_said(.Tab(0)).eq("bread.pdf") && !r.head_has(.Save)
 }
 
 test "closing with changes asks first" {

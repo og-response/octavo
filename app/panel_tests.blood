@@ -51,7 +51,7 @@ test "at the smallest window nothing of the bar or the search lies on another" {
     let h = window_of(480, 420)
     let r = beside(mut h, 3000)
     let n = r.n
-    let bar: [u32; 12] = [n.move_key.node, n.search.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
+    let bar: [u32; 11] = [n.move_key.node, n.bookmarks.node, n.thumbnails.node, n.field.box_id, n.count, n.back.node, n.forward.node, n.zoom, n.larger.node, n.smaller.node, n.fit.node]
     assert apart(h, bar) && h.tree.shown(n.back.node)
     // The switch of the column is inside it.
     assert h.tree.x[n.thumbnails.node.to_u64()] >= h.tree.x[n.side_back.to_u64()]
@@ -79,29 +79,29 @@ test "a page with a side next to nothing has its small picture" {
     assert r.thumb_pages() == [0, 1]
 }
 
-test "F4 and the rail open the panel, which takes its width from the pages" {
+test "F4 opens the panel, which takes its width from the pages" {
     let h = small_window()
     let r = reading(mut h, 9)
     let paper = r.n.slots[r.slot_of(0)].paper.to_u64()
     let view = r.n.view.to_u64()
     assert !h.tree.shown(r.n.grid.view()) && !h.tree.shown(r.n.heading)
-    assert h.tree.x[r.n.rail.to_u64()] == 0.0 && h.tree.x[view] == RAIL && h.tree.w[view] == 800.0 - RAIL
+    assert h.tree.x[view] == 0.0 && h.tree.w[view] == 800.0
     r.press_key(mut h, '2', ovel.input.MOD_CTRL)
     let wide = h.tree.w[paper]
     r.press_key(mut h, KEY_F4, 0)
-    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == RAIL && h.tree.w[view] == 800.0 - RAIL - SIDE
+    assert h.tree.shown(r.n.grid.view()) && h.tree.x[view] == 0.0 && h.tree.w[view] == 800.0 - SIDE
     assert h.tree.x[r.n.side_back.to_u64()] == 800.0 - SIDE && h.tree.text(r.n.heading).eq("Pages")
     assert h.tree.w[paper] < wide && h.tree.x[paper] + h.tree.w[paper] <= h.tree.x[view] + h.tree.w[view]
     // The other button changes what the panel shows, the lit one closes it.
     r.click_on(mut h, r.n.bookmarks.node)
     assert h.tree.text(r.n.heading).eq("Bookmarks") && !h.tree.shown(r.n.grid.view())
     r.click_on(mut h, r.n.bookmarks.node)
-    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0 - RAIL && h.tree.w[paper] == wide
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0 && h.tree.w[paper] == wide
     // F4 opens the last one, and its own half of the switch closes it.
     r.press_key(mut h, KEY_F4, 0)
     assert h.tree.text(r.n.heading).eq("Bookmarks")
     r.click_on(mut h, r.n.bookmarks.node)
-    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0 - RAIL
+    assert !h.tree.shown(r.n.heading) && h.tree.w[view] == 800.0
 }
 
 test "a page stands in the middle, also when a wide one makes the document wider" {

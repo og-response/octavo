@@ -49,12 +49,15 @@ test "a menu over the grid can be clicked" {
     r.settle(mut h)
     r.wishes.clear()
     assert r.dark
-    let word = r.n.tops[2].word.to_u64()
-    let (x, from) = (h.tree.x[word] + 40.0, h.tree.y[word] + h.tree.h[word])
+    r.open_menu(mut h, VIEW_MENU)
+    r.settle(mut h)
+    // The menu beside the one of the logo, which lies over the grid.
+    let panel = r.drop_panels[1]
+    let (x, from) = (panel.x + 40.0, panel.y)
     // Down the rows of View until the one that turns the light theme on.
     let y = from
-    while r.dark && y < from + 600.0 {
-        r.open_menu(mut h, 2)
+    while r.dark && y < from + panel.h {
+        r.open_menu(mut h, VIEW_MENU)
         r.settle(mut h)
         r.on_event(mut h, .PointerMove { x, y })
         r.press_at(mut h, x, y)

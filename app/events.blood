@@ -42,6 +42,11 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.choosing_event(mut host, e)
         return r.settle(mut host)
     }
+    if r.menu is .Some(_) && is_input(e) {
+        r.menu_event(mut host, e)
+        return r.settle(mut host)
+    }
+    if is_input(e) && r.header_event(mut host, e) { return r.settle(mut host) }
     if r.organizing && is_input(e) && r.organize_event(mut host, e) { return r.settle(mut host) }
     match e {
         .PointerMove { x, y } => {
@@ -53,11 +58,6 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             let over = host.input.hovered
             r.over_text = r.is_page(host.tree, over) && r.placing is .None && !r.hand && r.is_text(host, x, y)
             r.n.menu.hover(mut host.tree, over)
-            if r.open_menu_at() is .Some(i) {
-                r.n.tops[i].menu.hover(mut host.tree, over)
-                // Over another word the menu of that one opens.
-                if r.word_at(host.tree, over) is .Some(k) && k != i { r.open_menu(mut host, k) }
-            }
             r.hover(mut host, over)
             r.hover_link(host, over, x, y)
             if r.is_page(host.tree, over) && r.field_cursor(host, x, y) is .Some(shape) { host.cursor = shape }
@@ -171,22 +171,13 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
-    if r.mode_of(id) is .Some(_) { return id }
-    if r.mode_of(node) is .Some(_) { return node }
-    for k in [r.n.tools.toggle.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.search.node, r.n.light.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.store.node, r.n.undo.node, r.n.redo.node, r.n.min_key.node, r.n.max_key.node, r.n.close_key.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
     NONE
-}
-
-/// A button of the window itself, which does its work when the pointer is let
-/// go on it, without the app.
-fn Reader.is_window_key(r: Reader, id: u32) -> bool {
-    id == r.n.min_key.node || id == r.n.max_key.node || id == r.n.close_key.node
 }
 
 fn Reader.name_of_button(r: Reader, id: u32) -> str {
     let n = r.n
-    if r.mode_of(id) is .Some(i) { MODE_TIPS[i] }
-    else if id == n.tools.toggle.node { n.tools.toggle.name.clone() }
+    if id == n.tip_at { r.head_name() }
     else if id == n.tools.back.node { n.tools.back.name.clone() }
     else if id == n.tools.shut.node { n.tools.shut.name.clone() }
     else if id == n.bookmarks.node { n.bookmarks.name.clone() }
@@ -197,20 +188,12 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.smaller.node { n.smaller.name.clone() }
     else if id == n.zoom { "Zoom" }
     else if id == n.larger.node { n.larger.name.clone() }
-    else if id == n.search.node { n.search.name.clone() }
-    else if id == n.light.node { n.light.name.clone() }
     else if id == n.hit_before.node { n.hit_before.name.clone() }
     else if id == n.hit_after.node { n.hit_after.name.clone() }
     else if id == n.close.node { n.close.name.clone() }
     else if id == n.notice.shut.node { n.notice.shut.name.clone() }
     else if id == n.move_key.node { n.move_key.name.clone() }
-    else if id == n.store.node { n.store.name.clone() }
-    else if id == n.undo.node { n.undo.name.clone() }
-    else if id == n.redo.node { n.redo.name.clone() }
     else if r.palette_tool(id) is .Some(tool) { palette_name(tool) }
-    else if id == n.min_key.node { n.min_key.name.clone() }
-    else if id == n.max_key.node { if r.maximized { "Restore" } else { "Maximize" } }
-    else if id == n.close_key.node { n.close_key.name.clone() }
     else { "" }
 }
 
@@ -218,13 +201,9 @@ fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let id = r.button_of(host.tree, node)
     let writes = node == r.n.field.box_id || node == r.n.field.text_id || node == r.n.query.box_id || node == r.n.query.text_id
     let beside = r.side_target(host.tree, node)
-    let strip = r.strip_target(host.tree, node)
     let style = r.style_target(host.tree, node)
     if style != NONE && style != r.n.style.back && style != r.n.style.edge && style != r.n.style.size { beside = style }
-    let word = r.word_at(host.tree, node)
-    if strip != NONE { beside = strip }
-    if word is .Some(i) { beside = r.n.tops[i].word }
-    host.cursor = if id != NONE || beside != NONE || r.n.menu.is_open() || r.open_menu_at() is .Some(_) { .Pointer } else if writes || r.over_text { .Text } else { .Default }
+    host.cursor = if id != NONE || beside != NONE || r.n.menu.is_open() { .Pointer } else if writes || r.over_text { .Text } else { .Default }
     r.n.touch.on_hover(host.tree, if id != NONE { id } else { beside })
     if id == r.hot { return }
     r.hot = id
@@ -259,22 +238,15 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
     // Not past the edge of the window.
     let (w, _) = host.size()
     let id = r.n.tip.node.to_u64()
-    let at = r.hot.to_u64()
-    if r.mode_of(r.hot) is .Some(_) {
-        // Beside the rail, level with its button.
-        host.tree.move_to(r.n.tip.node, RAIL + 4.0, host.tree.y[at] + (host.tree.h[at] - host.tree.h[id]) / 2.0)
-    } else {
-        host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 4.0).max(4.0), host.tree.y[id])
-    }
+    host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 4.0).max(4.0), host.tree.y[id])
     false
 }
 
 fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: u32, x: f32, y: f32, mods: u8) {
     r.rest = 0.0
     r.n.tip.hide(mut host.tree)
-    // A press beside an open menu only closes it, and one on a tab or a word
-    // of the bar waits for its click.
-    if r.open_menu_at() is .Some(_) || r.n.menu.is_open() || r.word_at(host.tree, hit) is .Some(_) || r.strip_target(host.tree, hit) != NONE { return }
+    // A press beside an open menu only closes it.
+    if r.n.menu.is_open() { return }
     // The bars over the page answer the click that follows.
     if r.style_target(host.tree, hit) != NONE || r.palette_tool(hit) is .Some(_) || r.palette_tool(host.tree.parents[hit.to_u64()]) is .Some(_) { return }
     // So do the properties at the foot of the column: what is typed stays in
@@ -365,21 +337,12 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
 }
 
 fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
-    if r.word_at(host.tree, node) is .Some(i) {
-        if r.open_menu_at() == .Some(i) { return r.close_menus(mut host) }
-        return r.open_menu(mut host, i)
-    }
-    if r.open_menu_at() is .Some(i) {
-        if r.n.tops[i].menu.on_click(mut host.tree, node) is .Some(row) { return r.pick_menu(mut host, i, row) }
-        r.close_menus(mut host)
-        return
-    }
     if r.n.menu.is_open() {
         if r.n.menu.on_click(mut host.tree, node) is .Some(i) { r.pick_zoom(host, i) }
         host.input.focus(NONE)
         return
     }
-    if r.click_strip(mut host, node) || r.click_style(mut host, node) { return }
+    if r.click_style(mut host, node) { return }
     let id = r.button_of(host.tree, node)
     if r.in_foot(host.tree, node) {
         if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
@@ -390,31 +353,22 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let up = if node == NONE { NONE } else { host.tree.parents[node.to_u64()] }
     if r.palette_tool(node) is .Some(tool) { return r.take_tool(mut host, tool) }
     if r.palette_tool(up) is .Some(tool) { return r.take_tool(mut host, tool) }
-    if r.is_window_key(id) { return }
     if id != NONE { r.run(mut host, id) } else { let _ = r.click_side(mut host, node) }
 }
 
 /// Do what button `id` is for.
 fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if r.tool_row(host.tree, id) is .Some(i) { return r.run_row(mut host, i) }
-    if id == r.n.tools.toggle.node { r.toggle_tools(mut host) }
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
     // The panel of the grid is there while the grid is: closing it closes that.
     if id == r.n.tools.shut.node { if r.organizing { r.leave_organize(mut host, .None) } else { r.show_tool(mut host, .None) } }
     if id == r.n.notice.shut.node { r.notice = .None }
-    if id == r.n.store.node { r.save(mut host) }
-    if id == r.n.undo.node { r.undo() }
-    if id == r.n.redo.node { r.redo() }
     if id == r.n.notice.show {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
     }
     if id == r.n.choose { r.wishes.push(.Choose) }
     if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
-    if r.mode_of(id) is .Some(i) { r.pick_mode(mut host, i) }
     if id == r.n.move_key.node { r.take_tool(mut host, if r.hand { .Select } else { .Hand }) }
-    if id == r.n.min_key.node { r.wishes.push(.WindowMin) }
-    if id == r.n.max_key.node { r.wishes.push(.WindowMax) }
-    if id == r.n.close_key.node { r.wishes.push(.Exit) }
     if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }
     if id == r.n.thumbnails.node { r.pick_tab(mut host, PAGES_TAB) }
     if id == r.n.fit.node { r.set_fit(host, if r.fit == .Width { .Page } else { .Width }) }
@@ -422,14 +376,9 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.forward.node { r.turn(host, true) }
     if id == r.n.smaller.node { r.step_zoom(host, false) }
     if id == r.n.larger.node { r.step_zoom(host, true) }
-    if id == r.n.search.node { r.open_find(mut host) }
     if id == r.n.hit_before.node { r.step_hit(host, false) }
     if id == r.n.hit_after.node { r.step_hit(host, true) }
     if id == r.n.close.node { r.close_find(mut host) }
-    if id == r.n.light.node {
-        r.set_dark(mut host, !r.dark)
-        r.wishes.push(.OwnTheme { dark: r.dark })
-    }
     if id == r.n.zoom {
         let (w, h) = host.size()
         let x = (host.tree.x[id.to_u64()] + host.tree.w[id.to_u64()] - MENU_W).min(w - MENU_W - 4.0).max(4.0)
@@ -442,6 +391,65 @@ fn Reader.pick_zoom(mut r: Reader, host: ovel.host.HeadlessHost, i: u64) {
     let (w, h) = r.view_size(host)
     r.fit = .Free
     r.zoom_to(host, MENU_ZOOMS[i], w / 2.0, h / 2.0)
+}
+
+/// The header under the pointer: whether the event was for it alone.
+fn Reader.header_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) -> bool {
+    // A menu of zooms that is open has the next press and click.
+    if r.n.menu.is_open() { return false }
+    match e {
+        .PointerMove { x, y } => {
+            let held = r.grasp is .Some(_) || r.hold is .Some(_) || r.sweep is .Some(_) || r.panning is .Some(_) || r.page_drag is .Some(_)
+            let _ = r.n.head.point(.Some((x, y)))
+            let at: Option<Head> = if r.head_at(x, y) is .Some(i) && !held { .Some(r.head.spots[i].act) } else { .None }
+            if at != r.head_hot {
+                r.head_hot = at
+                r.n.tip.hide(mut host.tree)
+                r.hot = NONE
+                r.rest = 0.0
+            }
+            let .Some(i) = r.head_at(x, y) else { return false }
+            if held { return false }
+            let _ = host.input.pointer_move(host.tree, x, y)
+            host.cursor = .Pointer
+            let _ = host.tree.set_rect(r.n.tip_at, r.head.spots[i].place.x, r.head.spots[i].place.y, r.head.spots[i].place.w, r.head.spots[i].place.h)
+            if r.hot != r.n.tip_at {
+                r.hot = r.n.tip_at
+                r.rest = TIP_S
+            }
+            true
+        }
+        .PointerLeave => {
+            let _ = r.n.head.point(.None)
+            r.head_hot = .None
+            false
+        }
+        .PointerDown { x, y, button, .. } => {
+            r.blur_head()
+            if r.head_at(x, y) is .None || button != .Left { return false }
+            let _ = r.n.head.point(.Some((x, y)))
+            let _ = r.n.head.press()
+            r.rest = 0.0
+            r.n.tip.hide(mut host.tree)
+            r.by_key = false
+            true
+        }
+        .PointerUp { x, y, button, .. } => {
+            if button != .Left { return false }
+            let _ = r.n.head.point(.Some((x, y)))
+            let .Some(act) = r.n.head.release() else { return false }
+            // The system does what the buttons of the window are for.
+            if !(act is .Min) && !(act is .Max) && !(act is .Close) { r.head_act(mut host, act) }
+            true
+        }
+        _ => false
+    }
+}
+
+/// The name of what the header has under the pointer.
+fn Reader.head_name(r: Reader) -> str {
+    let .Some(act) = r.head_hot else { return "" }
+    if index_of_act(r.head.spots, act) is .Some(i) { r.head.names[i].clone() } else { "" }
 }
 
 fn Reader.type_text(mut r: Reader, mut host: ovel.host.HeadlessHost, s: str) {
@@ -468,24 +476,26 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
         }
         r.n.menu.close(mut host.tree)
     }
-    if r.open_menu_at() is .Some(i) {
-        if !ctrl { return r.bar_menu_key(mut host, i, key) }
-        r.close_menus(mut host)
-    }
-    if key == ovel.input.KEY_F1 + 9 { return r.open_menu(mut host, 0) }
+    if key == ovel.input.KEY_F1 + 9 { return r.open_menu(mut host, TOP_MENU) }
     if (mods & ovel.input.MOD_ALT) != 0 && !ctrl {
+        // File is what the menu of the logo begins with, and Help what it ends with.
         let letters: [u32; 5] = ['f', 'e', 'v', 's', 'h']
+        let menus: [u64; 5] = [TOP_MENU, EDIT_MENU, VIEW_MENU, SIGN_MENU, TOP_MENU]
         for i in 0..5u64 {
-            if key == letters[i] || key + 32 == letters[i] { return r.open_menu(mut host, i) }
+            if key != letters[i] && key + 32 != letters[i] { continue }
+            r.open_menu(mut host, menus[i])
+            if letters[i] == 'h' { r.menu_to(mut host, .Shortcuts) }
+            return
         }
     }
     if key == ovel.input.KEY_F1 { return r.show_card(mut host, 0) }
     if ctrl && key == ovel.input.KEY_TAB { return r.cycle_tab(mut host, (mods & ovel.input.MOD_SHIFT) == 0) }
     let focused = host.input.focused
     if r.writing is .Some(_) && focused == r.n.writer.box_id && r.writer_key(mut host, key, mods) { return }
-    if focused == NONE && r.form_key(mut host, key, mods) { return }
+    if r.head_key(mut host, key, mods) { return }
+    if focused == NONE && !r.head_keys && r.form_key(mut host, key, mods) { return }
     if key == ovel.input.KEY_TAB {
-        let _ = host.input.tab_focus(host.tree, (mods & ovel.input.MOD_SHIFT) != 0)
+        r.walk(mut host, (mods & ovel.input.MOD_SHIFT) != 0)
         r.by_key = true
         if host.input.focused == r.n.field.box_id { r.select_page(mut host) }
         return

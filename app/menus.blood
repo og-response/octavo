@@ -1,5 +1,5 @@
-/// The menu bar: File, Edit, View, Sign and Help, and the card that Help
-/// shows.
+/// The menu under the logo, with Edit, View, Sign and Export beside it, and
+/// the card that Help shows.
 namespace octavo_app
 
 /// What a command of a menu does.
@@ -39,8 +39,10 @@ enum Act {
     NewInitials
     Shortcuts
     About
-    /// Open a menu of the bar, from the one button of a small window.
+    /// Open the menu beside this row.
     Submenu(u64)
+    /// Go to a mode, from the one button of a narrow window.
+    Mode(u64)
 }
 
 struct Item3 {
@@ -53,25 +55,31 @@ fn cmd(act: Act, name: str, keys: str) -> Item3 { Item3 { act, name: name.clone(
 
 fn rule() -> Item3 { cmd(.Gap, "-", "") }
 
-const MENU_WORDS: [str; 5] = ["File", "Edit", "View", "Sign", "Help"]
-/// The menu that holds the other five.
-const BURGER: u64 = 5
+/// The menus: the one under the logo, those beside its rows, and the modes
+/// of a narrow window.
+const TOP_MENU: u64 = 0
+const EDIT_MENU: u64 = 1
+const VIEW_MENU: u64 = 2
+const SIGN_MENU: u64 = 3
+const EXPORT_MENU: u64 = 4
+const MODES_MENU: u64 = 5
 
 fn menu_items(which: u64) -> Vec<Item3> {
     match which {
         0 => [
             cmd(.Open, "Open…", "Ctrl+O"),
-            rule(),
             cmd(.Save, "Save", "Ctrl+S"),
             cmd(.SaveAs, "Save as…", "Ctrl+Shift+S"),
             cmd(.Extract, "Extract pages…", ""),
-            rule(),
-            cmd(.Export(.Word), "Export to Word…", ""),
-            cmd(.Export(.Slides), "Export to PowerPoint…", ""),
-            cmd(.Export(.Page), "Export page as PNG…", ""),
-            cmd(.Export(.Plain), "Export text…", ""),
-            rule(),
             cmd(.CloseTab, "Close tab", "Ctrl+W"),
+            rule(),
+            cmd(.Submenu(EDIT_MENU), "Edit", ""),
+            cmd(.Submenu(VIEW_MENU), "View", ""),
+            cmd(.Submenu(SIGN_MENU), "Sign", ""),
+            cmd(.Submenu(EXPORT_MENU), "Export", ""),
+            rule(),
+            cmd(.Shortcuts, "Keyboard shortcuts", "F1"),
+            cmd(.About, "About Octavo", ""),
             cmd(.Exit, "Exit", "Ctrl+Q"),
         ]
         1 => [
@@ -116,26 +124,20 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Put(.Date), "Today's date", ""),
             cmd(.Put(.Draw), "Draw freehand", ""),
         ]
-        5 => [
-            cmd(.Submenu(0), "File", "Alt+F"),
-            cmd(.Submenu(1), "Edit", "Alt+E"),
-            cmd(.Submenu(2), "View", "Alt+V"),
-            cmd(.Submenu(3), "Sign", "Alt+S"),
-            cmd(.Submenu(4), "Help", "Alt+H"),
+        4 => [
+            cmd(.Export(.Word), "Export to Word…", ""),
+            cmd(.Export(.Slides), "Export to PowerPoint…", ""),
+            cmd(.Export(.Page), "Export page as PNG…", ""),
+            cmd(.Export(.Plain), "Export text…", ""),
         ]
         _ => [
-            cmd(.Shortcuts, "Keyboard shortcuts", "F1"),
-            cmd(.About, "About Octavo", ""),
+            cmd(.Mode(0), "Read", ""),
+            cmd(.Mode(1), "Edit", ""),
+            cmd(.Mode(2), "Sign", ""),
+            cmd(.Mode(3), "Pages", ""),
+            cmd(.Mode(4), "Export", ""),
         ]
     }
-}
-
-const BAR_MENU_W: [f32; 6] = [272.0, 248.0, 248.0, 232.0, 232.0, 200.0]
-
-struct Top {
-    word: u32
-    text: u32
-    menu: ovel.pickers.Menu
 }
 
 /// The card of Help: 0 has the keys, 1 says what Octavo is.
@@ -148,35 +150,6 @@ struct Card {
 
 const CARD_LINES: u64 = 15
 
-fn top_words(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Vec<(u32, u32)> {
-    let out: Vec<(u32, u32)> = []
-    for i in 0..5 {
-        let word = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, 20.0, 30.0, 0, theme.text)
-        t.set_radius(word, 8.0)
-        let text = words_node(mut t, word, 0, theme.text, ovel.core.FONT_UI, 1.0)
-        out.push((word, text))
-    }
-    let burger = t.add_node(NONE, ovel.core.KIND_BUTTON, 0, 0.0, 0.0, BUTTON, BUTTON, 0, theme.text)
-    t.set_radius(burger, 8.0)
-    let lines = icon(mut t, burger, 0, I_MENU, ICON, theme.text)
-    out.push((burger, lines))
-    out
-}
-
-fn top_menus(mut t: ovel.core.Tree, theme: ovel.visual.Theme, words: [(u32, u32)]) -> Vec<Top> {
-    let out: Vec<Top> = []
-    for i in 0..6u64 {
-        let items = menu_items(i)
-        let names: Vec<str> = [c.name.clone() for c in items]
-        let keys: Vec<str> = [c.keys.clone() for c in items]
-        let menu = ovel.pickers.menu(mut t, 0, theme, names, keys, BAR_MENU_W[i])
-        for k in 0..items.len() { if items[k].act == .EraseItem || items[k].act == .DeletePages { menu.set_danger(mut t, k, true) } }
-        let (word, text) = words[i]
-        out.push(Top { word, text, menu })
-    }
-    out
-}
-
 fn card_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Card {
     let edge = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.border, 0)
     t.set_radius(edge, theme.radius + 5.0)
@@ -185,7 +158,7 @@ fn card_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Card {
     let lines: Vec<u32> = []
     for _ in 0..CARD_LINES * 2 { lines.push(note(mut t, theme.text)) }
     let shut = ovel.widgets.button(mut t, NONE, 0, theme, "Close", 84.0, 32.0).node_id
-    t.set_fg(shut, theme.accent_ink())
+    t.set_fg(shut, theme.main_ink())
     for id in [edge, back, shut] { t.set_visible(id, false) }
     for id in lines { t.set_visible(id, false) }
     Card { edge, back, lines, shut }
@@ -207,21 +180,58 @@ fn card_text(which: u8) -> Vec<(str, str)> {
         ("Actual size, width, page", "Ctrl+1, 2, 0"),
         ("Tools", "Ctrl+E"),
         ("Page thumbnails", "F4"),
-        ("Menus", "F10, arrows, Enter"),
+        ("Menu", "F10, arrows, Enter"),
         ("Move an item", "Arrows, Shift for more"),
         ("Delete an item", "Del"),
         ("Leave a tool", "Esc"),
     ]
 }
 
+/// The menu that is open.
+@derive(Copy)
+struct Drop {
+    /// The modes of a narrow window, and not the menu of the logo.
+    modes: bool
+    /// The row that the keys or the pointer are on.
+    row: u64
+    /// The menu beside a row, 0 for none, and whether the keys are in it.
+    beside: u64
+    inside: bool
+    sub: u64
+}
+
+/// A row of the open menu as it was drawn.
+@derive(Copy)
+struct DropRow {
+    place: ovel.layout.Rect
+    /// Whether it is in the menu beside.
+    beside: bool
+    row: u64
+}
+
+const DROP_W: f32 = 262.0
+const DROP_ROW: f32 = 34.0
+/// The room of a line between two groups.
+const DROP_RULE: f32 = 13.0
+const DROP_PAD: f32 = 8.0
+
+fn Reader.list_of(r: Reader, beside: bool) -> u64 {
+    let .Some(m) = r.menu else { return TOP_MENU }
+    if beside { m.beside } else if m.modes { MODES_MENU } else { TOP_MENU }
+}
+
+/// Which menu has the keys: `.None` when no menu is open.
 fn Reader.open_menu_at(r: Reader) -> Option<u64> {
-    for i in 0..r.n.tops.len() { if r.n.tops[i].menu.is_open() { return .Some(i) } }
-    .None
+    let .Some(m) = r.menu else { return .None }
+    .Some(r.list_of(m.inside))
 }
 
 fn Reader.close_menus(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.menu.close(mut host.tree)
-    for i in 0..r.n.tops.len() { r.n.tops[i].menu.close(mut host.tree) }
+    if r.menu is .Some(_) {
+        r.menu = .None
+        r.draw_menu(mut host)
+    }
 }
 
 /// Whether command `act` can be done now.
@@ -245,23 +255,50 @@ fn Reader.can(r: Reader, act: Act) -> bool {
     }
 }
 
-/// Open menu `i` of the bar under its word.
-fn Reader.open_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64) {
+/// Open a menu: the one of the logo, the modes, or a menu beside its row of
+/// the menu of the logo.
+fn Reader.open_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u64) {
     r.end_writing(mut host, true)
     r.close_menus(mut host)
     r.n.tip.hide(mut host.tree)
     r.rest = 0.0
-    let items = menu_items(i)
-    for k in 0..items.len() {
-        if items[k].act == .Gap { continue }
-        let on = r.can(items[k].act)
-        r.n.tops[i].menu.set_enabled(mut host.tree, k, on)
+    host.input.focus(NONE)
+    let modes = which == MODES_MENU
+    let m = Drop { modes, row: 0, beside: 0, inside: false, sub: 0 }
+    r.menu = .Some(m)
+    if modes {
+        m.row = r.mode_at()
+    } else {
+        let top = menu_items(TOP_MENU)
+        m.row = r.first_row(TOP_MENU)
+        if which != TOP_MENU {
+            for i in 0..top.len() { if top[i].act == .Submenu(which) { m.row = i } }
+            m.beside = which
+            m.inside = true
+            m.sub = r.first_row(which)
+        }
     }
-    let (w, h) = host.size()
-    let x = host.tree.x[r.n.tops[i].word.to_u64()]
-    // In a small window the menus open under its one button.
-    let x = if w < SMALL { host.tree.x[r.n.tops[BURGER].word.to_u64()] } else { x }
-    r.n.tops[i].menu.open_within(mut host.tree, x, BAR - 2.0, w, h)
+    r.menu = .Some(m)
+    r.draw_menu(mut host)
+}
+
+/// The first row of a menu that can be picked.
+fn Reader.first_row(r: Reader, which: u64) -> u64 {
+    let items = menu_items(which)
+    for i in 0..items.len() { if r.can(items[i].act) { return i } }
+    0
+}
+
+/// The next row from `at` that can be picked, going round.
+fn Reader.next_row(r: Reader, which: u64, at: u64, back: bool) -> u64 {
+    let items = menu_items(which)
+    let n = items.len()
+    let i = at
+    for _ in 0..n {
+        i = (i + if back { n - 1 } else { 1 }) % n
+        if r.can(items[i].act) { return i }
+    }
+    at
 }
 
 fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
@@ -304,64 +341,212 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .Shortcuts => r.show_card(mut host, 0)
         .About => r.show_card(mut host, 1)
         .Submenu(i) => r.open_menu(mut host, i)
+        .Mode(i) => r.pick_mode(mut host, i)
     }
 }
 
-fn Reader.pick_menu(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, row: u64) {
-    let items = menu_items(i)
+
+/// Do what row `row` of a menu says.
+fn Reader.take_row(mut r: Reader, mut host: ovel.host.HeadlessHost, beside: bool, row: u64) {
+    let .Some(m) = r.menu else { return }
+    let items = menu_items(r.list_of(beside))
+    if row >= items.len() || !r.can(items[row].act) { return }
+    if items[row].act is .Submenu(which) {
+        r.menu = .Some(Drop { row, beside: which, inside: true, sub: r.first_row(which), ..m })
+        return r.draw_menu(mut host)
+    }
     r.close_menus(mut host)
-    host.input.focus(NONE)
-    if row < items.len() { r.run_act(mut host, items[row].act) }
+    r.run_act(mut host, items[row].act)
 }
 
-/// A key while a menu of the bar is open: Left and Right go to the next one.
-fn Reader.bar_menu_key(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, key: u32) {
-    if i < BURGER && key == ovel.input.KEY_LEFT { return r.open_menu(mut host, (i + 4) % 5) }
-    if i < BURGER && key == ovel.input.KEY_RIGHT { return r.open_menu(mut host, (i + 1) % 5) }
-    if key == ovel.input.KEY_F1 + 9 { return r.close_menus(mut host) }
-    if r.n.tops[i].menu.on_key(mut host.tree, key) is .Some(row) { r.pick_menu(mut host, i, row) }
+/// Put the row of the menu of the logo that does `act` under the keys.
+fn Reader.menu_to(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
+    let .Some(m) = r.menu else { return }
+    let items = menu_items(TOP_MENU)
+    for i in 0..items.len() { if items[i].act == act { r.menu = .Some(Drop { row: i, ..m }) } }
+    r.draw_menu(mut host)
 }
 
-/// The word of the bar that `node` is, or is a part of.
-fn Reader.word_at(r: Reader, t: ovel.core.Tree, node: u32) -> Option<u64> {
-    if node == NONE { return .None }
-    let up = t.parents[node.to_u64()]
-    for i in 0..r.n.tops.len() { if r.n.tops[i].word == node || r.n.tops[i].word == up { return .Some(i) } }
+/// A key while a menu is open.
+fn Reader.menu_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32) {
+    let .Some(m) = r.menu else { return }
+    let which = r.list_of(m.inside)
+    let at = if m.inside { m.sub } else { m.row }
+    let items = menu_items(which)
+    let to = at
+    if key == ovel.input.KEY_F1 + 9 || key == ovel.input.KEY_TAB { return r.close_menus(mut host) }
+    if key == ovel.input.KEY_ESCAPE || key == ovel.input.KEY_LEFT {
+        if m.beside != 0 {
+            r.menu = .Some(Drop { beside: 0, inside: false, ..m })
+            return r.draw_menu(mut host)
+        }
+        if key == ovel.input.KEY_ESCAPE { r.close_menus(mut host) }
+        return
+    }
+    if key == ovel.input.KEY_RIGHT || key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE {
+        if key == ovel.input.KEY_RIGHT && !(items[at].act is .Submenu(_)) { return }
+        return r.take_row(mut host, m.inside, at)
+    }
+    if key == ovel.input.KEY_DOWN { to = r.next_row(which, at, false) }
+    if key == ovel.input.KEY_UP { to = r.next_row(which, at, true) }
+    if key == ovel.input.KEY_HOME { to = r.first_row(which) }
+    if key == ovel.input.KEY_END { to = r.next_row(which, r.first_row(which), true) }
+    // A letter goes to the next row that starts with it.
+    let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    if letter >= 'a' && letter <= 'z' {
+        let i = at
+        for _ in 0..items.len() {
+            i = r.next_row(which, i, false)
+            let name = std.bytes.of_str(items[i].name)
+            let first: u64 = if items[i].name.starts_with("× ") { 3 } else { 0 }
+            if first < name.len() && std.text.lower(items[i].name[first..first + 1]) == std.text.lower(std.text.from_utf8_lossy([letter.to_u8()])) {
+                to = i
+                break
+            }
+        }
+    }
+    if to == at { return }
+    r.menu = .Some(if m.inside { Drop { sub: to, ..m } } else { Drop { row: to, beside: 0, ..m } })
+    r.draw_menu(mut host)
+}
+
+/// The row of the open menu at a point.
+fn Reader.menu_at(r: Reader, x: f32, y: f32) -> Option<DropRow> {
+    let k = r.drop_rows.len()
+    while k > 0 {
+        k -= 1
+        if ovel.pen.holds(r.drop_rows[k].place, x, y) { return .Some(r.drop_rows[k]) }
+    }
     .None
 }
 
-/// Put the words of the bar, or in a small window its one button, and say
-/// where they end.
-fn Reader.place_words(mut r: Reader, mut host: ovel.host.HeadlessHost) -> f32 {
-    let theme = theme_of(r.dark)
-    let open = r.open_menu_at()
-    let (w, _) = host.size()
-    let small = w < SMALL
-    let cy = BAR_TOP + (BAR - 1.0) / 2.0
-    let x = 50.0
-    // A narrow row has its words closer, for the tabs.
-    let gap: f32 = if w < 840.0 { 12.0 } else { 20.0 }
-    for i in 0..5u64 {
-        let (word, text) = (r.n.tops[i].word, r.n.tops[i].text)
-        host.tree.set_visible(word, !small)
-        host.tree.set_visible(text, !small)
-        if small { continue }
-        let wide = text_box(host.tree, text, MENU_WORDS[i]).0 - 2.0 * host.tree.fonts[ovel.core.FONT_UI].pad
-        let _ = host.tree.set_rect(word, x, cy - 15.0, wide + gap, 30.0)
-        let _ = write_mid(mut host.tree, text, MENU_WORDS[i], x + (wide + gap) / 2.0, cy, wide + gap)
-        let lit = open == .Some(i)
-        host.tree.set_bg(word, if lit { chosen_tint(theme) } else { 0 })
-        host.tree.set_sheen(word, if lit { theme.sheen } else { 0 })
-        x += wide + gap + 2.0
+/// An event while a menu is open: it has the pointer and the keys.
+fn Reader.menu_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let .Some(m) = r.menu else { return }
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            host.cursor = .Default
+            let .Some(hit) = r.menu_at(x, y) else { return }
+            let items = menu_items(r.list_of(hit.beside))
+            if !r.can(items[hit.row].act) { return }
+            host.cursor = .Pointer
+            let next = if hit.beside {
+                Drop { inside: true, sub: hit.row, ..m }
+            } else if items[hit.row].act is .Submenu(which) {
+                let sub = if which == m.beside { m.sub } else { r.first_row(which) }
+                Drop { row: hit.row, beside: which, inside: false, sub, ..m }
+            } else {
+                Drop { row: hit.row, beside: 0, inside: false, ..m }
+            }
+            if next.row != m.row || next.beside != m.beside || next.inside != m.inside || next.sub != m.sub {
+                r.menu = .Some(next)
+                r.draw_menu(mut host)
+            }
+        }
+        .PointerDown { x, y, button, mods, time } => {}
+        .PointerUp { x, y, button, .. } => {
+            if button is .Left {
+                if r.menu_at(x, y) is .Some(hit) { return r.take_row(mut host, hit.beside, hit.row) }
+                let mine = r.drop_panels.any { p => ovel.pen.holds(p, x, y) }
+                if !mine { r.close_menus(mut host) }
+            }
+        }
+        .KeyDown { key, mods, .. } => {
+            let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
+            if ctrl || (mods & ovel.input.MOD_ALT) != 0 || key == ovel.input.KEY_F1 {
+                r.close_menus(mut host)
+                r.on_key(mut host, key, mods)
+            } else {
+                r.menu_key(mut host, key)
+            }
+        }
+        _ => {}
     }
-    let (burger, lines) = (r.n.tops[BURGER].word, r.n.tops[BURGER].text)
-    host.tree.set_visible(burger, small)
-    host.tree.set_visible(lines, small)
-    if !small { return x }
-    let _ = host.tree.set_rect(burger, 8.0, cy - BUTTON / 2.0, BUTTON, BUTTON)
-    host.tree.move_to(lines, 8.0 + (BUTTON - ICON) / 2.0, cy - ICON / 2.0)
-    host.tree.set_bg(burger, if open is .Some(_) { chosen_tint(theme) } else { 0 })
-    8.0 + BUTTON
+}
+
+/// How high a list of `rows` rows and `rules` lines is, with rows that fit in `room`.
+fn drop_row_h(rows: u64, rules: u64, room: f32) -> f32 {
+    ((room - 2.0 * DROP_PAD - rules.to_f32() * DROP_RULE) / rows.to_f32()).floor().min(DROP_ROW).max(18.0)
+}
+
+fn Reader.draw_menu(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.drop_rows.clear()
+    r.drop_panels.clear()
+    r.n.drop.begin()
+    if r.menu is .Some(m) {
+        let (w, h) = host.size()
+        let wide = DROP_W.min(w - 8.0)
+        let items = menu_items(r.list_of(false))
+        let x = if m.modes {
+            let at = index_of_act(r.head.spots, .Modes)
+            (if at is .Some(i) { r.head.spots[i].place.x + r.head.spots[i].place.w - wide } else { w - wide - 4.0 }).min(w - wide - 4.0).max(4.0)
+        } else { 20.0f32.min(w - wide - 4.0).max(4.0) }
+        let row_y = r.draw_list_of(mut host, items, x, BAR - 6.0, wide, false, m.row)
+        if m.beside != 0 {
+            let beside = menu_items(m.beside)
+            // Beside its row, or over the menu where the window is narrow.
+            let bx = (x + wide + 4.0).min(w - wide - 4.0).max(4.0)
+            let _ = r.draw_list_of(mut host, beside, bx, row_y - DROP_PAD, wide, true, if m.inside { m.sub } else { NO_ROW })
+        }
+    }
+    let _ = r.n.drop.end(mut host.tree)
+}
+
+const NO_ROW: u64 = 1000
+
+/// One list of rows, with its top at `y` or as much higher as it needs to fit
+/// in the window. Gives back where row `at` begins.
+fn Reader.draw_list_of(mut r: Reader, mut host: ovel.host.HeadlessHost, items: [Item3], x: f32, y: f32, wide: f32, beside: bool, at: u64) -> f32 {
+    let (_, h) = host.size()
+    let k = calm_look(r.dark)
+    let rows: u64 = 0
+    let rules: u64 = 0
+    for c in items { if c.act == .Gap { rules += 1 } else { rows += 1 } }
+    let low = if beside { h - 8.0 } else { h - y - 4.0 }
+    let row_h = drop_row_h(rows, rules, low)
+    let tall = rows.to_f32() * row_h + rules.to_f32() * DROP_RULE + 2.0 * DROP_PAD
+    let top = if beside { y.min(h - tall - 4.0).max(4.0) } else { y }
+    let panel = ovel.pen.rect(x, top, wide, tall)
+    r.drop_panels.push(panel)
+    if !r.dark {
+        r.n.drop.soft(mut host.tree, ovel.pen.rect(x - 36.0, top - 14.0, wide + 72.0, tall + 72.0), 0x14122838, 72.0)
+        r.n.drop.fill(mut host.tree, ovel.pen.inset(panel, -1.0), .{ color: 0x1412281A, radius: 19.0 })
+    }
+    r.n.drop.fill(mut host.tree, panel, .{ color: k.card, radius: 18.0, edge: if r.dark { k.line } else { 0u32 } })
+    let cy = top + DROP_PAD
+    let found = top
+    for i in 0..items.len() {
+        let c = items[i]
+        if c.act == .Gap {
+            r.n.drop.fill(mut host.tree, ovel.pen.rect(x + 20.0, cy + 6.0, wide - 40.0, 1.0), .{ color: k.line })
+            cy += DROP_RULE
+            continue
+        }
+        let place = ovel.pen.rect(x + DROP_PAD, cy, wide - 2.0 * DROP_PAD, row_h)
+        r.drop_rows.push(DropRow { place, beside, row: i })
+        let on = r.can(c.act)
+        if i == at {
+            found = cy
+            r.n.drop.fill(mut host.tree, place, .{ color: k.tray, radius: 10.0 })
+        }
+        let mid = cy + row_h / 2.0
+        let danger = c.act == .EraseItem || c.act == .DeletePages
+        let ink = if !on { faded(k.quiet, 0x80) } else if danger { k.bad } else { k.ink }
+        let keys = if c.keys.is_empty() { 0.0 } else { ovel.pen.width(host.tree, c.keys, .{ size: 12.0 }) }
+        let _ = r.n.drop.text(mut host.tree, place.x + 12.0, mid, c.name, .{ size: TEXT, color: ink, room: (place.w - 32.0 - keys).max(1.0) })
+        if keys > 0.0 { let _ = r.n.drop.text(mut host.tree, place.x + place.w - 12.0, mid, c.keys, .{ size: 12.0, color: if on { k.quiet } else { faded(k.quiet, 0x80) }, side: .Right }) }
+        if c.act is .Submenu(_) { r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + place.w - 24.0, mid - 6.5, 13.0, 13.0), I_RIGHT, 24.0, 2.0, k.quiet) }
+        // The mode that one is in has its tick.
+        if c.act is .Mode(mode) && mode == r.mode_at() { r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + place.w - 26.0, mid - 7.0, 14.0, 14.0), I_CHECK, 24.0, 2.0, k.accent) }
+        cy += row_h
+    }
+    found
+}
+
+fn index_of_act(v: [HeadSpot], act: Head) -> Option<u64> {
+    for i in 0..v.len() { if v[i].act == act { return .Some(i) } }
+    .None
 }
 
 fn Reader.show_card(mut r: Reader, mut host: ovel.host.HeadlessHost, which: u8) {

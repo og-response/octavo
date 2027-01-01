@@ -172,7 +172,7 @@ test "a search marks what it finds and goes round" {
 test "a search without a hit says so, and another theme keeps the question" {
     let h = small_window()
     let r = reading(mut h, 9)
-    r.click_on(mut h, r.n.search.node)
+    assert r.click_head(mut h, .Search)
     r.on_event(mut h, .Text("butter"))
     r.hear(mut h, .Found { what: "butter", hits: [], left: 0 })
     assert r.find.says().eq("Not found")

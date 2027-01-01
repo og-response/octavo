@@ -9,7 +9,7 @@ const LINKS_HINT: str = "Drag to add a link, or click one and press Del."
 /// Rows of words that there is room for at most.
 const INSP_LINES: u64 = 4
 /// The least that the small pictures above keep.
-const INSP_ROOM: f32 = 120.0
+const INSP_ROOM: f32 = 105.0
 
 /// What a button at the foot does.
 @derive(Copy, Eq, Show)

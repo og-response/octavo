@@ -181,7 +181,6 @@ struct Tools {
     view: u32
     rows: Vec<Row>
     /// The button over the mark that opens and closes the panel.
-    toggle: Key
     /// The tool that is open, or none while the panel is closed.
     open: Option<Tool>
     /// What the rows say now.
@@ -213,8 +212,7 @@ fn tools(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Tools {
         rows.push(Row { node, bar, icon, label, tail })
     }
     // Made with the top row, so that it lies over the mark.
-    let toggle = Key { node: NONE, icon: NONE, name: "" }
-    Tools { back_box, line, heading, hint, back, shut, view, rows, toggle, open: .None, entries: [], scroll: 0.0 }
+    Tools { back_box, line, heading, hint, back, shut, view, rows, open: .None, entries: [], scroll: 0.0 }
 }
 
 /// How wide the panel is, and 0 while it does not show.
@@ -224,13 +222,13 @@ fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     // The grid of pages has a panel of its own where there is room.
     if r.organizing { return if w >= SMALL { TOOLS } else { 0.0 } }
     if r.n.tools.open is .None { return 0.0 }
-    TOOLS.min(w - r.rail_w(host) - LEAST_VIEW).max(2.0)
+    TOOLS.min(w - LEAST_VIEW).max(2.0)
 }
 
 /// Whether the window has room for both panels and a view between them.
 fn Reader.room_for_both(r: Reader, host: ovel.host.HeadlessHost) -> bool {
     let (w, _) = host.size()
-    w - r.rail_w(host) - TOOLS - LEAST_SIDE >= LEAST_VIEW
+    w - TOOLS - LEAST_SIDE >= LEAST_VIEW
 }
 
 /// Open the panel with `tool`, or close it.
@@ -313,7 +311,7 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.tools.entries = if pages { r.page_rows() } else if on { r.entries(under) } else { [] }
     let (_, h) = host.size()
     let theme = theme_of(r.dark)
-    let left = r.rail_w(host)
+    let left = 0.0f32
     if on {
         let _ = host.tree.set_rect(r.n.tools.back_box, left, BAR, wide - 1.0, (h - BAR).max(1.0))
         let _ = host.tree.set_rect(r.n.tools.line, left + wide - 1.0, BAR, 1.0, (h - BAR).max(1.0))
