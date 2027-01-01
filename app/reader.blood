@@ -9,6 +9,8 @@ const NO_PAGE: u64 = 18446744073709551615
 /// What the reader asks of the program around it.
 @derive(Eq, Show)
 enum Wish {
+    /// The tab does not show any more.
+    Rest
     /// Ask the user for a file.
     Choose
     /// What the two buttons of a window without a title bar do, pressed by a key.

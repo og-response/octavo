@@ -15,6 +15,8 @@ struct Want {
 
 enum Ask {
     Open(str)
+    /// The tab does not show: keep only what can't be made again.
+    Rest
     /// Open a locked file.
     Unlock { path: str, password: str }
     /// Draw these, the first one first, and forget the list before. `taken`
@@ -176,6 +178,17 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         }
         .Thumbs(list) => {
             w.thumbs = [list[list.len() - 1 - i] for i in 0..list.len()]
+            .None
+        }
+        .Rest => {
+            w.list = []
+            w.done = 0
+            w.thumbs = []
+            if std.mem.replace(mut w.document, .None) is .Some(document) {
+                let kept = document
+                kept.forget_drawn()
+                w.document = .Some(kept)
+            }
             .None
         }
         .Outline => {

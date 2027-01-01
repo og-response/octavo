@@ -162,3 +162,41 @@ test "the window still closes when another tab is picked while one is written" {
     s.t.hear(mut s.screen, a, .Saved("a.pdf"))
     assert quits(s.t.take(mut s.screen))
 }
+
+fn rests(sent: [Sent]) -> u64 {
+    let n: u64 = 0
+    for s in sent { if s.wish == .Rest { n += 1 } }
+    n
+}
+
+/// What is asked for pictures of pages, by tab.
+fn drawn_for(sent: [Sent], id: u64) -> u64 {
+    let n: u64 = 0
+    for s in sent { if s.tab == id && s.wish is .Draw { list, .. } { n += list.len() } }
+    n
+}
+
+test "a tab that does not show keeps no pictures and no window, and draws again when it does" {
+    let s = shell()
+    s.opened("a.pdf", 9)
+    let (a, whole) = (s.t.list[0].id, s.screen.fb.pixels.len())
+    s.opened("b.pdf", 9)
+    assert s.t.list[0].host.fb.pixels.len() == 1 && s.screen.fb.pixels.len() == whole
+    // What comes for it while it is hidden is not kept.
+    s.changed(a, 9)
+    let sent = s.t.take(mut s.screen)
+    assert rests(sent) == 0 && drawn_for(sent, a) == 0 && s.t.list[0].host.draw_list.images.bytes_used() == 0
+    let sent = s.key(ovel.input.KEY_TAB, ovel.input.MOD_CTRL)
+    assert s.name().eq("a.pdf") && drawn_for(sent, a) > 0 && rests(sent) == 1
+    assert s.screen.fb.pixels.len() == whole && s.t.list[1].host.fb.pixels.len() == 1
+}
+
+test "a tab that does not show asks for no text of its pages" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    s.opened("b.pdf", 3)
+    let _ = s.t.take(mut s.screen)
+    s.t.list[0].reader.wishes.push(.Read([0u64]))
+    let sent = s.t.take(mut s.screen)
+    for w in sent { assert !(w.wish is .Read(_)) }
+}

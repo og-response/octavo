@@ -52,6 +52,10 @@ fn reason_of(e: pdf.Error) -> str {
 
 pub fn Document.page_count(d: Document) -> u64 { d.pages.len() }
 
+/// Give back what drawing kept for the next time: the fonts, the glyphs and
+/// the decoded pictures. The next page that is drawn reads them again.
+pub fn Document.forget_drawn(mut d: Document) { d.painter = Painter.new() }
+
 /// The bytes of the file, as they were given.
 pub fn Document.data(d: Document) -> Vec<u8> { d.file.data.clone() }
 

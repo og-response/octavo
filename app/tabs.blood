@@ -218,6 +218,9 @@ fn Tabs.select(mut t: Tabs, mut screen: ovel.host.HeadlessHost, i: u64) {
     std.mem.swap(mut screen, mut t.list[was].host)
     t.at = i
     std.mem.swap(mut screen, mut t.list[i].host)
+    t.list[was].reader.park(mut t.list[was].host)
+    // Once, as the tab is left: what it does while hidden keeps its caches.
+    if t.list[was].reader.has_pages() { t.list[was].reader.wishes.push(.Rest) }
     t.arrive(mut screen, wide, high, scale)
 }
 
@@ -227,6 +230,8 @@ fn Tabs.arrive(mut t: Tabs, mut screen: ovel.host.HeadlessHost, wide: u32, high:
     let grown = screen.spec.width != wide || screen.spec.height != high || screen.tree.scale != scale
     screen.set_scale(scale)
     screen.resize(wide, high)
+    t.list[at].reader.unpark(mut screen)
+    t.dress(mut screen)
     screen.full = true
     let dark = t.dark
     t.list[at].reader.set_dark(mut screen, dark)
@@ -252,6 +257,13 @@ fn Tabs.label(mut t: Tabs) {
     t.list[at].reader.labels = labels
 }
 
+/// Give a window the fonts of the program.
+fn Tabs.dress(t: Tabs, mut host: ovel.host.HeadlessHost) {
+    let .Some(ui) = ovel.font.Font.from_ttf(t.face.clone(), FONT_PX) else { return }
+    host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
+    set_headings(mut host.tree, t.strong.clone(), t.title_face.clone())
+}
+
 /// A new tab after the others, which shows at once.
 fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
     let host = spare_host()
@@ -260,10 +272,7 @@ fn Tabs.add(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
     host.spec.width = screen.spec.width
     host.spec.height = screen.spec.height
     host.fb = ovel.render.FrameBuffer.new(screen.spec.width, screen.spec.height, screen.spec.clear_rgba)
-    if ovel.font.Font.from_ttf(t.face.clone(), FONT_PX) is .Some(ui) {
-        host.tree.set_fonts(move ui, ovel.font.Font.bitmap())
-        set_headings(mut host.tree, t.strong.clone(), t.title_face.clone())
-    }
+    t.dress(mut host)
     let reader = Reader.new(mut host, t.dark)
     reader.recent = [e.clone() for e in t.recent]
     reader.side_off = t.list[t.at].reader.side_off
@@ -405,6 +414,7 @@ fn Tabs.hear(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move told
         t.list[i].reader.hear(mut screen, move told)
     } else {
         t.list[i].reader.hear(mut t.list[i].host, move told)
+        t.list[i].reader.park(mut t.list[i].host)
     }
     if lists && t.list[i].reader.has_pages() {
         // What was seen of the file may not hold any more.
@@ -444,6 +454,11 @@ fn Tabs.take(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Vec<Sent> {
 fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wish: Wish, mut out: Vec<Sent>) {
     let .Some(i) = t.index_of(id) else { return }
     match wish {
+        // No pictures are drawn for a tab that does not show.
+        .Draw { taken, .. } if i != t.at => out.push(Sent { tab: id, wish: .Draw { list: [], taken } })
+        // Nor is the text of its pages read: it is read when the tab shows.
+        .Read(_) if i != t.at => {}
+        .Thumbs(_) if i != t.at => out.push(Sent { tab: id, wish: .Thumbs([]) })
         .PickTab(k) => t.select(mut screen, k)
         .AtHome => {
             // It is on Home already, and its page is wanted as it was left.
