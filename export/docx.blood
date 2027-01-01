@@ -8,9 +8,9 @@ const MAX_BODY_BYTES: u64 = 134_217_728
 const MAX_WORD_SIDE: f64 = 1584.0
 const WORD_MARGIN: f64 = 36.0
 
-fn write_docx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_docx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let zip = Zip.new()
-    let size = doc.page_size(pages.next)
+    let size = doc.page_size(pages.here())
     let width = size.width.max(144.0).min(MAX_WORD_SIDE)
     let height = size.height.max(144.0).min(MAX_WORD_SIDE)
     let (text_width, text_height) = (width - WORD_MARGIN * 2.0, height - WORD_MARGIN * 2.0)
@@ -21,7 +21,7 @@ fn write_docx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
     relation(mut links, 1, "styles", "styles.xml")
     let pictures = 0u64
     let first = true
-    while pages.take(mut doc)? is .Some(page) {
+    while pages.take(mut doc, go)? is .Some(page) {
         // Each page of the PDF begins a page.
         let fresh = !first
         first = false

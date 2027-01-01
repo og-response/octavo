@@ -102,6 +102,8 @@ struct Nodes {
     move_key: Key
     style: StyleNodes
     org: OrgNodes
+    /// The pen of the Export screen.
+    out: ovel.pen.Pen<Ex>
     /// The sides of the boxes around text blocks and links.
     parts: Vec<u32>
     /// The light red over the block that is picked.
@@ -159,7 +161,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let heading = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, LITTLE)
     let other = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
     let tools = tools(mut t, theme)
-    let head = ready_pen(mut t, HEAD_NODES)
+    let head = ready_pen<Head>(mut t, HEAD_NODES)
     let motif = motif(mut t, theme)
     let say = note(mut t, theme.text)
     t.set_face(say, ovel.core.FONT_TITLE)
@@ -224,6 +226,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in writer.box_id..=writer.caret { t.set_visible(id, false) }
     let style = style_nodes(mut t, theme)
     let org = org_nodes(mut t, theme)
+    let out = ready_pen<Ex>(mut t, EXPORT_NODES)
     // Over the grid of pages, so that a save that fails is seen there too.
     let notice = notice_nodes(mut t, theme)
     let dialog = dialog_nodes(mut t, theme)
@@ -239,7 +242,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let part = confirm_nodes(mut t, theme, ["× Extract", "", "Cancel"], [104.0, 96.0, 96.0], 0)
     let menu = ovel.pickers.menu(mut t, 0, theme, MENU, MENU_KEYS, MENU_W)
     let card = card_nodes(mut t, theme)
-    let drop = ready_pen(mut t, DROP_NODES)
+    let drop = ready_pen<Head>(mut t, DROP_NODES)
     // What the tip of a part of the header hangs under.
     let tip_at = plate(mut t, 0, 0.0)
     t.set_visible(tip_at, false)
@@ -259,5 +262,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, pill, dock_lines, back, forward, field, count, smaller, zoom, larger, search, panel, glass_sign, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_card, side_back, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, glow, head, drop, tip_at }
+    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, pill, dock_lines, back, forward, field, count, smaller, zoom, larger, search, panel, glass_sign, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_card, side_back, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, out, glow, head, drop, tip_at }
 }

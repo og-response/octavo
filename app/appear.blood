@@ -74,7 +74,7 @@ fn Reader.tick_appear(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) 
     }
     if r.appear.slid < PILL_S && r.side_shows() {
         r.appear.slid += dt
-        r.place_switch(mut host, !r.organizing)
+        r.place_switch(mut host, !r.covered())
         more = true
     }
     more

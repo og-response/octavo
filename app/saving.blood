@@ -4,7 +4,8 @@ namespace octavo_app
 /// What the path that the dialog brings is wanted for.
 @derive(Eq, Show)
 enum Purpose {
-    Export { kind: Export, page: u64 }
+    /// The pages to write, or `.None` for all.
+    Export { kind: Export, pages: Option<Vec<u64>> }
     SaveAs
     Extract(Vec<u64>)
 }
@@ -24,7 +25,7 @@ fn Reader.save_path(mut r: Reader, path: str) {
     let .Some(purpose) = std.mem.replace(mut r.asking, .None) else { return }
     r.asking_before = .None
     match purpose {
-        .Export { kind, page } => r.export_to(path, kind, page)
+        .Export { kind, pages } => r.export_to(path, kind, pages)
         .SaveAs => {
             let (target, added) = with_ending(path, "pdf")
             r.saving = true

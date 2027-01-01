@@ -2,11 +2,11 @@
 namespace octavo_export
 
 /// Paragraphs with an empty line between them, and a form feed between pages.
-fn write_text(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_text(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     pages.pictures = false
     let written = 0u64
     let first = true
-    while pages.take(mut doc)? is .Some(page) {
+    while pages.take(mut doc, go)? is .Some(page) {
         let out = std.bytes.Bytes.new()
         if !first { out.push_str("\x0C") }
         first = false
@@ -21,7 +21,7 @@ fn write_text(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
 
 const HTML_STYLE: str = "body{font-family:sans-serif;max-width:48em;margin:2em auto;padding:0 1em;line-height:1.4}section+section{border-top:1px solid #ccc;margin-top:2em;padding-top:1em}img{max-width:100%;height:auto}"
 
-fn write_html(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_html(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let written = 0u64
     let out = std.bytes.Bytes.new()
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>")
@@ -29,7 +29,7 @@ fn write_html(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
     out.push_str("</title>\n<style>")
     out.push_str(HTML_STYLE)
     out.push_str("</style>\n</head>\n<body>\n")
-    while pages.take(mut doc)? is .Some(page) {
+    while pages.take(mut doc, go)? is .Some(page) {
         out.push_str("<section>\n")
         for b in page.blocks {
             if b.picture is .Some(i) {
@@ -104,16 +104,16 @@ fn push_utf16(mut out: std.bytes.Bytes, unit: u32) {
     out.push_str("?")
 }
 
-fn write_rtf(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_rtf(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let written = 0u64
     let out = std.bytes.Bytes.new()
-    let size = doc.page_size(pages.next)
+    let size = doc.page_size(pages.here())
     let (width, height) = (units(size.width.min(1584.0), 20.0), units(size.height.min(1584.0), 20.0))
     out.push_str("{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\n{\\fonttbl{\\f0\\froman Times New Roman;}{\\f1\\fswiss Arial;}{\\f2\\fmodern Courier New;}}\n")
     out.push_str("{\\stylesheet{\\s0 Normal;}{\\s1\\outlinelevel0\\b heading 1;}{\\s2\\outlinelevel1\\b heading 2;}{\\s3\\outlinelevel2\\b heading 3;}}\n")
     out.push_str("\\paperw$width\\paperh$height\\margl720\\margr720\\margt720\\margb720\n")
     let first = true
-    while pages.take(mut doc)? is .Some(page) {
+    while pages.take(mut doc, go)? is .Some(page) {
         if !first { out.push_str("\\page\n") }
         first = false
         for b in page.blocks {

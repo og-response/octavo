@@ -34,6 +34,10 @@ enum Wish {
     /// Ask where to save a file of this kind, with `name` filled in.
     AskSave { title: str, name: str, kind: str }
     Export(ExportJob)
+    /// Call off the export of this number.
+    StopExport(u64)
+    /// Open a file that was written, with the program the system has for it.
+    OpenFile(str)
     Change(Change)
     Undo
     Redo
@@ -215,6 +219,7 @@ struct Reader {
     queue: Vec<Wish>
     flying: Option<Change>
     exporting: bool
+    ex: ExportView
     /// Ctrl+S came while a save was on its way.
     save_again: bool
     /// The user asked to save before what `after` holds, or said not to.
@@ -373,6 +378,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         queue: []
         flying: .None
         exporting: false
+        ex: ExportView.new()
         save_again: false
         keeping: false
         discard: false
@@ -538,6 +544,8 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.inserting = false
     r.removed = false
     r.exported = false
+    // What is told late about an export of the last document counts no more.
+    r.ex = ExportView { number: r.ex.number, faces: std.mem.take(mut r.ex.faces), ..ExportView.new() }
     r.forget_lists()
     r.fields.clear()
     r.flatten = false
@@ -629,7 +637,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Failed { reason, .. } => { r.state = .Failed(reason) }
         .Drawn { want, picture } => r.show_picture(mut host, want, move picture)
         .Thumb { want, picture } => {
-            if r.organizing { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
+            if r.covered() { r.show_org_thumb(mut host, want, move picture) } else { r.show_thumb(mut host, want, move picture) }
         }
         // The same entries again leave the folds and the place in them.
         .Outline(entries) => { if r.outline != .Some(entries.clone()) {
@@ -642,10 +650,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Found { what, hits, left } => r.hear_found(host, what, move hits, left)
         .Copied(s) => { if !s.is_empty() { r.wishes.push(.Clip(s)) } }
-        .Exporting { done, total } => {
-                r.say(.Busy, "Exporting page ${done + 1} of $total…", .None)
-                r.done_eighths = done * 8 / std.num.max(total, 1)
-            }
+        .Exporting { done, total } => r.hear_progress(done, total)
         .Exported(result) => {
             r.exporting = false
             r.hear_export(result)

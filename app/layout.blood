@@ -10,7 +10,7 @@ const SLOW_S: f32 = 0.3
 /// Put every node where it belongs now, and ask for the pictures that are missing.
 fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     // Both panels may not stay when the window got narrow.
-    if r.side && r.n.tools.open is .Some(_) && !r.organizing && !r.room_for_both(host) {
+    if r.side && r.n.tools.open is .Some(_) && !r.covered() && !r.room_for_both(host) {
         r.drop_thumbs(mut host)
         r.side = false
     }
@@ -38,6 +38,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_style(mut host)
     r.place_foot(mut host)
     r.place_organize(mut host)
+    r.place_export(mut host)
     r.place_signing(mut host)
     r.place_dialog(mut host)
     r.place_card(mut host)
@@ -63,7 +64,7 @@ fn Reader.view_bottom(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
 /// With the column closed, the bar under the pages has its two buttons.
 fn Reader.closed_column(r: Reader, host: ovel.host.HeadlessHost) -> bool {
     let (w, _) = host.size()
-    r.has_pages() && !r.organizing && !r.side_shows() && w >= SMALL
+    r.has_pages() && !r.covered() && !r.side_shows() && w >= SMALL
 }
 
 /// What the bar under the pages has.
@@ -98,7 +99,7 @@ fn DockParts.width(d: DockParts) -> f32 {
 /// The bar under the pages: the page, the zoom, select or move, and with the
 /// column closed the buttons that open it.
 fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let on = r.has_pages() && !r.organizing
+    let on = r.has_pages() && !r.covered()
     let field_box = r.n.field.box_id
     r.n.pill.hide(mut host.tree)
     for id in [field_box, r.n.count, r.n.zoom] { host.tree.set_visible(id, on) }
@@ -402,6 +403,13 @@ fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.place_light(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32, high: f32) {
     host.tree.set_visible(id, true)
     let (w, _) = host.size()
+    let image = r.light(mut host)
+    host.tree.set_image(id, image)
+    let _ = host.tree.set_rect(id, 0.0, 0.0, w, high)
+}
+
+/// The picture of the light as it is now.
+fn Reader.light(mut r: Reader, mut host: ovel.host.HeadlessHost) -> u32 {
     let theme = theme_of(r.dark)
     let (glow, amount) = if r.exported { (0x5ACD8CFFu32, 0.42f32) } else { (0xAAAAC8FFu32, 0.2f32) }
     let key = (theme.bg.to_u64() << 32) | glow.to_u64()
@@ -411,6 +419,5 @@ fn Reader.place_light(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32, 
         r.glow_image = host.draw_list.images.add(pw, ph, move pixels)
         r.glow_of = key
     }
-    host.tree.set_image(id, r.glow_image)
-    let _ = host.tree.set_rect(id, 0.0, 0.0, w, high)
+    r.glow_image
 }

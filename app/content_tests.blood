@@ -45,7 +45,7 @@ fn pump(mut r: Reader, mut h: ovel.host.HeadlessHost, mut w: Worker) -> Vec<Wish
             }
             if ask is .Some(a) && w.take(a.clone()) is .Some(told) { r.hear(mut h, move told) }
         }
-        while !w.is_idle() { if w.go_on() is .Some(told) { r.hear(mut h, move told) } }
+        while !w.is_idle() { if w.one_step() is .Some(told) { r.hear(mut h, move told) } }
     }
     rest
 }

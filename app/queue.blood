@@ -62,6 +62,11 @@ fn pages_after(pages: [u64], by: Option<Change>) -> Vec<u64> {
     out
 }
 
+fn sorted(move pages: Vec<u64>) -> Vec<u64> {
+    pages.sort()
+    pages
+}
+
 /// Where something on `page` goes: the same page, or the nearest one.
 fn kept_page(page: u64, by: Option<Change>, last: u64) -> u64 {
     let to = if by is .Some(change) { page_after(page, change) ?? page } else { page }
@@ -150,8 +155,15 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
         }
         .Export(job) => {
             let j = job.clone()
-            // One page as a picture; the others take the whole document.
-            if job.format == .Png && !job.numbered {
+            // Chosen pages and one page as a picture follow their pages; all
+            // of them take the whole document.
+            if !job.pages.is_empty() {
+                let now = sorted(pages_after(job.pages, by))
+                if now.is_empty() { return .None }
+                j.from = now[0]
+                j.to = now[now.len() - 1] + 1
+                j.pages = now
+            } else if job.format == .Png && !job.numbered {
                 let now = pages_after([job.from], by)
                 if now.is_empty() { return .None }
                 j.from = now[0]
@@ -169,12 +181,14 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
 /// what is being typed.
 fn Reader.follow_pages(mut r: Reader, by: Option<Change>) {
     let last = r.sheets.sizes.len() - 1
+    r.ex.picked = sorted(pages_after(r.ex.picked, by))
     let waiting = std.mem.take(mut r.queue)
     for wish in waiting {
         if wish_after(wish, by, last) is .Some(now) {
             r.queue.push(now)
         } else {
             if wish is .Export(_) | .Extract { .. } { r.exporting = false }
+            if wish is .Export(_) && r.ex.out is .Running(_) { r.ex.out = .Failed("Not done: the pages changed first.") }
             r.say(.Bad, "Not done: the pages changed first.", .None)
         }
     }
@@ -185,7 +199,14 @@ fn Reader.follow_pages(mut r: Reader, by: Option<Change>) {
     if std.mem.replace(mut r.asking, .None) is .Some(purpose) {
         r.asking = .Some(match purpose {
             .Extract(pages) => Purpose.Extract(pages_after(pages, by))
-            .Export { kind, page } => Purpose.Export { kind, page: kept_page(page, by, last) }
+            .Export { kind, pages } => {
+                // Pages that are gone give way to the nearest one.
+                let now: Option<Vec<u64>> = if pages is .Some(list) {
+                    let moved = sorted(pages_after(list, by))
+                    .Some(if moved.is_empty() && !list.is_empty() { [kept_page(list[0], by, last)] } else { moved })
+                } else { .None }
+                Purpose.Export { kind, pages: now }
+            }
             .SaveAs => Purpose.SaveAs
         })
     }

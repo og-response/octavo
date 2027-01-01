@@ -63,18 +63,18 @@ test "the worker reads, finds and copies text" {
         assert w.take(.Open("three.pdf")) is .Some(.Opened { .. })
         assert w.take(.Read([2, 0])) is .None && w.take(.Find { what: "bread", from: 1 }) is .None
         // The pages that show come first.
-        let Option.Some(.Read { page: first, text }) = w.go_on() else { assert false; return }
+        let Option.Some(.Read { page: first, text }) = w.one_step() else { assert false; return }
         assert first == 2 && text.string(0, 99).eq("more bread")
-        assert w.go_on() is .Some(.Read { .. })
-        assert w.go_on() is .None && !w.is_idle()
-        let Option.Some(.Found { hits, left, .. }) = w.go_on() else { assert false; return }
+        assert w.one_step() is .Some(.Read { .. })
+        assert w.one_step() is .None && !w.is_idle()
+        let Option.Some(.Found { hits, left, .. }) = w.one_step() else { assert false; return }
         assert hits.len() == 1 && hits[0].page == 2 && left == 1
-        let Option.Some(.Found { hits: rest, left: none, .. }) = w.go_on() else { assert false; return }
+        let Option.Some(.Found { hits: rest, left: none, .. }) = w.one_step() else { assert false; return }
         assert rest.len() == 2 && none == 0 && w.is_idle()
         assert w.take(.Copy(Stretch { from: Place { page: 0, letter: 10 }, to: Place { page: 2, letter: 4 } })) is .None
         // One page at a time, so that a picture can come between.
-        assert w.go_on() is .None && w.go_on() is .None
-        let Option.Some(.Copied(s)) = w.go_on() else { assert false; return }
+        assert w.one_step() is .None && w.one_step() is .None
+        let Option.Some(.Copied(s)) = w.one_step() else { assert false; return }
         assert s.eq("bread\nnothing\nmore")
         assert w.take(.Find { what: "", from: 0 }) is .None && w.is_idle()
     }
@@ -96,14 +96,14 @@ test "small pictures and the outline come after the pages that show" {
         assert w.take(.Thumbs([want(1), want(0), want(7)])) is .None
         assert w.take(.Outline) is .None
         assert w.take(.Draw { list: [want(0)], taken: 0 }) is .None
-        assert w.go_on() is .Some(.Drawn { .. })
-        let Option.Some(.Outline(entries)) = w.go_on() else { assert false; return }
+        assert w.one_step() is .Some(.Drawn { .. })
+        let Option.Some(.Outline(entries)) = w.one_step() else { assert false; return }
         assert entries.len() == 1 && entries[0].page == .Some(1)
-        let Option.Some(.Thumb { want: first, .. }) = w.go_on() else { assert false; return }
+        let Option.Some(.Thumb { want: first, .. }) = w.one_step() else { assert false; return }
         assert first == want(1)
-        let Option.Some(.Thumb { want: next, .. }) = w.go_on() else { assert false; return }
+        let Option.Some(.Thumb { want: next, .. }) = w.one_step() else { assert false; return }
         assert next == want(0) && !w.is_idle()
         // There is no eighth page.
-        assert w.go_on() is .None && w.is_idle()
+        assert w.one_step() is .None && w.is_idle()
     }
 }

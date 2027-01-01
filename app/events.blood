@@ -48,6 +48,7 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
     }
     if is_input(e) && r.header_event(mut host, e) { return r.settle(mut host) }
     if r.organizing && is_input(e) && r.organize_event(mut host, e) { return r.settle(mut host) }
+    if r.export_shows() && is_input(e) && r.export_event(mut host, e) { return r.settle(mut host) }
     match e {
         .PointerMove { x, y } => {
             match host.input.pointer_move(host.tree, x, y) {
@@ -507,6 +508,7 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     let focused = host.input.focused
     if r.writing is .Some(_) && focused == r.n.writer.box_id && r.writer_key(mut host, key, mods) { return }
     if r.head_key(mut host, key, mods) { return }
+    if r.export_shows() && r.export_key(mut host, key, mods) { return }
     if focused == NONE && !r.head_keys && r.form_key(mut host, key, mods) { return }
     if key == ovel.input.KEY_TAB {
         r.walk(mut host, (mods & ovel.input.MOD_SHIFT) != 0)
@@ -522,7 +524,10 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
     if focused == r.n.field.box_id && r.field_key(mut host, key, mods) { return }
     if focused == r.n.query.box_id && r.query_key(mut host, key, mods) { return }
     if key == KEY_F3 { return r.step_hit(host, (mods & ovel.input.MOD_SHIFT) == 0) }
-    if key == KEY_F4 && mods == 0 { return r.toggle_side(mut host) }
+    if key == KEY_F4 && mods == 0 {
+        r.leave_organize(mut host, .None)
+        return r.toggle_side(mut host)
+    }
     if key == ovel.input.KEY_DELETE && focused == r.n.grid.view() { return r.delete_pages() }
     if focused == NONE && r.content_key(mut host, key, mods) { return }
     if r.picked != 0 && focused == NONE && r.item_key(key, mods) { return }

@@ -35,10 +35,10 @@ struct Page {
 }
 
 /// The pages of an export, one after the other.
-@derive(Copy)
 struct Pages {
+    list: Vec<u64>
+    /// How many of them are taken.
     next: u64
-    to: u64
     /// The em of most of the text, which headings stand above.
     body: f64
     picture_pixels: u64
@@ -57,20 +57,20 @@ const OPEN_BLOCKS: u64 = 32
 /// Blocks of one page that are put in order. More stay as the page draws them.
 const MAX_ORDERED: u64 = 1500
 
-fn Pages.new(mut doc: octavo.Document, from: u64, to: u64) -> Pages needs { octavo.SystemFonts } {
+fn Pages.new(mut doc: octavo.Document, move list: Vec<u64>) -> Pages needs { octavo.SystemFonts } {
     // Letters of each size, in half points.
     let counts: Map<u32, u64> = Map.new()
-    let step = std.num.max((to - from) / SAMPLE_PAGES, 1)
-    let i = from
-    while i < to {
-        let c = doc.read_content(i, 0)
+    let step = std.num.max(list.len() / SAMPLE_PAGES, 1)
+    let k = 0u64
+    while k < list.len() {
+        let c = doc.read_content(list[k], 0)
         for r in 0..c.styles.len() {
             let end = if r + 1 < c.styles.len() { c.styles[r + 1].from } else { c.text.letters.len() }
             let size = (c.styles[r].style.size * 2.0).round().to_u32()
             let n = (counts.lookup(size) ?? 0) + std.num.max(end, c.styles[r].from) - c.styles[r].from
             counts.insert(size, n)
         }
-        i += step
+        k += step
     }
     let best = 0u32
     let most = 0u64
@@ -81,15 +81,17 @@ fn Pages.new(mut doc: octavo.Document, from: u64, to: u64) -> Pages needs { octa
         }
     }
     let body = if best == 0 { 11.0 } else { best.to_f64() / 2.0 }
-    Pages { next: from, to, body, picture_pixels: MAX_PICTURE_PIXELS, letters: 0, left_out: false, pictures: true, rows: true }
+    Pages { list, next: 0, body, picture_pixels: MAX_PICTURE_PIXELS, letters: 0, left_out: false, pictures: true, rows: true }
 }
 
 /// The next page, `.None` after the last one.
-fn Pages.take(mut p: Pages, mut doc: octavo.Document) -> Option<Page> needs { octavo.SystemFonts } fails { Failed } {
-    if p.next >= p.to { return .None }
+fn Pages.take(mut p: Pages, mut doc: octavo.Document, go: u64 -> bool) -> Option<Page> needs { octavo.SystemFonts } fails { Failed } {
+    if p.next >= p.list.len() { return .None }
+    if !go(p.next) { fail Failed { reason: STOPPED } }
     let budget = if p.pictures { std.num.min(p.picture_pixels, MAX_PICTURE_PIXELS_OF_PAGE) } else { 0 }
-    let size = doc.page_size(p.next)
-    let content = doc.read_content(p.next, budget)
+    let at = p.list[p.next]
+    let size = doc.page_size(at)
+    let content = doc.read_content(at, budget)
     p.next += 1
     p.letters += content.text.letters.len()
     if p.letters > MAX_ALL_LETTERS { fail Failed { reason: "the pages hold too much text, export fewer of them" } }
@@ -117,6 +119,9 @@ fn Pages.take(mut p: Pages, mut doc: octavo.Document) -> Option<Page> needs { oc
     }
     .Some(Page { size, blocks: ordered, pictures })
 }
+
+/// The number of the page that `take` gives next.
+fn Pages.here(p: Pages) -> u64 { p.list[std.num.min(p.next, p.list.len() - 1)] }
 
 /// The letters of a page cut into lines, and lines cut where room as wide as
 /// some letters stands between two of them, as between two columns.

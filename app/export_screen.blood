@@ -1,0 +1,649 @@
+/// The Export screen, drawn with a pen over the whole window below the header:
+/// what is written, said large, the formats at the left and the pages at the
+/// right. A small window has them below each other and scrolls.
+namespace octavo_app
+
+/// What a press on the screen means.
+@derive(Copy, Eq, Show)
+enum Ex {
+    Format(u64)
+    /// All pages, this one, or the chosen ones.
+    Which(u64)
+    /// The pages as one stop of Tab, for the keys.
+    Grid
+    Page(u64)
+    Go
+    Cancel
+    Show
+    Open
+}
+
+/// Nodes that the screen takes, made before what must lie over it.
+const EXPORT_NODES: u64 = 760
+
+const HERO_PX: f32 = 52.0
+const PAGE_W: f32 = 96.0
+const PAGE_H: f32 = 136.0
+const PAGE_PITCH: f32 = 168.0
+/// A window smaller than this has the two cards below each other.
+const ONE_COLUMN_W: f32 = 760.0
+const ONE_COLUMN_H: f32 = 600.0
+
+const IDLE_WORDS: [str; 6] = ["Export to Word", "Export to PowerPoint", "Export as pictures", "Export as a web page", "Export as rich text", "Export as plain text"]
+const READY_WORDS: [str; 6] = ["Ready in Word", "Ready in PowerPoint", "Pictures ready", "Web page ready", "Rich text ready", "Plain text ready"]
+const FORMAT_ENDINGS: [str; 6] = [".docx", ".pptx", ".png", ".html", ".rtf", ".txt"]
+const TILE_TOPS: [u32; 6] = [0x6E9BFFFF, 0xFFA25CFF, 0x46CBD0FF, 0xB08CFFFF, 0xF4576FFF, 0x85858FFF]
+const TILE_LOWS: [u32; 6] = [0x2F5FE6FF, 0xDF6212FF, 0x128A93FF, 0x7443E0FF, 0xCF1637FF, 0x4A4A54FF]
+/// The drawings on the tiles. Word has its letter instead.
+const TILE_SIGNS: [str; 6] = [
+    ""
+    "M4 5h16v11H4z M12 16v4 M8 20h8"
+    "M4 5h16v14H4z M7 16l4-4 3 3 2-2 3 3 M9 9h0.01"
+    "M9 8l-5 4 5 4 M15 8l5 4-5 4"
+    "M6 6h12 M12 6v13 M9 19h6"
+    "M5 7h14 M5 12h14 M5 17h9"
+]
+
+const GO: ovel.calm.ButtonLook = .{ kind: .Main, pad: 30.0 }
+const ASIDE: ovel.calm.ButtonLook = .{ kind: .Quiet }
+
+/// Where the parts of the screen stand.
+@derive(Copy)
+struct ExportPlan {
+    one_column: bool
+    /// The middle of the lines over the cards, and of the buttons.
+    above: f32
+    big: f32
+    line: f32
+    buttons: f32
+    big_size: f32
+    formats: ovel.layout.Rect
+    pages: ovel.layout.Rect
+    /// The switch stands below the title of the pages, for want of room.
+    low_switch: bool
+    /// The height of all of it, from the header down.
+    tall: f32
+}
+
+const SWITCH: ovel.calm.SegmentsLook = .{ on_card: true }
+
+/// Where the grid begins below the top of its card.
+fn grid_drop(low_switch: bool) -> f32 { if low_switch { 118.0 } else { 70.0 } }
+
+/// How many pages a row of the grid `w` wide has.
+fn grid_cols(w: f32) -> u64 { std.num.min(std.num.max((w / 128.0).floor().to_u64(), 2), 8) }
+
+fn Reader.export_plan(r: Reader, host: ovel.host.HeadlessHost) -> ExportPlan {
+    let (w, h) = host.size()
+    let names: [str] = r.which_names()
+    let switch_w = ovel.calm.segments_width_as(host.tree, names, SWITCH)
+    if w >= ONE_COLUMN_W && h >= ONE_COLUMN_H {
+        let high = h >= 700.0
+        let top: f32 = if h >= 740.0 { 290.0 } else if high { 272.0 } else { 236.0 }
+        let left = (w * 0.36).min(400.0).floor()
+        let formats = ovel.pen.rect(24.0, top, left, h - top - 20.0)
+        let pages = ovel.pen.rect(24.0 + left + 16.0, top, w - left - 64.0, h - top - 20.0)
+        let low_switch = pages.w < switch_w + 190.0
+        return ExportPlan {
+            one_column: false
+            above: if high { 91.0 } else { 82.0 }
+            big: if high { 131.0 } else { 116.0 }
+            line: if high { 173.0 } else { 152.0 }
+            buttons: if high { 218.0 } else { 194.0 }
+            big_size: if high { HERO_PX } else { 40.0 }
+            formats, pages, low_switch, tall: h - BAR
+        }
+    }
+    // One column, which scrolls as a whole.
+    let top = BAR - r.ex.scroll
+    let formats = ovel.pen.rect(12.0, top + 172.0, w - 24.0, 62.0 + FORMATS.to_f32() * 52.0)
+    let low_switch = formats.w < switch_w + 190.0
+    let cols = grid_cols(formats.w - 32.0)
+    let rows = (r.sheets.sizes.len() + cols - 1) / cols
+    let pages = ovel.pen.rect(12.0, formats.y + formats.h + 12.0, w - 24.0, grid_drop(low_switch) + rows.to_f32() * PAGE_PITCH + 8.0)
+    ExportPlan {
+        one_column: true
+        above: top + 18.0
+        big: top + 50.0
+        line: top + 84.0
+        buttons: top + 132.0
+        big_size: 30.0
+        formats, pages, low_switch
+        tall: pages.y + pages.h + 12.0 - top
+    }
+}
+
+fn Reader.which_names(r: Reader) -> [str; 3] { ["All ${r.sheets.sizes.len()}", "This one", "Choose…"] }
+
+fn pages_word(n: u64) -> str { if n == 1 { "1 page" } else { "$n pages" } }
+
+fn Reader.place_export(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.export_shows() {
+        if !r.ex.stops.is_empty() {
+            r.n.out.begin()
+            let _ = r.n.out.end(mut host.tree)
+            r.ex.stops.clear()
+        }
+        return
+    }
+    // What lies under the pointer may be another thing once it is drawn.
+    if r.draw_export(mut host) { let _ = r.draw_export(mut host) }
+}
+
+fn Reader.draw_export(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
+    if r.ex.faces.is_empty() {
+        for i in 0..FORMATS {
+            let (pw, ph, pixels) = ovel.calm.slope_picture(TILE_TOPS[i], TILE_LOWS[i])
+            r.ex.faces.push(host.draw_list.images.add(pw, ph, move pixels))
+        }
+    }
+    let (w, h) = host.size()
+    let plan = r.export_plan(host)
+    let most = (plan.tall - (h - BAR)).max(0.0)
+    if plan.one_column && r.ex.scroll > most {
+        r.ex.scroll = most
+        return r.draw_export(mut host)
+    }
+    let k = calm_look(r.dark)
+    let light = r.light(mut host)
+    r.ex.stops.clear()
+    r.n.out.begin()
+    let below = ovel.pen.rect(0.0, BAR, w.max(1.0), (h - BAR).max(1.0))
+    r.n.out.clip_to(mut host.tree, below)
+    r.n.out.fill(mut host.tree, below, .{ color: k.ground })
+    r.n.out.picture(mut host.tree, ovel.pen.rect(0.0, 0.0, w, GLOW_H), light, 0.0)
+    r.draw_export_head(mut host, k, plan, w)
+    r.draw_formats(mut host, k, plan.formats)
+    r.draw_pages(mut host, k, plan)
+    if plan.one_column && most > 0.0 {
+        let high = h - BAR
+        let thumb = (high * high / plan.tall).max(32.0)
+        r.n.out.fill(mut host.tree, ovel.pen.rect(w - 8.0, BAR + r.ex.scroll / most * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+    }
+    r.n.out.unclip()
+    r.n.out.end(mut host.tree)
+}
+
+/// The two parts of the line under the large words, in the middle.
+fn Reader.export_line(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, y: f32, w: f32, first: str, rest: str) {
+    let a: ovel.pen.Type = ovel.calm.strong(k.ink)
+    let b: ovel.pen.Type = ovel.calm.plain(k.quiet)
+    let tail = if first.is_empty() || rest.is_empty() { rest.clone() } else { " · $rest" }
+    let room = (w - 32.0).max(1.0)
+    let m = ovel.pen.width(host.tree, tail, b).min(room * 0.6)
+    let name = middle_name(host.tree, first, a, room - m)
+    let n = ovel.pen.width(host.tree, name, a)
+    let at = (w - n - m) / 2.0
+    let _ = r.n.out.text(mut host.tree, at, y, name, a)
+    let _ = r.n.out.text(mut host.tree, at + n, y, tail, ovel.pen.Type { room: m + 1.0, ..b })
+}
+
+/// `s`, or its two ends round an ellipsis where it would pass `room`.
+fn middle_name(t: ovel.core.Tree, s: str, how: ovel.pen.Type, room: f32) -> str {
+    if ovel.pen.width(t, s, how) <= room { return s.clone() }
+    let keep = s.len().saturating_sub(2)
+    while keep > 4 {
+        let tail = std.num.min(keep / 2, 10)
+        let cut = "${s[0..s.floor_char_boundary(keep - tail)]}…${s[s.floor_char_boundary(s.len() - tail)..s.len()]}"
+        if ovel.pen.width(t, cut, how) <= room { return cut }
+        keep -= 1
+    }
+    "…"
+}
+
+/// A button of the screen, which Tab finds.
+fn Reader.export_button(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, x: f32, mid: f32, label: str, act: Ex, how: ovel.calm.ButtonLook) -> f32 {
+    let wide = ovel.calm.button(mut r.n.out, mut host.tree, k, x, mid, label, "", act, how)
+    if !how.off { r.ex.stops.push((act, mid - 24.0, mid + 24.0)) }
+    wide
+}
+
+/// The large words, and the two parts of the line under them.
+fn Reader.export_words(r: Reader) -> (str, str, str) {
+    let count = r.export_count()
+    match r.ex.out {
+        .Idle => {
+            let format = r.ex.format
+            let file = if format == PICTURES && count > 1 { "$count pictures" } else if format == PICTURES && r.chosen_pages() is .Some(list) && list.len() == 1 { "${stem_of(r.name)}-page-${list[0] + 1}.png" } else { "${stem_of(r.name)}${FORMAT_ENDINGS[format]}" }
+            if count == 0 { (IDLE_WORDS[format].clone(), "", "Pick a page at the right") } else { (IDLE_WORDS[format].clone(), file, pages_word(count)) }
+        }
+        .Running(at) => {
+            let said = if at.stopping { "Cancelling" } else if at.done < at.total { "page ${at.done + 1} of ${at.total}" } else { "Finishing the file" }
+            ("Exporting…", if at.format == PICTURES && at.total > 1 { "${at.total} pictures" } else { name_of(at.first) }, said)
+        }
+        .Ready(done) => {
+            let words = if done.format == PICTURES && done.files == 1 { "Picture ready" } else { READY_WORDS[done.format].clone() }
+            let file = if done.files > 1 { "${name_of(done.first)} and ${done.files - 1} more" } else { name_of(done.first) }
+            let folder = if folder_of(done.first) is .Some(f) { name_of(f) } else { "" }
+            let rest = if folder.is_empty() { pages_word(done.pages) } else { "${pages_word(done.pages)} · $folder" }
+            (words, file, if done.left_out { "$rest · some pictures are missing" } else { rest })
+        }
+        .Failed(reason) => ("Not exported", "", reason.clone())
+    }
+}
+
+fn Reader.draw_export_head(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, plan: ExportPlan, w: f32) {
+    let room = (w - 32.0).max(1.0)
+    let cx = w / 2.0
+    let _ = r.n.out.text(mut host.tree, cx, plan.above, ovel.calm.one_line(r.name), .{ color: k.quiet, side: .Center, room })
+    let count = r.export_count()
+    let (big, first, rest) = r.export_words()
+    let how = ovel.pen.Type { face: ovel.core.FONT_TITLE, size: plan.big_size, color: k.ink, side: .Center, track: -0.035, room: room + 1.0 }
+    let wide = ovel.pen.width(host.tree, big, how)
+    let size = if wide > room { plan.big_size * room / wide * 0.998 } else { plan.big_size }
+    let _ = r.n.out.text(mut host.tree, cx, plan.big, big, ovel.pen.Type { size, ..how })
+    if r.ex.out is .Failed(_) {
+        // Orange with a sign: it went wrong.
+        let how = ovel.calm.plain(k.bad)
+        let n = ovel.pen.width(host.tree, rest, how).min(room - 24.0)
+        r.n.out.icon(mut host.tree, ovel.pen.rect(cx - n / 2.0 - 20.0, plan.line - 8.0, 16.0, 16.0), I_WARN, 24.0, 2.0, k.bad)
+        let _ = r.n.out.text(mut host.tree, cx - n / 2.0 + 4.0, plan.line, rest, ovel.pen.Type { room: n + 1.0, ..how })
+    } else {
+        r.export_line(mut host, k, plan.line, w, first, rest)
+    }
+
+    let mid = plan.buttons
+    match r.ex.out {
+        .Idle | .Failed(_) => {
+            let label = if r.ex.out is .Idle { "Export…" } else { "Try again" }
+            let how = ovel.calm.ButtonLook { off: count == 0 || r.exporting, ..GO }
+            let wide = ovel.calm.button_width(host.tree, label, "", how)
+            let _ = r.export_button(mut host, k, cx - wide / 2.0, mid, label, .Go, how)
+        }
+        .Running(at) => {
+            let part = at.done.to_f32() / std.num.max(at.total, 1).to_f32()
+            let how = ovel.calm.ButtonLook { off: at.stopping, ..ASIDE }
+            let button = ovel.calm.button_width(host.tree, "Cancel", "", how)
+            let bar = (room - button - 20.0).min(220.0).max(1.0)
+            let x = cx - (bar + 20.0 + button) / 2.0
+            r.n.out.fill(mut host.tree, ovel.pen.rect(x, mid - 3.0, bar, 6.0), .{ color: k.track, radius: 3.0 })
+            if part > 0.0 { r.n.out.fill(mut host.tree, ovel.pen.rect(x, mid - 3.0, (bar * part).max(6.0), 6.0), .{ color: k.accent, radius: 3.0 }) }
+            let _ = r.export_button(mut host, k, x + bar + 20.0, mid, "Cancel", .Cancel, how)
+        }
+        .Ready(done) => {
+            let folder = ovel.calm.ButtonLook { off: folder_of(done.first) is .None, ..ASIDE }
+            let a = ovel.calm.button_width(host.tree, "Show in folder", "", folder)
+            let b = ovel.calm.button_width(host.tree, "Open", "", GO)
+            let x = cx - (a + 10.0 + b) / 2.0
+            let _ = r.export_button(mut host, k, x, mid, "Show in folder", .Show, folder)
+            let _ = r.export_button(mut host, k, x + a + 10.0, mid, "Open", .Open, GO)
+        }
+    }
+}
+
+fn Reader.draw_formats(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, card: ovel.layout.Rect) {
+    ovel.calm.card(mut r.n.out, mut host.tree, k, card)
+    let _ = r.n.out.text(mut host.tree, card.x + 20.0, card.y + 28.0, "Export to", ovel.calm.strong(k.ink))
+    let pitch = ((card.h - 62.0) / FORMATS.to_f32()).min(58.0).max(30.0)
+    let side = (pitch - 10.0).min(42.0)
+    for i in 0..FORMATS {
+        let row = ovel.pen.rect(card.x + 8.0, card.y + 52.0 + i.to_f32() * pitch, card.w - 16.0, pitch - 4.0)
+        let act = Ex.Format(i)
+        let chosen = r.ex.format == i
+        let mid = row.y + row.h / 2.0
+        let fill = if chosen { chosen_tint(theme_of(r.dark)) } else if r.n.out.is_hot(act) { k.hover } else { 0 }
+        if fill != 0 { r.n.out.fill(mut host.tree, row, .{ color: fill, radius: 16.0 }) }
+        if r.n.out.is_ringed(act) { head_ring<Ex>(mut r.n.out, mut host.tree, row, 16.0, k.accent) }
+        let tile = ovel.pen.rect(row.x + 10.0, mid - side / 2.0, side, side)
+        r.n.out.picture(mut host.tree, tile, r.ex.faces[i], side * 0.28)
+        if TILE_SIGNS[i].is_empty() {
+            let _ = r.n.out.text(mut host.tree, tile.x + side / 2.0, mid, "W", .{ face: ovel.core.FONT_STRONG, size: side * 0.4, color: 0xFFFFFFFF, side: .Center })
+        } else {
+            r.n.out.icon(mut host.tree, ovel.pen.inset(tile, side * 0.24), TILE_SIGNS[i], 24.0, 2.2, 0xFFFFFFFF)
+        }
+        let right = row.x + row.w - 10.0
+        let ready = match r.ex.out {
+            .Ready(done) => done.format == i
+            _ => false
+        }
+        let writes = match r.ex.out {
+            .Running(at) => at.format == i
+            _ => false
+        }
+        let taken: f32 = 90.0
+        let _ = r.n.out.text(mut host.tree, tile.x + side + 14.0, mid, FORMAT_NAMES[i], ovel.pen.Type { room: (right - tile.x - side - 14.0 - taken).max(1.0), ..ovel.calm.strong(k.ink) })
+        if ready {
+            let how: ovel.pen.Type = ovel.calm.strong(k.ink)
+            let n = ovel.pen.width(host.tree, "Ready", how)
+            let _ = r.n.out.text(mut host.tree, right - n, mid, "Ready", how)
+            ovel.calm.badge(mut r.n.out, mut host.tree, k, right - n - 16.0, mid, .Good)
+        } else {
+            let says = if writes { "Writing…" } else { FORMAT_ENDINGS[i].clone() }
+            let _ = r.n.out.text(mut host.tree, right, mid, says, ovel.pen.Type { side: .Right, ..ovel.calm.small(k.quiet) })
+        }
+        r.n.out.spot(row, act, FORMAT_NAMES[i])
+        r.ex.stops.push((act, row.y, row.y + row.h))
+    }
+}
+
+fn Reader.draw_pages(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, plan: ExportPlan) {
+    let card = plan.pages
+    ovel.calm.card(mut r.n.out, mut host.tree, k, card)
+    let names: [str] = r.which_names()
+    let switch_w = ovel.calm.segments_width_as(host.tree, names, SWITCH)
+    let _ = r.n.out.text(mut host.tree, card.x + 20.0, card.y + 34.0, "Pages", ovel.calm.strong(k.ink))
+    if r.ex.pick == .Chosen {
+        let from = card.x + 30.0 + ovel.pen.width(host.tree, "Pages", ovel.calm.strong(k.ink))
+        let room = card.x + card.w - 20.0 - from - if plan.low_switch { 0.0 } else { switch_w + 10.0 }
+        let _ = r.n.out.text(mut host.tree, from, card.y + 34.0, "${r.export_count()} of ${r.sheets.sizes.len()} picked", ovel.pen.Type { room: room.max(1.0), ..ovel.calm.small(k.quiet) })
+    }
+    let on: u64 = match r.ex.pick { .All => 0, .This => 1, .Chosen => 2 }
+    let sx = if plan.low_switch { card.x + 16.0 } else { card.x + card.w - 16.0 - switch_w }
+    let sy = card.y + if plan.low_switch { 82.0 } else { 34.0 }
+    let how = ovel.calm.SegmentsLook { room: card.w - 32.0, ..SWITCH }
+    let acts: [Ex] = [.Which(0), .Which(1), .Which(2)]
+    let _ = ovel.calm.segments_as(mut r.n.out, mut host.tree, k, sx, sy, names, .Some(on), acts, how)
+    for i in 0..3u64 { r.ex.stops.push((acts[i], sy - 22.0, sy + 22.0)) }
+
+    let (_, h) = host.size()
+    let top = card.y + grid_drop(plan.low_switch)
+    let high = if plan.one_column { card.y + card.h - top } else { (card.y + card.h - 8.0 - top).max(1.0) }
+    let area = ovel.pen.rect(card.x + 16.0, top, card.w - 32.0, high.max(1.0))
+    let count = r.sheets.sizes.len()
+    let cols = grid_cols(area.w)
+    let rows = (count + cols - 1) / cols
+    let apart = area.w / cols.to_f32()
+    r.ex.at = std.num.min(r.ex.at, count - 1)
+    let most = if plan.one_column { 0.0 } else { (rows.to_f32() * PAGE_PITCH - area.h).max(0.0) }
+    let scroll = if plan.one_column { 0.0 } else { r.ex.scroll.min(most).max(0.0) }
+    if !plan.one_column { r.ex.scroll = scroll }
+    r.ex.cols = cols
+    r.ex.grid_top = area.y - scroll
+    r.ex.view_top = if plan.one_column { BAR } else { area.y }
+    r.ex.view_foot = if plan.one_column { h } else { area.y + area.h }
+
+    // The part of the grid that is seen has its pictures.
+    let seen_top = area.y.max(BAR)
+    let seen_foot = (area.y + area.h).min(h)
+    let first = std.num.min(((seen_top - area.y + scroll) / PAGE_PITCH).max(0.0).floor().to_u64() * cols, count)
+    let last = if seen_foot <= seen_top { first } else { std.num.min(count, ((seen_foot - area.y + scroll) / PAGE_PITCH).ceil().to_u64() * cols) }
+    let last = std.num.min(last, first + 48)
+    let box_w = (apart - 20.0).min(PAGE_W).max(8.0)
+    let images = r.export_thumbs(mut host, first, last, box_w)
+
+    // The keys take the pages as one stop.
+    if r.n.out.is_ringed(.Grid) && rows == 0 { head_ring<Ex>(mut r.n.out, mut host.tree, area, 12.0, k.accent) }
+    r.n.out.spot_as(area, .Grid, "Pages", .Default, true)
+    r.ex.stops.push((.Grid, area.y, (area.y + area.h).min(area.y + PAGE_PITCH)))
+    r.n.out.clip_to(mut host.tree, area)
+    let keys = r.n.out.is_ringed(.Grid)
+    let border: u32 = if r.dark { 0x44444CFF } else { 0xD6D5DEFF }
+    for page in first..last {
+        let mid = area.x + (page % cols).to_f32() * apart + apart / 2.0
+        let cell = area.y + (page / cols).to_f32() * PAGE_PITCH - scroll
+        let size = r.sheets.sizes[page]
+        let fit = (box_w.to_f64() / size.width).min(PAGE_H.to_f64() / size.height)
+        let (pw, ph) = ((size.width * fit).to_f32().max(2.0), (size.height * fit).to_f32().max(2.0))
+        let paper = ovel.pen.rect((mid - pw / 2.0).round(), (cell + 8.0 + (PAGE_H - ph) / 2.0).round(), pw.round(), ph.round())
+        let marked = (r.ex.pick == .Chosen && r.ex.picked.contains(page)) || (r.ex.pick == .This && page == r.at)
+        if marked {
+            r.n.out.fill(mut host.tree, ovel.pen.inset(paper, -4.0), .{ color: k.accent, radius: 12.0 })
+            r.n.out.fill(mut host.tree, ovel.pen.inset(paper, -2.0), .{ color: k.card, radius: 10.0 })
+        } else {
+            r.n.out.fill(mut host.tree, ovel.pen.inset(paper, -1.0), .{ color: border, radius: 9.0 })
+        }
+        if keys && page == r.ex.at { head_ring<Ex>(mut r.n.out, mut host.tree, ovel.pen.inset(paper, -5.0), 12.0, k.ink) }
+        r.n.out.fill(mut host.tree, paper, .{ color: 0xFFFFFFFF, radius: 8.0 })
+        let image = images[page - first]
+        if image != ovel.image.NO_IMAGE { r.n.out.picture(mut host.tree, paper, image, 8.0) }
+        if marked {
+            let badge = ovel.pen.rect(paper.x + paper.w - 26.0, paper.y + 6.0, 20.0, 20.0)
+            r.n.out.fill(mut host.tree, badge, .{ color: k.accent, radius: 10.0 })
+            r.n.out.icon(mut host.tree, ovel.pen.inset(badge, 3.0), I_CHECK, 24.0, 2.8, theme_of(r.dark).accent_ink())
+        }
+        let _ = r.n.out.text(mut host.tree, mid, cell + PAGE_H + 20.0, "${page + 1}", .{ face: if marked { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI }, size: 13.0, color: if marked { k.ink } else { k.quiet }, side: .Center })
+        r.n.out.spot_as(ovel.pen.rect(mid - apart / 2.0 + 4.0, cell + 4.0, apart - 8.0, PAGE_PITCH - 8.0), .Page(page), "Page ${page + 1}", .Pointer, false)
+    }
+    r.n.out.unclip()
+    if most > 0.0 {
+        let thumb = (area.h * area.h / (most + area.h)).max(24.0)
+        r.n.out.fill(mut host.tree, ovel.pen.rect(card.x + card.w - 10.0, area.y + scroll / most * (area.h - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+    }
+}
+
+/// Ask for the pictures of the pages from `first` to before `last` in boxes
+/// `box_w` wide, and let go of the others. Gives the ones that are there.
+fn Reader.export_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost, first: u64, last: u64, box_w: f32) -> Vec<u32> {
+    let kept: Vec<Thumb> = []
+    for t in r.thumbs {
+        if t.page < first || t.page >= last { let _ = host.draw_list.images.remove(t.image) } else { kept.push(t) }
+    }
+    r.thumbs = kept
+    let px = host.tree.zoom.to_f64()
+    let wants: Vec<Want> = []
+    let out: Vec<u32> = []
+    for page in first..last {
+        let size = r.sheets.sizes[page]
+        let scale = (box_w.to_f64() / size.width).min(PAGE_H.to_f64() / size.height) * px
+        let want = Want { page, scale, part: size.whole(scale), stamp: r.stamp }
+        let image = ovel.image.NO_IMAGE
+        let fresh = false
+        for t in r.thumbs {
+            if t.page == page {
+                image = t.image
+                fresh = t.want == want
+            }
+        }
+        out.push(image)
+        if !fresh { wants.push(want) }
+    }
+    if wants != r.thumbs_asked {
+        r.wishes.push(.Thumbs(wants.clone()))
+        r.thumbs_asked = wants
+    }
+    out
+}
+
+/// The keys leave the screen's parts.
+fn Reader.blur_export(mut r: Reader) {
+    let _ = r.n.out.point(.None)
+    let _ = r.n.out.press()
+    let _ = r.n.out.release()
+}
+
+/// Tab goes through the screen, and from its ends to the header.
+fn Reader.walk_export(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
+    let n = r.ex.stops.len()
+    let at: Option<u64> = .None
+    for i in 0..n { if r.n.out.is_focused(r.ex.stops[i].0) { at = .Some(i) } }
+    let next: Option<u64> = match at {
+        .Some(i) => if back { if i == 0 { .None } else { .Some(i - 1) } } else if i + 1 >= n { .None } else { .Some(i + 1) }
+        .None => if n == 0 { .None } else { .Some(if back { n - 1 } else { 0 }) }
+    }
+    let .Some(to) = next else {
+        r.blur_export()
+        return r.enter_head(back)
+    }
+    // It is brought into view first: what is cut off is passed over.
+    if r.export_plan(host).one_column {
+        let (_, h) = host.size()
+        let (_, top, foot) = r.ex.stops[to]
+        if foot > h - 12.0 { r.ex.scroll += foot - h + 12.0 } else if top < BAR + 8.0 { r.ex.scroll = (r.ex.scroll - (BAR + 8.0 - top)).max(0.0) }
+        r.settle(mut host)
+    }
+    r.n.out.tab(back)
+}
+
+/// Scroll so that the page the keys are on shows.
+fn Reader.reveal_export_page(mut r: Reader) {
+    let top = r.ex.grid_top + (r.ex.at / std.num.max(r.ex.cols, 1)).to_f32() * PAGE_PITCH
+    if top + PAGE_PITCH > r.ex.view_foot { r.ex.scroll += top + PAGE_PITCH - r.ex.view_foot }
+    if top < r.ex.view_top { r.ex.scroll = (r.ex.scroll - (r.ex.view_top - top)).max(0.0) }
+}
+
+/// A press on a page, or Space on it: pick it or put it back, and with Shift
+/// all from the last one.
+fn Reader.pick_export_page(mut r: Reader, page: u64, mods: u8) {
+    r.ex.at = page
+    if r.ex.pick != .Chosen {
+        r.ex.picked = [page]
+        r.ex.anchor = page
+    } else if (mods & ovel.input.MOD_SHIFT) != 0 {
+        let (from, to) = (std.num.min(r.ex.anchor, page), std.num.max(r.ex.anchor, page))
+        let list = [p for p in r.ex.picked if p < from || p > to]
+        for p in from..=to { list.push(p) }
+        list.sort()
+        r.ex.picked = list
+    } else {
+        if r.ex.picked.contains(page) {
+            r.ex.picked = [p for p in r.ex.picked if p != page]
+        } else {
+            r.ex.picked.push(page)
+            r.ex.picked.sort()
+        }
+        r.ex.anchor = page
+    }
+    r.choose_chosen()
+}
+
+fn Reader.choose_chosen(mut r: Reader) {
+    let format = r.ex.format
+    r.choose_export(format, .Chosen)
+}
+
+fn Reader.export_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Ex, mods: u8) {
+    match act {
+        .Format(i) => {
+            let pick = r.ex.pick
+            r.choose_export(i, pick)
+        }
+        .Which(i) => {
+            if i == 2 && r.ex.picked.is_empty() {
+                r.ex.picked = [r.at]
+                r.ex.anchor = r.at
+                r.ex.at = r.at
+            }
+            let pick: Pick = match i { 0 => .All, 1 => .This, _ => .Chosen }
+            let format = r.ex.format
+            r.choose_export(format, pick)
+        }
+        .Grid => r.pick_export_page(r.ex.at, mods)
+        .Page(p) => r.pick_export_page(p, mods)
+        .Go => r.export_chosen()
+        .Cancel => r.cancel_export(mut host)
+        .Show => {
+            if r.ex.out is .Ready(done) {
+                if folder_of(done.first) is .Some(f) { r.wishes.push(.Reveal(f)) }
+            }
+        }
+        .Open => {
+            if r.ex.out is .Ready(done) { r.wishes.push(.OpenFile(done.first.clone())) }
+        }
+    }
+}
+
+/// Whether the notice is at a point: it lies over the screen.
+fn Reader.on_notice(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> bool {
+    for id in [r.n.notice.back, r.n.notice.show, r.n.notice.shut.node] {
+        if !host.tree.shown(id) { continue }
+        let i = id.to_u64()
+        if x >= host.tree.x[i] && y >= host.tree.y[i] && x < host.tree.x[i] + host.tree.w[i] && y < host.tree.y[i] + host.tree.h[i] { return true }
+    }
+    false
+}
+
+/// What the screen does with the pointer and the wheel. False when it is for
+/// the rest of the window.
+fn Reader.export_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) -> bool {
+    // An open menu lies over the screen and has the pointer and the keys.
+    if r.open_menu_at() is .Some(_) || r.n.menu.is_open() { return false }
+    match e {
+        .PointerMove { x, y } => {
+            if y < BAR || r.on_notice(host, x, y) {
+                let _ = r.n.out.point(.None)
+                return false
+            }
+            let _ = r.n.out.point(.Some((x, y)))
+            let _ = host.input.pointer_move(host.tree, x, y)
+            r.hover(mut host, NONE)
+            host.cursor = r.n.out.cursor()
+            true
+        }
+        .PointerLeave => {
+            let _ = r.n.out.point(.None)
+            false
+        }
+        .PointerDown { x, y, button, mods, .. } => {
+            if y < BAR || r.on_notice(host, x, y) { return false }
+            r.by_key = false
+            if button != .Left { return true }
+            host.input.focus(NONE)
+            let _ = r.n.out.point(.Some((x, y)))
+            let _ = r.n.out.press()
+            r.ex.mods = mods
+            true
+        }
+        .PointerUp { x, y, button, .. } => {
+            if y < BAR || r.on_notice(host, x, y) { return false }
+            if button != .Left { return true }
+            let _ = r.n.out.point(.Some((x, y)))
+            if r.n.out.release() is .Some(act) { r.export_act(mut host, act, r.ex.mods) }
+            true
+        }
+        .Wheel { y, dy, .. } => {
+            if y < BAR { return false }
+            r.ex.scroll = (r.ex.scroll + dy).max(0.0)
+            true
+        }
+        // Nothing is typed here.
+        .Text(_) | .ImeCommit(_) => true
+        _ => false
+    }
+}
+
+/// A key on the screen. False for one that is for the rest of the window.
+fn Reader.export_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods: u8) -> bool {
+    if r.n.menu.is_open() { return false }
+    let count = r.sheets.sizes.len()
+    if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
+        if key != 'a' && key != 'A' { return false }
+        r.ex.picked = [p for p in 0..count]
+        r.choose_chosen()
+        return true
+    }
+    if key == ovel.input.KEY_TAB || (key >= ovel.input.KEY_F1 && key < ovel.input.KEY_F1 + 12) { return false }
+    if key == ovel.input.KEY_ESCAPE {
+        if r.notice is .Some(_) { r.notice = .None } else { r.show_tool(mut host, .None) }
+        return true
+    }
+    if key == ovel.input.KEY_ENTER || key == ovel.input.KEY_SPACE {
+        if r.n.out.on_key(key, mods, false) is .Some(act) { r.export_act(mut host, act, mods) }
+        return true
+    }
+    let (_, h) = host.size()
+    let cols = std.num.max(r.ex.cols, 1)
+    let at = std.num.min(r.ex.at, count - 1)
+    if r.n.out.is_focused(.Grid) {
+        let to: Option<u64> = match key {
+            ovel.input.KEY_LEFT => .Some(at.saturating_sub(1))
+            ovel.input.KEY_RIGHT => .Some(std.num.min(at + 1, count - 1))
+            ovel.input.KEY_UP => .Some(if at >= cols { at - cols } else { at })
+            ovel.input.KEY_DOWN => .Some(std.num.min(at + cols, count - 1))
+            ovel.input.KEY_HOME => .Some(0)
+            ovel.input.KEY_END => .Some(count - 1)
+            _ => .None
+        }
+        if to is .Some(page) {
+            if (mods & ovel.input.MOD_SHIFT) != 0 {
+                if r.ex.pick != .Chosen { r.ex.anchor = at }
+                let (from, end) = (std.num.min(r.ex.anchor, page), std.num.max(r.ex.anchor, page))
+                r.ex.picked = [p for p in from..=end]
+                r.choose_chosen()
+            }
+            r.ex.at = page
+            r.reveal_export_page()
+            return true
+        }
+    }
+    let step: f32 = match key {
+        ovel.input.KEY_UP => -48.0
+        ovel.input.KEY_DOWN => 48.0
+        ovel.input.KEY_PAGE_UP => -(h - BAR - 80.0)
+        ovel.input.KEY_PAGE_DOWN => h - BAR - 80.0
+        ovel.input.KEY_HOME => -1.0e9
+        ovel.input.KEY_END => 1.0e9
+        _ => 0.0
+    }
+    r.ex.scroll = (r.ex.scroll + step).max(0.0)
+    true
+}

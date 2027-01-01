@@ -92,7 +92,7 @@ fn StyleNodes.all(n: StyleNodes) -> Vec<u32> {
 
 /// What the bar is for: nothing, colors only, or colors, size and face.
 fn Reader.styles(r: Reader) -> (bool, bool) {
-    if !r.has_pages() || r.organizing { return (false, false) }
+    if !r.has_pages() || r.covered() { return (false, false) }
     if r.writing is .Some(w) { return (w.field.is_empty(), w.field.is_empty()) }
     if r.picked_item() is .Some(i) {
         if i.art is .Ink(_) { return (true, false) }
@@ -348,7 +348,7 @@ fn handle_places(item: Item) -> Vec<(f64, f64)> {
 fn Reader.place_handles(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let places: Vec<(f64, f64)> = []
     let page: u64 = 0
-    if r.has_pages() && !r.organizing && r.writing is .None && r.picked_item() is .Some(i) && i.page < r.sheets.sizes.len() {
+    if r.has_pages() && !r.covered() && r.writing is .None && r.picked_item() is .Some(i) && i.page < r.sheets.sizes.len() {
         page = i.page
         let now = i.clone()
         if r.hold is .Some(h) && h.moving == i.id {

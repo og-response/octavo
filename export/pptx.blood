@@ -17,11 +17,11 @@ struct Fit {
     y: f64
 }
 
-fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     // Cells stay in boxes of their own, where the page has them.
     pages.rows = false
     let zip = Zip.new()
-    let first = doc.page_size(pages.next)
+    let first = doc.page_size(pages.here())
     // Shrink or grow a page whose sides no slide can have.
     let least: f64 = 1.0
     let grow = least.max(MIN_SLIDE / (first.width.min(first.height) * EMU)).min(MAX_SLIDE / (first.width.max(first.height) * EMU))
@@ -29,7 +29,7 @@ fn write_pptx(file: std.sys.AtomicFile, mut doc: octavo.Document, move pages: Pa
     let height = (first.height * EMU * grow).max(MIN_SLIDE).min(MAX_SLIDE)
     let slides = 0u64
     let pictures = 0u64
-    while pages.take(mut doc)? is .Some(page) {
+    while pages.take(mut doc, go)? is .Some(page) {
         slides += 1
         let scale = (width / page.size.width).min(height / page.size.height)
         let fit = Fit { scale, x: (width - page.size.width * scale) / 2.0, y: (height - page.size.height * scale) / 2.0 }

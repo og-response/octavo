@@ -109,7 +109,7 @@ fn Reader.drop_outline(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 }
 
 fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let on = r.side_shows() && !r.organizing
+    let on = r.side_shows() && !r.covered()
     let pages = on && r.tab == PAGES_TAB
     let outline = on && r.tab == OUTLINE_TAB
     for id in [r.n.seg, r.n.seg_pill, r.n.heading, r.n.other] { host.tree.set_visible(id, on) }

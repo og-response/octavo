@@ -165,7 +165,7 @@ test "the light from above turns green after an export, and grey with the next" 
     r.hear(mut h, .Exported(.Ok(Exported { path: "C:\\books\\bread.docx", files: 1, left_out: false })))
     r.settle(mut h)
     assert r.exported && r.glow_of != grey
-    r.export_to("C:\\books\\bread", .Word, 0)
+    r.export_to("C:\\books\\bread", .Word, .None)
     r.settle(mut h)
     assert !r.exported && r.glow_of == grey
 }

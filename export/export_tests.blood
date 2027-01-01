@@ -382,3 +382,59 @@ test "an export leaves a read-only file as it is" {
         std.sys.Fs.remove(path)?
     }
 }
+
+test "chosen pages are the ones written, in every format" {
+    provide { std.sys.MemFs } {
+    let options = Options { pages: [1] }
+    for (format, name) in [(Format.Text, "a.txt"), (.Html, "a.html"), (.Rtf, "a.rtf"), (.Docx, "a.docx"), (.Pptx, "a.pptx"), (.Png, "a.png")] {
+        let d = sample()?
+        provide { octavo.SystemFonts.None } {
+            let written = export(mut d, format, "$name", options)?
+            assert written.pages == 1 && written.files.len() == 1
+        }
+        assert std.sys.Fs.exists("$name")?
+    }
+    let second = std.text.from_utf8_lossy(std.sys.Fs.read("a.txt")?)
+    assert second.contains("brace") && !second.contains("left line")
+    let d = sample()?
+    provide { octavo.SystemFonts.None } {
+        let both = export(mut d, .Png, "b.png", Options { pages: [0, 1] })?
+        assert both.files == ["b-1.png", "b-2.png"]
+        // Past the end, twice, or out of order is refused.
+        let past: [Vec<u64>; 3] = [[2], [1, 1], [1, 0]]
+        for bad in past {
+            let refused: bool = try {
+                let _ = export(mut d, .Text, "no.txt", Options { pages: bad.clone() })?
+                false
+            } catch {
+                std.sys.IoError { .. } => false
+                Failed { .. } => true
+            }
+            assert refused
+        }
+    }
+    }
+}
+
+test "a stopped export leaves nothing behind" {
+    provide { std.sys.MemFs } {
+    for (format, name) in [(Format.Text, "a.txt"), (.Html, "a.html"), (.Rtf, "a.rtf"), (.Docx, "a.docx"), (.Pptx, "a.pptx"), (.Png, "a.png")] {
+        // Stopped before the first page, between the two, and at the end.
+        for last in [0u64, 1, 2] {
+            if format == .Png && last == 2 { continue }
+            let d = sample()?
+            provide { octavo.SystemFonts.None } {
+                let stopped: bool = try {
+                    let _ = export_while(mut d, format, "$name", .{}, { done => done < last })?
+                    false
+                } catch {
+                    std.sys.IoError { .. } => false
+                    Failed { reason } => reason == STOPPED
+                }
+                assert stopped
+            }
+            for left in [name.clone(), "a-1.png", "a-2.png"] { assert !std.sys.Fs.exists(left)? }
+        }
+    }
+    }
+}

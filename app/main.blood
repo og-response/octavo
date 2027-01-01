@@ -64,17 +64,18 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     defer asks.release()
     let told = std.sync.Channel.unbounded<Answer>()
     defer told.release()
+    let stop = std.sync.Atomic.new(0u64)
     scope {
-        let worker = fork { work(asks, told) }
+        let worker = fork { work(asks, told, stop) }
         defer worker.join_ok()
-        read(mut window, mut tabs, asks, told)
+        read(mut window, mut tabs, asks, told, stop)
         window.close()
         // The worker may be at a page for long, and there is nothing to save.
         std.sys.Process.exit(0)
     }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>) needs { ovel_window.Native, std.sys.Env, std.sys.Fs } {
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>) needs { ovel_window.Native, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
         for sent in tabs.take(mut window.host) {
@@ -115,6 +116,16 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                     }
                 }
                 .Export(job) => { let _ = asks.send(Job { tab, ask: .Some(.Export(job.clone())) }) }
+                .StopExport(number) => {
+                    stop.store(export_key(tab, number), .Relaxed)
+                    let _ = asks.send(Job { tab, ask: .Some(.StopExport(number)) })
+                }
+                .OpenFile(path) => {
+                    if !ovel_window.open_file(path) && tabs.index_of(tab) == .Some(tabs.at) {
+                        let at = tabs.at
+                        tabs.list[at].reader.say(.Bad, "The system could not open ${name_of(path)}.", .None)
+                    }
+                }
                 .Reveal(folder) => { let _ = ovel_window.open_folder(folder) }
                 .Blocks(page) => { let _ = asks.send(Job { tab, ask: .Some(.Blocks(page)) }) }
                 .Links(page) => { let _ = asks.send(Job { tab, ask: .Some(.Links(page)) }) }

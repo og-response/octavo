@@ -56,7 +56,6 @@ enum Deed {
     /// The name of the group that follows.
     Head
     Show(Tool)
-    Export(Export)
     Undo
     Redo
     /// Rotate the pages right, or left.
@@ -305,7 +304,7 @@ fn foot_key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, sign: str, name: st
 /// How wide the card and the room beside it are, and 0 while it does not show.
 fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     // The grid of pages has the whole window, and its own bar.
-    if !r.has_pages() || r.organizing || r.n.tools.open is .None { return 0.0 }
+    if !r.has_pages() || r.organizing || r.n.tools.open is .None || r.n.tools.open == .Some(.Export) { return 0.0 }
     let (w, _) = host.size()
     let full = TOOL_CARD + edge_of(w)
     full.min(w - LEAST_VIEW).max(2.0)
@@ -326,11 +325,20 @@ fn Reader.room_for_both(r: Reader, host: ovel.host.HeadlessHost) -> bool {
 fn Reader.show_tool(mut r: Reader, mut host: ovel.host.HeadlessHost, tool: Option<Tool>) {
     if !r.has_pages() { return }
     let was = r.n.tools.open
+    if tool == .Some(.Export) {
+        r.end_writing(mut host, true)
+    }
     r.n.tools.open = tool
     if tool != .Some(.Edit) { r.set_mode(mut host, .Read) }
     if tool != was { r.n.tools.scroll = 0.0 }
-    if tool is .Some(_) && r.side && !r.room_for_both(host) { r.toggle_side(mut host) }
-    if (was is .None) != (tool is .None) { r.refit(host) }
+    // The Export screen has the whole window; the column waits under it.
+    if tool == .Some(.Export) {
+        if was != tool { r.enter_export(mut host) }
+    } else {
+        if was == .Some(.Export) { r.leave_export(mut host) }
+        if tool is .Some(_) && r.side && !r.room_for_both(host) { r.toggle_side(mut host) }
+    }
+    if (was is .None) != (tool is .None) || was == .Some(.Export) || tool == .Some(.Export) { r.refit(host) }
 }
 
 /// The line under the title of the panel.
@@ -372,7 +380,8 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
             keyed(.SaveAs, .Document, "Save as…", "", true),
         ]
-        .Export => export_rows(r.exporting)
+        // It has a screen of its own.
+        .Export => []
         .Fill => r.fill_rows()
         .Edit => r.edit_rows()
     }
@@ -720,7 +729,6 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Unmark(watermark) => r.change(.Unmark { watermark })
         .Combine => r.choose_insert()
         .Show(tool) => r.show_tool(mut host, .Some(tool))
-        .Export(x) => r.start_export(host, x)
         .Undo => r.undo()
         .Redo => r.redo()
         .Turn(right) => r.rotate_pages(right)
