@@ -15,14 +15,15 @@ fn Reader.pick_row(mut r: Reader, mut h: ovel.host.HeadlessHost, label: str) -> 
 test "the tools open at the left, go into a tool, back, and close" {
     let h = small_window()
     let r = reading(mut h, 2)
-    assert r.view_start(h) == RAIL
-    r.click_on(mut h, r.n.tools.toggle.node)
+    assert r.view_start(h) == 0.0
+    r.run_act(mut h, .Tools)
+    r.settle(mut h)
     assert r.n.tools.open == .Some(.Menu) && r.view_start(h) > 0.0
     assert r.pick_row(mut h, "Edit PDF") && r.n.tools.open == .Some(.Edit)
     r.click_on(mut h, r.n.tools.back.node)
     assert r.n.tools.open == .Some(.Menu)
     r.click_on(mut h, r.n.tools.shut.node)
-    assert r.n.tools.open == .None && r.view_start(h) == RAIL
+    assert r.n.tools.open == .None && r.view_start(h) == 0.0
     r.press_key(mut h, 'e', ovel.input.MOD_CTRL)
     assert r.n.tools.open == .Some(.Menu)
 }
@@ -34,7 +35,7 @@ test "a narrow window has room for one panel at a time" {
     r.on_event(mut h, .Resize { width: 480.0, height: 420.0 })
     r.press_key(mut h, KEY_F4, 0)
     assert r.side_shows()
-    r.click_on(mut h, r.n.tools.toggle.node)
+    r.press_key(mut h, 'e', ovel.input.MOD_CTRL)
     assert !r.side_shows() && r.view_start(h) > 0.0
     r.press_key(mut h, KEY_F4, 0)
     assert r.side_shows() && r.n.tools.open == .None
@@ -44,13 +45,13 @@ test "there are no tools without a document" {
     let h = small_window()
     let r = Reader.new(mut h, true)
     r.press_key(mut h, 'e', ovel.input.MOD_CTRL)
-    assert r.n.tools.open == .None && !h.tree.shown(r.n.tools.toggle.node)
+    assert r.n.tools.open == .None && !r.head_has(.Mode(1))
 }
 
 test "a wide window has room for both panels" {
     let h = small_window()
     let r = reading(mut h, 2)
     r.press_key(mut h, KEY_F4, 0)
-    r.click_on(mut h, r.n.tools.toggle.node)
+    r.press_key(mut h, 'e', ovel.input.MOD_CTRL)
     assert r.side_shows() && r.view_start(h) > 0.0
 }

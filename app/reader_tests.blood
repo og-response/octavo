@@ -51,6 +51,40 @@ fn Reader.click_on(mut r: Reader, mut h: ovel.host.HeadlessHost, node: u32) {
     r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
 }
 
+/// Whether the header has `act`, and a press on it does something.
+fn Reader.head_has(r: Reader, act: Head) -> bool {
+    for s in r.head.spots { if s.act == act && s.on { return true } }
+    false
+}
+
+/// What the header says of `act`, or "" when it has it not.
+fn Reader.head_said(r: Reader, act: Head) -> str {
+    for i in 0..r.head.spots.len() { if r.head.spots[i].act == act { return r.head.names[i].clone() } }
+    ""
+}
+
+/// Click the middle of `act` in the header. False when it is not there.
+fn Reader.click_head(mut r: Reader, mut h: ovel.host.HeadlessHost, act: Head) -> bool {
+    for i in 0..r.head.spots.len() {
+        if r.head.spots[i].act != act { continue }
+        let p = r.head.spots[i].place
+        let (x, y) = (p.x + p.w / 2.0, p.y + p.h / 2.0)
+        r.press_at(mut h, x, y)
+        r.on_event(mut h, .PointerUp { x, y, button: .Left, mods: 0 })
+        return true
+    }
+    false
+}
+
+/// Whether some node that shows says `what`.
+fn shows_text(h: ovel.host.HeadlessHost, what: str) -> bool {
+    for i in 0..h.tree.len() {
+        let id = i.to_u32()
+        if h.tree.shown(id) && h.tree.kinds[i] == ovel.core.KIND_TEXT && std.text.from_utf8_lossy(h.tree.text(id)).eq(what) { return true }
+    }
+    false
+}
+
 test "a file that is dropped or chosen is opened and named" {
     let h = small_window()
     let r = Reader.new(mut h, true)
@@ -235,9 +269,10 @@ test "another theme keeps the pictures and the place" {
     r.on_event(mut h, .Theme { dark: false })
     assert r.wishes == [.SystemTheme] && r.y == y && h.draw_list.images.bytes_used() == held
     let _ = h.step_frame(0.0)
-    assert h.fb.pixel_at(1, 2 * BAR_TOP.to_u32() + 4) == theme_of(false).surface
+    // The bar under the page is on the cards' color.
+    assert h.fb.pixel_at(1, 596) == theme_of(false).surface
     r.wishes.clear()
-    r.run(mut h, r.n.light.node)
+    assert r.click_head(mut h, .Light)
     assert r.wishes == [.OwnTheme { dark: true }] && r.dark
 }
 

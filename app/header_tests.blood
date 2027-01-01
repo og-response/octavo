@@ -1,0 +1,182 @@
+namespace octavo_app
+
+fn framed(mut h: ovel.host.HeadlessHost, pages: u64) -> Reader {
+    let r = reading(mut h, pages)
+    r.framed = true
+    r.settle(mut h)
+    r
+}
+
+fn Reader.said(r: Reader) -> Vec<Head> { [s.act for s in r.head.spots] }
+
+test "the header has the logo, the tabs, the modes and the window keys" {
+    let h = small_window()
+    h.resize(1120, 740)
+    let r = Reader.new(mut h, false)
+    r.framed = true
+    r.settle(mut h)
+    assert r.head_has(.Logo) && r.head_has(.Add) && r.head_has(.Light)
+    assert !r.head_has(.Mode(0)) && !r.head_has(.Save) && !r.head_has(.Search) && !r.head_has(.Undo)
+    let r = framed(mut h, 3)
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    for i in 0..5u64 { assert r.head_has(.Mode(i)) }
+    assert r.head_has(.Tab(0)) && r.head_has(.Shut(0)) && r.head_has(.Search)
+    assert r.head_has(.Min) && r.head_has(.Max) && r.head_has(.Close)
+    // Nothing is to save, so there is no button for it.
+    assert !r.head_has(.Save) && !r.head_has(.Undo) && !r.head_has(.Redo)
+    // Where the system keeps its frame there are no window keys.
+    r.framed = false
+    r.settle(mut h)
+    assert !r.head_has(.Min) && !r.head_has(.Max) && !r.head_has(.Close)
+    assert r.frame_areas(h).is_empty()
+}
+
+test "each mode of the header leads to its place, and reading leads back" {
+    let h = small_window()
+    h.resize(1120, 740)
+    let r = framed(mut h, 3)
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    assert r.mode_at() == 0
+    assert r.click_head(mut h, .Mode(1)) && r.n.tools.open == .Some(.Edit) && r.mode_at() == 1
+    assert r.click_head(mut h, .Mode(2)) && r.n.tools.open == .Some(.Fill) && r.mode_at() == 2
+    assert r.click_head(mut h, .Mode(3)) && r.organizing && r.mode_at() == 3
+    assert r.click_head(mut h, .Mode(4)) && !r.organizing && r.n.tools.open == .Some(.Export) && r.mode_at() == 4
+    assert r.click_head(mut h, .Mode(0)) && r.n.tools.open == .None && r.mode_at() == 0
+}
+
+test "the smallest window keeps one button for the modes, and undo in the menu" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    h.resize(480, 420)
+    r.on_event(mut h, .Resize { width: 480.0, height: 420.0 })
+    r.hear(mut h, .Changed(after_change(3)))
+    r.settle(mut h)
+    assert !r.head_has(.Mode(0)) && r.head_has(.Modes) && r.head_has(.Save) && !r.head_has(.Undo)
+    assert r.click_head(mut h, .Modes) && r.open_menu_at() == .Some(MODES_MENU)
+    assert [i.name.clone() for i in menu_items(MODES_MENU)].len() == 5
+    let names: Vec<str> = [i.name.clone() for i in menu_items(EDIT_MENU)]
+    assert names.contains("Undo") && names.contains("Redo")
+}
+
+test "at every width the parts of the header are inside it and apart" {
+    for edited in [false, true] {
+        let h = small_window()
+        let r = framed(mut h, 3)
+        for i in 0..12u64 { r.labels.push(TabLabel { name: "a long name of a file, number $i.pdf", dirty: i % 2 == 0 }) }
+        if edited { r.hear(mut h, .Changed(after_change(3))) }
+        for k in 0..100u64 {
+            let w = 480 + 10 * k.to_u32()
+            h.resize(w, 600)
+            r.on_event(mut h, .Resize { width: w.to_f32(), height: 600.0 })
+            r.settle(mut h)
+            let spots = r.head.spots
+            for i in 0..spots.len() {
+                let a = spots[i].place
+                assert a.x >= 0.0 && a.x + a.w <= w.to_f32() && a.y >= 0.0 && a.y + a.h <= BAR
+                for j in i + 1..spots.len() {
+                    // The cross of a tab is on the tab.
+                    if spots[i].act is .Tab(_) && spots[j].act is .Shut(_) { continue }
+                    let b = spots[j].place
+                    assert a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y || b.y + b.h <= a.y
+                }
+            }
+            assert r.head_has(.Logo) && r.head_has(.Add) && r.head_has(.Close)
+        }
+    }
+}
+
+test "the system gets the window keys, and a menu takes the drag away" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    let parts: Vec<ovel_window.FramePart> = [a.part for a in r.frame_areas(h)]
+    assert parts.contains(.Drag) && parts.contains(.Minimize) && parts.contains(.Maximize) && parts.contains(.Close)
+    r.open_menu(mut h, TOP_MENU)
+    r.settle(mut h)
+    let areas = r.frame_areas(h)
+    assert areas.len() > 1 && areas[1].part == .Client && areas[1].h == 600.0
+}
+
+test "every command of the menus is reached from the logo" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    assert r.click_head(mut h, .Logo) && r.open_menu_at() == .Some(TOP_MENU)
+    let beside: Vec<u64> = []
+    for item in menu_items(TOP_MENU) {
+        if item.act is .Submenu(n) { beside.push(n) }
+    }
+    assert beside == [EDIT_MENU, VIEW_MENU, SIGN_MENU, EXPORT_MENU]
+    let all: Vec<str> = [i.name.clone() for i in menu_items(TOP_MENU)]
+    for which in beside {
+        for i in menu_items(which) { all.push(i.name.clone()) }
+    }
+    for name in [
+        "Open…", "Save", "Save as…", "Extract pages…", "Close tab", "Exit", "Keyboard shortcuts", "About Octavo",
+        "Undo", "Redo", "Copy", "Select all", "Find…", "× Delete added item", "Rotate page left", "Rotate page right", "× Delete page",
+        "Tools", "Page thumbnails", "Bookmarks", "Organize pages", "Select text", "Move by dragging", "Zoom in", "Zoom out", "Actual size", "Fit width", "Fit page", "Light or dark",
+        "Signature", "New signature…", "Initials", "New initials…", "Add text", "Check mark", "Cross", "Today's date", "Draw freehand",
+        "Export to Word…", "Export to PowerPoint…", "Export page as PNG…", "Export text…",
+    ] { assert all.contains(name) }
+    assert r.click_head(mut h, .Logo) && r.menu is .None
+}
+
+test "Tab goes through the header and on into the window, and Enter presses" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    assert r.head_keys && r.n.head.is_focused(.Logo)
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.open_menu_at() == .Some(TOP_MENU)
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.menu is .None
+    let turns: u64 = 0
+    r.press_key(mut h, ovel.input.KEY_TAB, 0)
+    while r.head_keys && turns < 40 {
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        turns += 1
+    }
+    assert turns < 40 && !r.head_keys && h.input.focused != NONE
+    // Backwards from the first node of the window is the header again.
+    r.press_key(mut h, ovel.input.KEY_TAB, ovel.input.MOD_SHIFT)
+    assert r.head_keys
+}
+
+test "the header comes to rest" {
+    let h = small_window()
+    h.resize(1120, 740)
+    let r = framed(mut h, 3)
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    r.hear(mut h, .Changed(after_change(3)))
+    r.serve(mut h)
+    r.settle(mut h)
+    let turns: u64 = 0
+    while r.tick(mut h, 0.05) && turns < 100 { turns += 1 }
+    let _ = h.step_frame(0.0)
+    r.settle(mut h)
+    let idle = h.step_frame(0.0)
+    assert turns < 100 && idle.damage_px == 0 && idle.encoded_cmds == 0
+}
+
+test "the light from above turns green after an export, and grey with the next" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    assert h.tree.shown(r.n.glow) && !r.exported
+    let grey = r.glow_of
+    r.exporting = true
+    r.hear(mut h, .Exported(.Ok(Exported { path: "C:\\books\\bread.docx", files: 1, left_out: false })))
+    r.settle(mut h)
+    assert r.exported && r.glow_of != grey
+    r.export_to("C:\\books\\bread", .Word, 0)
+    r.settle(mut h)
+    assert !r.exported && r.glow_of == grey
+}
+
+test "Alt with the first letter of a menu opens it" {
+    let h = small_window()
+    let r = framed(mut h, 3)
+    let keys: Vec<(u32, u64)> = [(102, TOP_MENU), (101, EDIT_MENU), (118, VIEW_MENU), (115, SIGN_MENU), (104, TOP_MENU)]
+    for (key, which) in keys {
+        r.press_key(mut h, key, ovel.input.MOD_ALT)
+        assert r.open_menu_at() == .Some(which)
+        r.close_menus(mut h)
+    }
+}

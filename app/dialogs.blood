@@ -70,7 +70,7 @@ fn dialog_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> DialogNodes 
     let bottom = plain_button(mut t, theme, "Footer", 88.0)
     let says = note(mut t, theme.text_muted)
     let apply = ovel.widgets.button(mut t, NONE, 0, theme, "Apply", 84.0, 34.0).node_id
-    t.set_fg(apply, theme.accent_ink())
+    t.set_fg(apply, theme.main_ink())
     let cancel = plain_button(mut t, theme, "Cancel", 88.0)
     for id in [dim, edge, back, head, track, top, bottom, says, apply, cancel] { t.set_visible(id, false) }
     for id in labels { t.set_visible(id, false) }

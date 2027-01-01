@@ -50,7 +50,7 @@ test "a narrow bar has one button for moving, and the View menu has both" {
         let r = reading(mut h, 3)
         // The bitmap font of the tests does not grow with the kit's unit, so
         // its words are narrow here: the bar is narrow a little sooner.
-        let (w, hh) = if small { (480u32, 420u32) } else { (760u32, 600u32) }
+        let (w, hh) = if small { (480u32, 420u32) } else { (687u32, 600u32) }
         h.resize(w, hh)
         r.on_event(mut h, .Resize { width: w.to_f32(), height: hh.to_f32() })
         r.press_key(mut h, KEY_F4, 0)
@@ -68,15 +68,22 @@ test "a narrow bar has one button for moving, and the View menu has both" {
     assert names.contains("Select text") && names.contains("Move by dragging")
 }
 
+fn Reader.tabs_shown(r: Reader) -> u64 {
+    let n: u64 = 0
+    for s in r.head.spots { if s.act is .Tab(_) { n += 1 } }
+    n
+}
+
 test "tabs without room are counted after the ones that show" {
     let h = small_window()
     let r = reading(mut h, 3)
-    assert !h.tree.shown(r.n.strip.more)
+    assert r.tabs_shown() == 1
     for _ in 0..20 { r.labels.push(TabLabel { name: "other.pdf", dirty: false }) }
     r.settle(mut h)
-    assert h.tree.shown(r.n.strip.more)
-    let others = r.labels.len() - r.n.strip.count
-    assert std.text.from_utf8_lossy(h.tree.text(r.n.strip.more)).eq("+$others")
+    let shown = r.tabs_shown()
+    assert shown > 0 && shown < 21
+    let others = r.labels.len() - shown
+    assert shows_text(h, "+$others")
 }
 
 test "at every width moving can be reached, and nothing in the bar is on another" {

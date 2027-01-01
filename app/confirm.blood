@@ -31,7 +31,7 @@ fn confirm_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme, names: [str; 3
     let more = note(mut t, theme.text_muted)
     let ring = plate(mut t, theme.danger, theme.radius + 1.0)
     let save = ovel.widgets.button(mut t, NONE, 0, theme, names[0], widths[0], 36.0).node_id
-    t.set_fg(save, theme.accent_ink())
+    t.set_fg(save, theme.main_ink())
     let drop = ovel.widgets.button(mut t, NONE, 0, theme, names[1], widths[1], 36.0).node_id
     let cancel = ovel.widgets.button(mut t, NONE, 0, theme, names[2], widths[2], 36.0).node_id
     for id in [drop, cancel] {

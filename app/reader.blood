@@ -267,6 +267,23 @@ struct Reader {
     inserting: bool
     /// What was taken out leaves the file with the next save.
     removed: bool
+    /// What the header drew, whether the keys are in it, what it has under the
+    /// pointer, and whether that changed while it was drawn.
+    head: Drawn
+    head_keys: bool = false
+    head_hot: Option<Head> = .None
+    head_moved: bool = false
+    /// The first tab that shows.
+    tab_first: u64 = 0
+    /// The menu that is open, and what of it was drawn.
+    menu: Option<Drop> = .None
+    drop_rows: Vec<DropRow>
+    drop_panels: Vec<ovel.layout.Rect>
+    /// An export was written, and nothing changed since: the light is green.
+    exported: bool = false
+    /// The picture of the light, and what it is of.
+    glow_image: u32 = 0
+    glow_of: u64 = 0
 }
 
 @derive(Copy)
@@ -382,6 +399,9 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         new_link: .None
         inserting: false
         removed: false
+        head: Drawn { spots: [], names: [] }
+        drop_rows: []
+        drop_panels: []
     }
     host.spec.clear_rgba = theme_of(dark).bg
     r.settle(mut host)
@@ -432,7 +452,12 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     n.query.set_content(mut host.tree, r.n.query.content())
     n.tools.open = tool
     n.tools.scroll = tool_at
+    // Where the keys were in the header, to put them there again.
+    let kept: Option<Head> = .None
+    if r.head_keys { for s in r.head.spots { if r.n.head.is_focused(s.act) { kept = .Some(s.act) } } }
     r.n = n
+    r.head_keys = false
+    r.head_hot = .None
     r.tinted.clear()
     r.marked = 0
     host.spec.clear_rgba = theme_of(dark).bg
@@ -457,6 +482,14 @@ fn Reader.set_dark(mut r: Reader, mut host: ovel.host.HeadlessHost, dark: bool) 
     r.settle(mut host)
     let _ = r.n.toc.scroll_to(mut host.tree, toc_at)
     r.n.toc.paint(mut host.tree)
+    r.draw_menu(mut host)
+    if kept is .Some(act) {
+        for _ in 0..r.head.spots.len() {
+            r.enter_head(false)
+            if r.n.head.is_focused(act) { break }
+        }
+        r.settle(mut host)
+    }
 }
 
 fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
@@ -497,6 +530,7 @@ fn Reader.open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.new_link = .None
     r.inserting = false
     r.removed = false
+    r.exported = false
     r.forget_lists()
     r.fields.clear()
     r.flatten = false
