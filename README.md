@@ -40,7 +40,7 @@ A light theme is one press away:
 
 ## Build
 
-You need Blood 0.0.29, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK; on Linux, the X11 headers (`libx11-dev`).
+You need Blood 0.0.30, Clang 16 or newer and, on Windows, the Visual Studio Build Tools with a Windows SDK; on Linux, the X11 headers (`libx11-dev`).
 
 ```powershell
 git clone --recurse-submodules https://github.com/og-response/octavo.git
