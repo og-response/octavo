@@ -76,7 +76,8 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let words = text_box(host.tree, n.text, said.text).0
     let two = folder && 24.0 + words + 180.0 > wide
     let tall: f32 = if two { 88.0 } else { 48.0 }
-    let y = r.view_bottom(host) - tall - 4.0
+    // It stands over the bar of the picked pages.
+    let y = if r.org_bar(host) is .Some((bar, _)) { bar.y - tall - 8.0 } else { r.view_bottom(host) - tall - 4.0 }
     let cy = y + 24.0
     n.frame.place(mut host.tree, start, y, wide, tall)
     let busy = said.mood == .Busy

@@ -395,7 +395,12 @@ const GLOW_H: f32 = 340.0
 fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let on = r.has_pages()
     host.tree.set_visible(r.n.glow, on)
-    if !on { return }
+    if on { r.place_light(mut host, r.n.glow, GLOW_H) }
+}
+
+/// The light from above, in node `id`, fading out `high` units down.
+fn Reader.place_light(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32, high: f32) {
+    host.tree.set_visible(id, true)
     let (w, _) = host.size()
     let theme = theme_of(r.dark)
     let (glow, amount) = if r.exported { (0x5ACD8CFFu32, 0.42f32) } else { (0xAAAAC8FFu32, 0.2f32) }
@@ -406,6 +411,6 @@ fn Reader.place_glow(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.glow_image = host.draw_list.images.add(pw, ph, move pixels)
         r.glow_of = key
     }
-    host.tree.set_image(r.n.glow, r.glow_image)
-    let _ = host.tree.set_rect(r.n.glow, 0.0, 0.0, w, GLOW_H)
+    host.tree.set_image(id, r.glow_image)
+    let _ = host.tree.set_rect(id, 0.0, 0.0, w, high)
 }

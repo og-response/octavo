@@ -253,8 +253,9 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in [notice.show, notice.shut.node, ask.save, ask.drop, ask.cancel, over.save, over.drop, over.cancel, erase.save, erase.drop, erase.cancel, fix.save, fix.drop, fix.cancel, part.save, part.cancel] { touch.add(t, id) }
     for id in sign.buttons() { touch.add(t, id) }
     touch.add(t, card.shut)
-    for k in org.keys { touch.add(t, k.node) }
-    touch.add(t, org.done)
+    for a in org.keys { touch.add(t, a.node) }
+    touch.add(t, org.insert.node)
+    for a in org.steps { touch.add(t, a.node) }
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }

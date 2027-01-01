@@ -93,6 +93,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Choose => { let _ = window.ask_file("Open a PDF", ["pdf"]) }
                 .ChoosePicture => { let _ = window.ask_file("Choose a picture", ["png", "jpg", "jpeg"]) }
                 .ReadPicture(path) => { let _ = asks.send(Job { tab, ask: .Some(.Picture(path.clone())) }) }
+                .Sample { initials, key, bytes, color } => { let _ = asks.send(Job { tab, ask: .Some(.Sample { initials, key: key.clone(), bytes: bytes.clone(), color }) }) }
                 .Keep { initials, bytes } => {
                     let kept = if data_folder() is .Some(folder) { keep_signature(folder, initials, bytes) } else { false }
                     if !kept && !bytes.is_empty() && tabs.index_of(tab) == .Some(tabs.at) {

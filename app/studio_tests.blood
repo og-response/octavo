@@ -34,13 +34,14 @@ test "a press on the foot of the column leaves the typing in hand" {
     assert moves(r.wishes).is_empty() && r.n.writer.content().eq("abc")
 }
 
-test "the cross of the panel of pages leaves the grid" {
+test "the grid of pages has no panel, and the header leaves it" {
     let h = small_window()
     let r = reading(mut h, 9)
+    r.run_act(mut h, .Tools)
     r.organize(mut h)
     r.settle(mut h)
-    assert h.tree.shown(r.n.tools.shut.node)
-    r.click_on(mut h, r.n.tools.shut.node)
+    assert r.view_start(h) == 0.0 && !h.tree.shown(r.n.tools.shut.node)
+    assert r.click_head(mut h, .Mode(0))
     assert !r.organizing && !h.tree.shown(r.n.org.back)
 }
 

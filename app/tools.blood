@@ -1,6 +1,7 @@
 /// The card of tools at the left: a list of three tools, and for each of them
 /// its own list of actions. It is one list of rows that is written anew from
-/// what the reader is at; some of the rows are tiles, three side by side.
+/// what the reader is at; some rows are tiles, side by side, and the card of
+/// Fill and sign has a few shapes of its own.
 namespace octavo_app
 
 /// The card and the room beside it, and the least that is left of the view
@@ -16,6 +17,17 @@ const TOOL_GAP: f32 = 16.0
 const TILE_ROW: f32 = 68.0
 const TILE: f32 = 42.0
 const TILE_SIGN: f32 = 22.0
+/// The grey tiles of the marks, four side by side, and the other shapes of
+/// the card of Fill and sign.
+const MARK_ROW: f32 = 62.0
+const MARK_TILE: f32 = 40.0
+const MARK_SIGN: f32 = 18.0
+const BOXES_ROW: f32 = 18.0
+const WIDE_ROW: f32 = 44.0
+const LINK_ROW: f32 = 30.0
+const PICTURE_ROW: f32 = 72.0
+const SWITCH_ROW: f32 = 50.0
+const FILL_GAP: f32 = 12.0
 /// Where the rows begin in the card, under the title and the line that says
 /// what holds.
 const TOOL_TOP: f32 = 64.0
@@ -75,6 +87,20 @@ enum Deed {
     Combine
 }
 
+/// How a row looks: a line of the list, a grey tile of a mark, how many boxes
+/// are filled, a wide button, a name with a link at its right, the box with a
+/// signature in it, or something that is on or off.
+@derive(Copy, Eq, Show)
+enum Shape {
+    Line
+    Mark
+    Boxes
+    Wide
+    Link
+    Picture
+    Switch
+}
+
 /// A row as it is now.
 struct Entry {
     deed: Deed
@@ -88,6 +114,9 @@ struct Entry {
     /// The word under a tile, and which face it has; 0 for a row.
     short: str = ""
     face: u64 = 0
+    shape: Shape = .Line
+    /// How much of the boxes is filled, from 0 to 1.
+    part: f32 = 0.0
 }
 
 fn entry(deed: Deed, sign: Sign, label: str) -> Entry { Entry { deed, sign, label: label.clone(), tail: "", enabled: true, lit: false } }
@@ -186,6 +215,13 @@ const FACE_COLORS: [(u32, u32); 6] = [
     (0x46CBD0FF, 0x128A93FF), (0xFFA25CFF, 0xDF6212FF), (0x85858FFF, 0x4A4A54FF),
 ]
 
+fn shaped(move e: Entry, shape: Shape, short: str) -> Entry {
+    let out = move e
+    out.shape = shape
+    out.short = short.clone()
+    out
+}
+
 fn tile_entry(move e: Entry, short: str, face: u64) -> Entry {
     let out = move e
     out.short = short.clone()
@@ -196,10 +232,12 @@ fn tile_entry(move e: Entry, short: str, face: u64) -> Entry {
 @derive(Copy)
 struct Row {
     node: u32
-    /// The face of a tile.
+    /// The face of a tile, or the picture of a signature.
     face: u32
-    /// The line that stands between groups.
+    /// The line that stands between groups, and the box of the other shapes.
     bar: u32
+    /// What is filled of a bar, or the knob of a switch.
+    fill: u32
     icon: u32
     label: u32
     tail: u32
@@ -240,15 +278,16 @@ fn tools(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Tools {
     for _ in 0..TOOL_ROWS {
         let node = t.add_node(view, ovel.core.KIND_BUTTON, layer, 0.0, 0.0, TOOL_CARD, TOOL_ROW, 0, theme.text)
         t.set_radius(node, 12.0)
+        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, divider_ink(theme), 0)
+        let fill = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
         let face = t.add_node(node, ovel.core.KIND_IMAGE, layer, 0.0, 0.0, TILE, TILE, 0, 0x000000FF)
         t.set_radius(face, 12.0)
-        let bar = t.add_node(node, ovel.core.KIND_BOX, layer, 0.0, 0.0, 1.0, 1.0, divider_ink(theme), 0)
         let icon = ovel.display.smooth_icon(mut t, node, layer, ovel.icons.DOT, 0.0, 0.0, ICON, theme.text)
         let label = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text)
         let tail = t.add_node(node, ovel.core.KIND_TEXT, layer, 0.0, 0.0, 1.0, height, 0, theme.text_muted)
         t.set_text_size(tail, TINY)
-        t.set_visible(node, false)
-        rows.push(Row { node, face, bar, icon, label, tail })
+        for id in [node, fill] { t.set_visible(id, false) }
+        rows.push(Row { node, face, bar, fill, icon, label, tail })
     }
     Tools { card, heading, hint, back, shut, undo, redo, undo_word, redo_word, view, rows, open: .None, entries: [], scroll: 0.0 }
 }
@@ -265,18 +304,16 @@ fn foot_key(mut t: ovel.core.Tree, theme: ovel.visual.Theme, sign: str, name: st
 
 /// How wide the card and the room beside it are, and 0 while it does not show.
 fn Reader.tools_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
-    if !r.has_pages() { return 0.0 }
+    // The grid of pages has the whole window, and its own bar.
+    if !r.has_pages() || r.organizing || r.n.tools.open is .None { return 0.0 }
     let (w, _) = host.size()
     let full = TOOL_CARD + edge_of(w)
-    // The grid of pages has a card of its own where there is room.
-    if r.organizing { return if w >= SMALL { full } else { 0.0 } }
-    if r.n.tools.open is .None { return 0.0 }
     full.min(w - LEAST_VIEW).max(2.0)
 }
 
 /// Whether the card of Edit shows with Undo and Redo at its foot.
 fn Reader.edit_card(r: Reader, host: ovel.host.HeadlessHost) -> bool {
-    !r.organizing && r.n.tools.open == .Some(.Edit) && r.tools_w(host) > 0.0 && host.size().1 >= FOOT_LEAST
+    r.n.tools.open == .Some(.Edit) && r.tools_w(host) > 0.0 && host.size().1 >= FOOT_LEAST
 }
 
 /// Whether the window has room for both panels and a view between them.
@@ -304,18 +341,6 @@ fn tool_hint(t: Tool) -> str {
         .Fill => "Esc leaves a tool"
         .Edit => "Changes stay until you save"
     }
-}
-
-/// The rows beside the grid of pages: what is done with the picked ones.
-fn Reader.page_rows(r: Reader) -> Vec<Entry> {
-    let rows: Vec<Entry> = [head("Picked pages")]
-    for d in [Deed.Turn(false), Deed.Turn(true), Deed.Blank, Deed.Extract, Deed.Remove] {
-        rows.push(keyed(d, deed_sign(d), deed_name(d), if d == .Remove { "Del" } else { "" }, r.deed_can(d)))
-    }
-    rows.push(gap())
-    rows.push(head("Add"))
-    rows.push(keyed(.Combine, .Document, "Insert from a file…", "", !r.changing))
-    rows
 }
 
 fn Reader.toggle_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
@@ -360,10 +385,9 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !on { r.n.tools.card.hide(mut host.tree) }
     r.n.tools.shut.show(mut host.tree, on)
     let under = if on { r.n.tools.open ?? .Menu } else { Tool.Menu }
-    let pages = on && r.organizing
-    let deeper = on && !pages && under != .Menu
+    let deeper = on && under != .Menu
     r.n.tools.back.show(mut host.tree, deeper)
-    r.n.tools.entries = if pages { r.page_rows() } else if on { r.entries(under) } else { [] }
+    r.n.tools.entries = if on { r.entries(under) } else { [] }
     let (w, h) = host.size()
     let theme = theme_of(r.dark)
     let left = edge_of(w)
@@ -377,9 +401,11 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.n.tools.shut.move_to(mut host.tree, shut_x, cy - BUTTON / 2.0)
         if deeper { r.n.tools.back.move_to(mut host.tree, shut_x - BUTTON, cy - BUTTON / 2.0) }
         let room = card - 28.0 - if deeper { 2.0 * BUTTON } else { BUTTON }
-        let title = if pages { "Pages" } else if under == .Edit { "Edit" } else { tool_title(under) }
+        let title = if under == .Edit { "Edit" } else { tool_title(under) }
         let _ = write_at(mut host.tree, r.n.tools.heading, title, left + 18.0, cy, room)
-        let hint = if pages { "Drag a page to move it" } else if under == .Edit && r.dirty { "Changes not saved" } else { tool_hint(under) }
+        // A form says how far it is where the other cards say what holds.
+        let far = !r.n.tools.entries.is_empty() && r.n.tools.entries[0].shape == .Boxes
+        let hint = if far { r.n.tools.entries[0].label.clone() } else if under == .Edit && r.dirty { "Changes not saved" } else { tool_hint(under) }
         let _ = write_at(mut host.tree, r.n.tools.hint, hint, left + 18.0, CARD_TOP + 52.0, card - 28.0)
     }
     let below = CARD_TOP + TOOL_TOP
@@ -387,6 +413,14 @@ fn Reader.place_tools(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let _ = host.tree.set_rect(r.n.tools.view, left + 4.0, below, (card - 8.0).max(1.0), view_h)
     r.place_feet(mut host, feet, left, bottom, card)
     let places = row_places(r.n.tools.entries, card)
+    // The switch and the line over it stand at the foot of a card with room.
+    let last = places.len()
+    if last >= 2 && r.n.tools.entries[last - 1].shape == .Switch {
+        let spare = view_h - (places[last - 1].y + places[last - 1].h + 4.0)
+        if spare > 0.0 {
+            for k in last - 2..last { places[k] = ovel.layout.Rect { y: places[k].y + spare, ..places[k] } }
+        }
+    }
     let end = if places.is_empty() { 0.0 } else { places[places.len() - 1].y + places[places.len() - 1].h + 4.0 }
     r.n.tools.scroll = r.n.tools.scroll.min(end - view_h).max(0.0)
     for i in 0..TOOL_ROWS {
@@ -407,13 +441,23 @@ fn Reader.place_row(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, par
     let face = r.n.tools.entries[i].face
     let enabled = r.n.tools.entries[i].enabled
     let lit = r.n.tools.entries[i].lit
+    let shape = r.n.tools.entries[i].shape
     let _ = host.tree.set_rect(parts.node, c.x, c.y, c.w, c.h)
     host.tree.set_focusable(parts.node, enabled && !gaps && !heads)
+    if shape != .Line { return r.place_shape(mut host, i, parts, c, theme) }
     host.tree.set_bg(parts.node, if lit { chosen_tint(theme) } else { 0 })
+    host.tree.set_radius(parts.node, 12.0)
+    host.tree.set_visible(parts.fill, false)
+    host.tree.set_radius(parts.bar, 0.0)
+    host.tree.set_edge(parts.bar, 0)
+    host.tree.set_bg(parts.bar, divider_ink(theme))
     host.tree.set_visible(parts.bar, gaps)
     if gaps { let _ = host.tree.set_rect(parts.bar, c.x + 6.0, c.y + c.h / 2.0, c.w - 12.0, 1.0) }
     host.tree.set_visible(parts.face, face != 0)
+    host.tree.set_radius(parts.face, 12.0)
     for id in [parts.icon, parts.label, parts.tail] { host.tree.set_visible(id, !gaps) }
+    host.tree.set_face(parts.tail, ovel.core.FONT_UI)
+    host.tree.set_text_size(parts.tail, TINY)
     if gaps { return }
     let deed = r.n.tools.entries[i].deed
     let loses = deed is .Remove || deed is .Erase || deed is .Unmark(_)
@@ -448,6 +492,121 @@ fn Reader.place_row(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, par
     let room = c.x + c.w - 10.0 - keys_w - from - if keys.is_empty() { 0.0 } else { 6.0 }
     let label = r.n.tools.entries[i].label.clone()
     let _ = write_at(mut host.tree, parts.label, label, from, cy, room.max(1.0))
+}
+
+/// Row `i` in one of the shapes of the card of Fill and sign.
+fn Reader.place_shape(mut r: Reader, mut host: ovel.host.HeadlessHost, i: u64, parts: Row, c: ovel.layout.Rect, theme: ovel.visual.Theme) {
+    let shape = r.n.tools.entries[i].shape
+    let enabled = r.n.tools.entries[i].enabled
+    let lit = r.n.tools.entries[i].lit
+    let deed = r.n.tools.entries[i].deed
+    let label = r.n.tools.entries[i].label.clone()
+    let short = r.n.tools.entries[i].short.clone()
+    for id in [parts.bar, parts.fill, parts.face, parts.icon, parts.tail] { host.tree.set_visible(id, false) }
+    host.tree.set_visible(parts.label, true)
+    host.tree.set_opacity(parts.face, 1.0)
+    host.tree.set_bg(parts.node, 0)
+    host.tree.set_radius(parts.node, 14.0)
+    host.tree.set_edge(parts.bar, 0)
+    let ink = if enabled { theme.text } else { faded(theme.text, 0x66) }
+    host.tree.set_fg(parts.label, ink)
+    host.tree.set_face(parts.label, ovel.core.FONT_STRONG)
+    host.tree.set_text_size(parts.label, 1.0)
+    let (mid, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0)
+    match shape {
+        .Line => {}
+        .Mark => {
+            let x = mid - MARK_TILE / 2.0
+            let y = c.y + 2.0
+            host.tree.set_visible(parts.bar, true)
+            let _ = host.tree.set_rect(parts.bar, x, y, MARK_TILE, MARK_TILE)
+            host.tree.set_radius(parts.bar, 12.0)
+            host.tree.set_bg(parts.bar, if lit { chosen_tint(theme) } else { theme.surface_alt })
+            // What is chosen has a line round it and a heavier word.
+            host.tree.set_edge(parts.bar, if lit { theme.accent } else { 0 })
+            host.tree.set_visible(parts.icon, true)
+            host.tree.set_path(parts.icon, sign_path(r.n.tools.entries[i].sign, MARK_SIGN))
+            let _ = host.tree.set_rect(parts.icon, x + (MARK_TILE - MARK_SIGN) / 2.0, y + (MARK_TILE - MARK_SIGN) / 2.0, MARK_SIGN, MARK_SIGN)
+            host.tree.set_fg(parts.icon, ink)
+            host.tree.set_face(parts.label, if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI })
+            host.tree.set_text_size(parts.label, LITTLE)
+            let _ = write_mid(mut host.tree, parts.label, short, mid, y + MARK_TILE + 10.0, c.w)
+        }
+        .Boxes => {
+            host.tree.set_visible(parts.label, false)
+            let wide = (c.w - 20.0).max(2.0)
+            let done = wide * r.n.tools.entries[i].part
+            host.tree.set_visible(parts.bar, true)
+            let _ = host.tree.set_rect(parts.bar, c.x + 10.0, c.y + 4.0, wide, 6.0)
+            host.tree.set_radius(parts.bar, 3.0)
+            host.tree.set_bg(parts.bar, theme.surface_alt)
+            host.tree.set_visible(parts.fill, done >= 1.0)
+            if done >= 1.0 { let _ = host.tree.set_rect(parts.fill, c.x + 10.0, c.y + 4.0, done.max(6.0), 6.0) }
+            host.tree.set_radius(parts.fill, 3.0)
+            host.tree.set_bg(parts.fill, theme.accent)
+        }
+        .Wide => {
+            host.tree.set_visible(parts.bar, true)
+            let _ = host.tree.set_rect(parts.bar, c.x + 10.0, c.y + 4.0, (c.w - 20.0).max(2.0), 36.0)
+            host.tree.set_radius(parts.bar, 18.0)
+            host.tree.set_bg(parts.bar, theme.surface_alt)
+            let _ = write_mid(mut host.tree, parts.label, label, mid, c.y + 22.0, c.w - 36.0)
+        }
+        .Link => {
+            host.tree.set_text_size(parts.label, HEADING)
+            host.tree.set_visible(parts.tail, true)
+            host.tree.set_fg(parts.tail, red_ink(theme))
+            host.tree.set_face(parts.tail, ovel.core.FONT_STRONG)
+            host.tree.set_text_size(parts.tail, 1.0)
+            let link = r.n.tools.entries[i].tail.clone()
+            let wide = write_end(mut host.tree, parts.tail, link, c.x + c.w - 10.0, cy)
+            let _ = write_at(mut host.tree, parts.label, label, c.x + 10.0, cy, (c.w - 28.0 - wide).max(1.0))
+        }
+        .Picture => {
+            let box = ovel.layout.Rect { x: c.x + 10.0, y: c.y + 2.0, w: (c.w - 20.0).max(4.0), h: c.h - 6.0 }
+            // The chosen one has two units of red round it.
+            host.tree.set_bg(parts.node, 0)
+            host.tree.set_visible(parts.bar, true)
+            let _ = host.tree.set_rect(parts.bar, box.x, box.y, box.w, box.h)
+            host.tree.set_radius(parts.bar, 12.0)
+            host.tree.set_bg(parts.bar, if r.dark { 0xD8D7DEFF } else { theme.surface_alt })
+            host.tree.set_edge(parts.bar, if lit { theme.accent } else { 0 })
+            let initials = deed == .Put(.Initials)
+            let shown = r.sample(mut host, initials)
+            host.tree.set_visible(parts.label, shown is .None)
+            if shown is .Some((image, pw, ph)) && image != ovel.image.NO_IMAGE {
+                let fit = ((box.w - 16.0) / pw).min((box.h - 12.0) / ph)
+                let (iw, ih) = (pw * fit, ph * fit)
+                host.tree.set_visible(parts.face, true)
+                host.tree.set_radius(parts.face, 0.0)
+                host.tree.set_image(parts.face, image)
+                let _ = host.tree.set_rect(parts.face, box.x + (box.w - iw) / 2.0, box.y + (box.h - ih) / 2.0, iw, ih)
+            }
+            if shown is .None {
+                host.tree.set_face(parts.label, ovel.core.FONT_UI)
+                host.tree.set_fg(parts.label, if r.dark { 0x50505AFF } else { theme.text_muted })
+                let _ = write_mid(mut host.tree, parts.label, short, mid, box.y + box.h / 2.0, box.w - 12.0)
+            }
+        }
+        .Switch => {
+            let _ = write_at(mut host.tree, parts.label, label, c.x + 10.0, c.y + 16.0, c.w - 70.0)
+            host.tree.set_visible(parts.tail, true)
+            host.tree.set_face(parts.tail, ovel.core.FONT_UI)
+            host.tree.set_text_size(parts.tail, LITTLE)
+            host.tree.set_fg(parts.tail, theme.text_muted)
+            let _ = write_at(mut host.tree, parts.tail, short, c.x + 10.0, c.y + 35.0, c.w - 70.0)
+            let (x, y) = (c.x + c.w - 10.0 - 38.0, cy - 11.0)
+            host.tree.set_visible(parts.bar, true)
+            let _ = host.tree.set_rect(parts.bar, x, y, 38.0, 22.0)
+            host.tree.set_radius(parts.bar, 11.0)
+            // On is dark with the knob at the right, so that color is not all that tells.
+            host.tree.set_bg(parts.bar, if lit { theme.action } else if r.dark { 0x4A4A53FF } else { 0xC9C8D3FF })
+            host.tree.set_visible(parts.fill, true)
+            let _ = host.tree.set_rect(parts.fill, x + if lit { 18.0 } else { 2.0 }, y + 2.0, 18.0, 18.0)
+            host.tree.set_radius(parts.fill, 9.0)
+            host.tree.set_bg(parts.fill, if lit { theme.on_action } else { 0xFFFFFFFF })
+        }
+    }
 }
 
 /// The picture of face `face`, made the first time it is asked for.
@@ -491,24 +650,39 @@ fn place_foot_key(mut host: ovel.host.HeadlessHost, theme: ovel.visual.Theme, no
 }
 
 /// Where each row stands, from the corner of a card `wide` units wide: tiles
-/// three side by side, everything else one under the other.
+/// side by side, three with a face and four without, and everything else one
+/// under the other.
 fn row_places(entries: [Entry], wide: f32) -> Vec<ovel.layout.Rect> {
     let out: Vec<ovel.layout.Rect> = []
-    let column = ((wide - 28.0) / 3.0).max(1.0)
     let y = 4.0f32
     let across: u64 = 0
+    // The card with shapes of its own has closer groups.
+    let close = false
+    for e in entries { if e.shape == .Mark { close = true } }
+    let gap = if close { FILL_GAP } else { TOOL_GAP }
+    let open: f32 = 0.0
     for e in entries {
-        if e.face != 0 {
-            out.push(ovel.layout.Rect { x: 14.0 + across.to_f32() * column, y, w: column, h: TILE_ROW })
-            across = (across + 1) % 3
-            if across == 0 { y += TILE_ROW }
+        let many: u64 = if e.face != 0 { 3 } else if e.shape == .Mark { 4 } else { 1 }
+        if many > 1 {
+            let column = ((wide - 28.0) / many.to_f32()).max(1.0)
+            open = if e.face != 0 { TILE_ROW } else { MARK_ROW }
+            out.push(ovel.layout.Rect { x: 14.0 + across.to_f32() * column, y, w: column, h: open })
+            across = (across + 1) % many
+            if across == 0 { y += open }
             continue
         }
         if across != 0 {
-            y += TILE_ROW
+            y += open
             across = 0
         }
-        let tall = if e.deed is .Gap { TOOL_GAP } else if e.deed is .Head { TOOL_HEAD } else { TOOL_ROW }
+        let tall = match e.shape {
+            .Boxes => BOXES_ROW
+            .Wide => WIDE_ROW
+            .Link => LINK_ROW
+            .Picture => PICTURE_ROW
+            .Switch => SWITCH_ROW
+            _ => if e.deed is .Gap { gap } else if e.deed is .Head { TOOL_HEAD } else { TOOL_ROW }
+        }
         out.push(ovel.layout.Rect { x: 8.0, y, w: wide - 16.0, h: tall })
         y += tall
     }
@@ -564,7 +738,7 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Erase => r.erase()
         .NextField => {
             r.end_writing(mut host, true)
-            r.next_field(mut host, false)
+            r.next_empty(mut host)
         }
     }
 }

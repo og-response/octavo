@@ -171,7 +171,9 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
-    for k in [r.n.tools.undo.node, r.n.tools.redo.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.undo.node, r.n.tools.redo.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.org.insert.node] { if k == id && t.can_focus(k) { return k } }
+    for a in r.n.org.keys { if a.node == id && t.can_focus(a.node) { return id } }
+    for a in r.n.org.steps { if a.node == id && t.can_focus(a.node) { return id } }
     NONE
 }
 
@@ -196,7 +198,7 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     else if id == n.notice.shut.node { n.notice.shut.name.clone() }
     else if id == n.move_key.node { n.move_key.name.clone() }
     else if r.palette_tool(id) is .Some(tool) { palette_name(tool) }
-    else { "" }
+    else { r.org_name(id) }
 }
 
 fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
@@ -363,9 +365,15 @@ fn Reader.click(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
 /// Do what button `id` is for.
 fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if r.tool_row(host.tree, id) is .Some(i) { return r.run_row(mut host, i) }
+    if id == r.n.org.insert.node { r.run_deed(mut host, .Combine) }
+    for i in 0..r.n.org.steps.len() {
+        if id == r.n.org.steps[i].node && r.deed_can(ORG_STEPS[i]) { return r.run_deed(mut host, ORG_STEPS[i]) }
+    }
+    for i in 0..r.n.org.keys.len() {
+        if id == r.n.org.keys[i].node && r.deed_can(ORG_DEEDS[i]) { return r.run_deed(mut host, ORG_DEEDS[i]) }
+    }
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
-    // The panel of the grid is there while the grid is: closing it closes that.
-    if id == r.n.tools.shut.node { if r.organizing { r.leave_organize(mut host, .None) } else { r.show_tool(mut host, .None) } }
+    if id == r.n.tools.shut.node { r.show_tool(mut host, .None) }
     if id == r.n.tools.undo.node { r.undo() }
     if id == r.n.tools.redo.node { r.redo() }
     if id == r.n.notice.shut.node { r.notice = .None }

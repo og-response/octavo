@@ -182,6 +182,7 @@ fn card_text(which: u8) -> Vec<(str, str)> {
         ("Page thumbnails", "F4"),
         ("Menu", "F10, arrows, Enter"),
         ("Move an item", "Arrows, Shift for more"),
+        ("Move a page in Pages", "Alt+arrows"),
         ("Delete an item", "Del"),
         ("Leave a tool", "Esc"),
     ]

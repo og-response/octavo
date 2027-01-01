@@ -182,3 +182,97 @@ test "a handle in the gap between two pages changes the size by what it is dragg
         r.changing = false
     }
 }
+
+test "the card says how many boxes are filled and goes to the next empty one" {
+    let h = small_window()
+    let r = form_reader(mut h)
+    r.show_tool(mut h, .Some(.Fill))
+    r.settle(mut h)
+    assert r.boxes_filled() == (0, 3)
+    assert r.n.tools.entries[0].label.eq("0 of 3 boxes filled")
+    r.fields[0].value = "Ada"
+    r.settle(mut h)
+    assert r.boxes_filled() == (1, 3)
+    // Past the box that has a text already.
+    assert r.pick_row(mut h, "Next empty box")
+    assert r.field_at == .Some(BoxAt { field: 1, widget: 0 })
+}
+
+test "a file without boxes has no count and no next box" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.show_tool(mut h, .Some(.Fill))
+    r.settle(mut h)
+    assert !r.pick_row(mut h, "Next empty box")
+}
+
+test "the marks are tiles four side by side, and the switch fixes into the page" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    h.resize(1120, 740)
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    r.show_tool(mut h, .Some(.Fill))
+    r.settle(mut h)
+    let tiles: Vec<u64> = []
+    for i in 0..r.n.tools.entries.len() {
+        if r.n.tools.entries[i].shape == .Mark { tiles.push(r.n.tools.rows[i].node.to_u64()) }
+    }
+    assert tiles.len() == 7
+    for k in 0..7u64 {
+        assert h.tree.x[tiles[k]] == h.tree.x[tiles[k % 4]] && h.tree.y[tiles[k]] == h.tree.y[tiles[k - k % 4]]
+    }
+    assert !r.flatten && r.pick_row(mut h, "Fix into the page")
+    assert r.flatten && r.pick_row(mut h, "Fix into the page")
+    assert !r.flatten
+}
+
+test "a kept signature shows as a picture in the card" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.signature = .Some(.Drawn { strokes: [[Dab { x: 0.0, y: 0.0 }, Dab { x: 1.0, y: 1.0 }]], aspect: 0.4 })
+    r.show_tool(mut h, .Some(.Fill))
+    r.settle(mut h)
+    let wants: Vec<Wish> = [w.clone() for w in r.wishes if w is .Sample { .. }]
+    assert wants.len() == 1
+    let .Sample { initials, key, bytes, color } = wants[0] else { assert false; return }
+    let w = Worker.new()
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let Option.Some(.Sample { picture, .. }) = w.take(.Sample { initials, key: key.clone(), bytes: bytes.clone(), color }) else { assert false; return }
+        // Ink, and nothing where the page was white.
+        assert picture.pixels.contains(0) && [p for p in picture.pixels if (p & 255) > 200].len() > 0
+        r.hear(mut h, .Sample { initials, key: key.clone(), picture })
+    }
+    r.settle(mut h)
+    let shown = 0u64
+    for i in 0..r.n.tools.entries.len() {
+        if r.n.tools.entries[i].deed == .Put(.Signature) && h.tree.shown(r.n.tools.rows[i].face) { shown += 1 }
+    }
+    assert shown == 1
+    // It is drawn once: nothing more is asked for, and forgetting takes it away.
+    r.wishes.clear()
+    r.settle(mut h)
+    for x in r.wishes { assert !(x is .Sample { .. }) }
+    r.forget_signatures()
+    r.settle(mut h)
+    assert r.samples.is_empty()
+}
+
+test "the card of Fill and sign rests, and the keys reach its shapes" {
+    let h = small_window()
+    let r = form_reader(mut h)
+    r.show_tool(mut h, .Some(.Fill))
+    for _ in 0..60 {
+        r.settle(mut h)
+        let _ = h.step_frame(0.1)
+    }
+    let idle = h.step_frame(0.0)
+    assert idle.damage_px == 0 && idle.encoded_cmds == 0
+    let reached: Vec<Shape> = []
+    for _ in 0..60 {
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        let .Some(i) = r.tool_row(h.tree, h.input.focused) else { continue }
+        let shape = r.n.tools.entries[i].shape
+        if !reached.contains(shape) { reached.push(shape) }
+    }
+    for shape in [Shape.Wide, .Mark, .Link, .Picture, .Switch] { assert reached.contains(shape) }
+}

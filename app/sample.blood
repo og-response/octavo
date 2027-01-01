@@ -1,0 +1,152 @@
+/// The pictures of the signature and initials that the card of Fill and sign
+/// shows. The worker draws them as they are drawn on a page.
+namespace octavo_app
+
+/// The picture of one of them. `image` is none until it has come.
+struct Sample {
+    initials: bool
+    /// Tells one signature from another, without all of its bytes.
+    key: str
+    image: u32
+    width: f32
+    height: f32
+}
+
+/// The most pixels of a sample.
+const SAMPLE_WIDE: f64 = 600.0
+const SAMPLE_TALL: f64 = 220.0
+
+fn sample_key(s: Signature) -> str {
+    match s {
+        .Typed(name) => "typed $name"
+        .Drawn { strokes, aspect } => {
+            let (dabs, sum) = (0u64, 0.0f64)
+            for stroke in strokes {
+                dabs += stroke.len()
+                for d in stroke { sum += d.x + 3.0 * d.y }
+            }
+            "drawn ${strokes.len()} $dabs $sum $aspect"
+        }
+        .Picture(bytes) => {
+            let mix: u64 = 0
+            let step = std.num.max(bytes.len() / 64, 1)
+            let at: u64 = 0
+            while at < bytes.len() {
+                mix = (mix * 131 + bytes[at].to_u64()) % 1000000007
+                at += step
+            }
+            "picture ${bytes.len()} $mix"
+        }
+    }
+}
+
+/// The picture of the signature or initials that are kept: its image, which is
+/// none until it has come, and its sides. None while nothing is kept.
+fn Reader.sample(mut r: Reader, mut host: ovel.host.HeadlessHost, initials: bool) -> Option<(u32, f32, f32)> {
+    let kept = if initials { r.initials.clone() } else { r.signature.clone() }
+    let at: Option<u64> = .None
+    for i in 0..r.samples.len() { if r.samples[i].initials == initials { at = .Some(i) } }
+    let .Some(signature) = kept else {
+        if at is .Some(i) {
+            let _ = host.draw_list.images.remove(r.samples[i].image)
+            r.samples.retain { s => s.initials != initials }
+        }
+        return .None
+    }
+    // The ink in which it would be put on a page is a part of it.
+    let key = "${r.ink} ${sample_key(signature)}"
+    if at is .Some(i) && r.samples[i].key == key { return .Some((r.samples[i].image, r.samples[i].width, r.samples[i].height)) }
+    if at is .Some(i) {
+        let _ = host.draw_list.images.remove(r.samples[i].image)
+        r.samples.retain { s => s.initials != initials }
+    }
+    r.samples.push(Sample { initials, key: key.clone(), image: ovel.image.NO_IMAGE, width: 1.0, height: 1.0 })
+    r.wishes.push(.Sample { initials, key, bytes: signature.encode(), color: r.ink })
+    .Some((ovel.image.NO_IMAGE, 1.0, 1.0))
+}
+
+/// A picture that was asked for came.
+fn Reader.show_sample(mut r: Reader, mut host: ovel.host.HeadlessHost, initials: bool, key: str, move picture: octavo.Bitmap) {
+    for i in 0..r.samples.len() {
+        if r.samples[i].initials != initials || r.samples[i].key != key { continue }
+        let (w, h) = (picture.width, picture.height)
+        let image = host.draw_list.images.add(w, h, move picture.pixels)
+        r.samples[i].image = image
+        r.samples[i].width = w.to_f32()
+        r.samples[i].height = h.to_f32()
+        return
+    }
+}
+
+/// Draw a kept signature on a page of its own size, with nothing behind the ink.
+fn sample_picture(bytes: [u8], color: u8) -> Option<octavo.Bitmap> needs { octavo.SystemFonts } {
+    let signature = decode_signature(bytes)?
+    let item = Item { id: 0, page: 0, art: .Ink(0), x0: 4.0, y0: 4.0, x1: 144.0, y1: 4.0, color, face: 0 }
+    let assets: Vec<Asset> = []
+    match signature {
+        .Typed(name) => item.art = .Text { text: name.clone(), size: 22.0, italic: true }
+        .Drawn { strokes, aspect } => {
+            item.y1 = 4.0 + 140.0 * aspect
+            assets.push(.Strokes(strokes.clone()))
+        }
+        .Picture(data) => {
+            item.y1 = 4.0 + 140.0 * aspect_of(data)
+            assets.push(.Picture(data.clone()))
+        }
+    }
+    let drawn: Option<octavo.Bitmap> = try {
+        let e = octavo.Editor.open(blank_page(10.0, 10.0))?
+        measure(mut e, mut item)?
+        let (w, h) = (item.x1 + 4.0, item.y1 + 4.0)
+        let page = octavo.Editor.open(blank_page(w, h))?
+        draw_item(mut page, item, assets)?
+        let d = octavo.Document.open(page.save()?)?
+        let size = d.page_size(0)
+        .Some(d.render(0, (SAMPLE_WIDE / size.width).min(SAMPLE_TALL / size.height).min(8.0)))
+    } catch {
+        octavo.EditError { .. } => .None
+        octavo.Unreadable { .. } => .None
+    }
+    let picture = drawn?
+    for p in mut picture.pixels { p = clear_of_white(p) }
+    .Some(picture)
+}
+
+/// A pixel of ink on white as ink alone: as clear as it was light.
+fn clear_of_white(p: u32) -> u32 {
+    let (r, g, b) = (p >> 24, (p >> 16) & 255, (p >> 8) & 255)
+    let a = 255 - std.num.min(r, std.num.min(g, b))
+    if a == 0 { return 0 }
+    let white = 255 - a
+    let ink_r = (r - white) * 255 / a
+    let ink_g = (g - white) * 255 / a
+    let ink_b = (b - white) * 255 / a
+    (ink_r << 24) | (ink_g << 16) | (ink_b << 8) | a
+}
+
+/// A file of one empty page of `w` by `h` points.
+fn blank_page(w: f64, h: f64) -> Vec<u8> {
+    let bodies = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w.ceil().to_u64()} ${h.ceil().to_u64()}]/Resources<<>>>>",
+    ]
+    let out = std.bytes.of_str("%PDF-1.7\n")
+    let places: Vec<u64> = []
+    for i in 0..bodies.len() {
+        places.push(out.len())
+        out.push_bytes(std.bytes.of_str("${i + 1} 0 obj\n${bodies[i]}\nendobj\n"))
+    }
+    let table = out.len()
+    out.push_bytes(std.bytes.of_str("xref\n0 4\n0000000000 65535 f \n"))
+    for at in places {
+        let digits = "$at"
+        let line = ""
+        for _ in digits.len()..10 { line.push("0") }
+        line.push(digits)
+        line.push(" 00000 n \n")
+        out.push_bytes(std.bytes.of_str(line))
+    }
+    out.push_bytes(std.bytes.of_str("trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n$table\n%%EOF\n"))
+    out
+}
