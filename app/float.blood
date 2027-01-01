@@ -1,0 +1,74 @@
+/// What floats over the ground: the cards beside the pages, the bar under
+/// them, the search and the bar of colors. Each has round corners, no edge of
+/// its own and a soft shadow; in the dark it has no shadow.
+namespace octavo_app
+
+/// The room between a card and the window, and in a narrow window.
+const EDGE: f32 = 20.0
+const EDGE_TIGHT: f32 = 8.0
+/// Where the cards begin, under the header.
+const CARD_TOP: f32 = BAR + 12.0
+const CARD_ROUND: f32 = 20.0
+
+/// The bar of pages and zoom, and the room that the end of a document keeps
+/// free under it.
+const PILL_H: f32 = 46.0
+const FOOT: f32 = 56.0
+
+fn edge_of(w: f32) -> f32 { if w < SMALL { EDGE_TIGHT } else { EDGE } }
+
+/// A card: its shadow and itself. The shadow is a wide faint one, and close
+/// to the card two that are as round as it is, since a soft one has square
+/// corners that would show beside round ones. Each is kept small: the bar
+/// under the pages is drawn anew at every step of a scroll.
+@derive(Copy)
+struct Float {
+    soft: u32
+    near: (u32, u32)
+    back: u32
+    reach: f32
+}
+
+/// A card filled with `fill`; `high` for one that stands over others.
+fn float_card(mut t: ovel.core.Tree, theme: ovel.visual.Theme, fill: u32, radius: f32, high: bool) -> Float {
+    let light = theme.bg != 0x000000FF
+    let reach: f32 = if high { 18.0 } else { 24.0 }
+    let soft = soft_node(mut t, ovel.core.NO_NODE, 0, if !light { 0 } else if high { 0x14122814 } else { 0x1412280A }, reach)
+    let ink: u32 = if !light { 0 } else if high { 0x1412280D } else { 0x14122808 }
+    let near = (plate(mut t, ink, radius + 4.0), plate(mut t, ink, radius + 1.5))
+    let back = plate(mut t, fill, radius)
+    let f = Float { soft, near, back, reach }
+    f.hide(mut t)
+    f
+}
+
+fn Float.all(f: Float) -> [u32; 4] { [f.soft, f.near.0, f.near.1, f.back] }
+
+fn Float.hide(f: Float, mut t: ovel.core.Tree) {
+    for id in f.all() { t.set_visible(id, false) }
+}
+
+fn Float.place(f: Float, mut t: ovel.core.Tree, x: f32, y: f32, w: f32, h: f32) {
+    for id in f.all() { t.set_visible(id, true) }
+    // Inside the card at both sides, so that its corners do not show.
+    let inside = (f.reach * 0.6).min(w / 4.0)
+    lay_shadow(mut t, f.soft, x + inside, y + inside, (w - 2.0 * inside).max(1.0), (h - 2.0 * inside + 6.0).max(1.0), f.reach)
+    for (id, by) in [(f.near.0, 4.0f32), (f.near.1, 1.5f32)] {
+        let _ = t.set_rect(id, x - by, y - by + 2.0, w + 2.0 * by, h + 2.0 * by)
+    }
+    let _ = t.set_rect(f.back, x, y, w, h)
+}
+
+/// The fill of the bars over the pages.
+fn bar_fill(theme: ovel.visual.Theme) -> u32 { if theme.bg == 0x000000FF { theme.surface_alt } else { theme.surface } }
+
+/// The chosen part of a switch, and the thin line between parts of a bar.
+fn thumb_fill(theme: ovel.visual.Theme) -> u32 { if theme.bg == 0x000000FF { 0x4A4A53FF } else { 0xFFFFFFFF } }
+fn divider_ink(theme: ovel.visual.Theme) -> u32 { if theme.bg == 0x000000FF { 0x44444CFF } else { theme.surface_alt } }
+
+/// A short upright line between parts of a bar.
+fn divider(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> u32 {
+    let id = plate(mut t, divider_ink(theme), 0.0)
+    t.set_visible(id, false)
+    id
+}

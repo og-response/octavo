@@ -14,8 +14,6 @@ const TITLE_PX: f32 = 22.0
 const BAR: f32 = 64.0
 const BUTTON: f32 = 32.0
 const ICON: f32 = 16.0
-/// The bar of pages and zoom under the page, with its line.
-const DOCK: f32 = 49.0
 /// A window narrower than this has fewer keys in its header.
 const SMALL: f32 = 600.0
 

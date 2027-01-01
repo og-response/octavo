@@ -270,7 +270,8 @@ test "another theme keeps the pictures and the place" {
     assert r.wishes == [.SystemTheme] && r.y == y && h.draw_list.images.bytes_used() == held
     let _ = h.step_frame(0.0)
     // The bar under the page is on the cards' color.
-    assert h.fb.pixel_at(1, 596) == theme_of(false).surface
+    let bar = r.n.pill.back.to_u64()
+    assert h.fb.pixel_at((h.tree.x[bar] + 3.0).to_u32(), (h.tree.y[bar] + h.tree.h[bar] / 2.0).to_u32()) == theme_of(false).surface
     r.wishes.clear()
     assert r.click_head(mut h, .Light)
     assert r.wishes == [.OwnTheme { dark: true }] && r.dark

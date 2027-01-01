@@ -130,7 +130,9 @@ fn window_key(mut p: ovel.pen.Pen<Head>, mut t: ovel.core.Tree, k: ovel.calm.Loo
 fn Reader.place_head(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, _) = host.size()
     let start = r.view_start(host)
-    let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (r.view_bottom(host) - BAR).max(1.0))
+    // The pages go on under the bar that floats at their foot.
+    let (_, h) = host.size()
+    let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (h - BAR).max(1.0))
     r.draw_head(mut host, w)
     // What lies under the pointer may be another thing now.
     if r.head_moved { r.draw_head(mut host, w) }
@@ -142,7 +144,8 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
     let d = Drawn { spots: [], names: [] }
     let small = w < SMALL
     let on = r.has_pages()
-    let edits = on && (r.dirty || r.can_undo || r.can_redo)
+    // The card of Edit has Undo and Redo at its foot.
+    let edits = on && (r.dirty || r.can_undo || r.can_redo) && !r.edit_card(host)
     let saves = on && r.dirty
     let at = r.mode_at()
     r.n.head.begin()

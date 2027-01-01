@@ -1,6 +1,6 @@
-/// The properties at the foot of the column of pages: what is picked or in the
-/// hand, what can be done with it, and its color, size and face. Where the
-/// column does not show, the small bar over the page does that instead.
+/// What is said at the foot of the card of pages about what is picked or in
+/// the hand, and what can be done with it. Its color, size and face are in the
+/// bar of colors over the page.
 namespace octavo_app
 
 /// What a mode of the page says first; the properties say it too while they show.
@@ -28,9 +28,6 @@ struct Foot {
     lines: Vec<str> = []
     /// Said more quietly, under the lines.
     aside: Vec<str> = []
-    colors: bool = false
-    /// The size and the face of a text.
-    texts: bool = false
     /// Two buttons side by side, and one as wide as the column.
     pair: Option<(FootDeed, FootDeed)> = .None
     one: Option<FootDeed> = .None
@@ -53,10 +50,6 @@ struct InspNodes {
     title: u32
     hint: u32
     lines: Vec<u32>
-    /// "Color", "Size" and "Face".
-    labels: Vec<u32>
-    /// The field that the size stands in.
-    size_box: u32
     left: u32
     right: u32
     one: u32
@@ -65,30 +58,25 @@ struct InspNodes {
 }
 
 fn insp_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> InspNodes {
-    let back = plate(mut t, theme.surface, 0.0)
+    let back = plate(mut t, theme.surface, CARD_ROUND)
     let line = plate(mut t, theme.border, 0.0)
     let title = words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, HEADING)
     let hint = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, LITTLE)
     let lines: Vec<u32> = []
     for _ in 0..INSP_LINES { lines.push(note(mut t, theme.text)) }
-    let labels: Vec<u32> = []
-    for _ in 0..3 { labels.push(words_node(mut t, NONE, 0, theme.text, ovel.core.FONT_STRONG, HEADING)) }
-    let size_box = plate(mut t, theme.bg, 8.0)
-    t.set_edge(size_box, theme.border)
     let left = flat_button(mut t, theme, "Smaller", false)
     let right = flat_button(mut t, theme, "Larger", false)
     let ring = plate(mut t, theme.danger, 9.0)
     let one = flat_button(mut t, theme, "Delete item", false)
     destroys(mut t, theme, one)
-    let n = InspNodes { back, line, title, hint, lines, labels, size_box, left, right, one, ring }
+    let n = InspNodes { back, line, title, hint, lines, left, right, one, ring }
     n.hide(mut t)
     n
 }
 
 fn InspNodes.hide(n: InspNodes, mut t: ovel.core.Tree) {
-    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, n.ring] { t.set_visible(id, false) }
+    for id in [n.back, n.line, n.title, n.hint, n.left, n.right, n.one, n.ring] { t.set_visible(id, false) }
     for id in n.lines { t.set_visible(id, false) }
-    for id in n.labels { t.set_visible(id, false) }
 }
 
 /// What there is to say at the foot, if anything.
@@ -99,7 +87,7 @@ fn Reader.foot(r: Reader) -> Option<Foot> {
             return .Some(Foot { title: "Form field", hint: w.field.clone(), lines: ["Tab goes to the next one.", "Esc leaves it as it was."], pair: .Some((.Keep, .Drop)) })
         }
         let keeps = if r.writes_lines() { "Ctrl+Enter keeps the text." } else { "Enter keeps the text." }
-        return .Some(Foot { title: "Typing", hint: "Page ${w.page + 1}", lines: [keeps, "Esc leaves it as it was."], colors: w.block is .None, texts: w.block is .None, pair: .Some((.Keep, .Drop)) })
+        return .Some(Foot { title: "Typing", hint: "Page ${w.page + 1}", lines: [keeps, "Esc leaves it as it was."], pair: .Some((.Keep, .Drop)) })
     }
     if r.mode == .Text {
         let .Some(part) = r.chosen_part else {
@@ -117,22 +105,22 @@ fn Reader.foot(r: Reader) -> Option<Foot> {
     if r.picked_item() is .Some(i) {
         let at = "Page ${i.page + 1}. Drag to move it."
         return .Some(match i.art {
-            .Text { .. } => Foot { title: "Added text", hint: at, colors: true, texts: true, one: .Some(.DeleteItem) }
-            .Ink(_) => Foot { title: "Added drawing", hint: at, colors: true, pair: .Some((.Smaller, .Larger)), one: .Some(.DeleteItem) }
-            .Line => Foot { title: "Line", hint: at, colors: true, one: .Some(.DeleteItem) }
-            .Mark(_) => Foot { title: "Mark", hint: at, colors: true, pair: .Some((.Smaller, .Larger)), one: .Some(.DeleteItem) }
+            .Text { .. } => Foot { title: "Added text", hint: at, one: .Some(.DeleteItem) }
+            .Ink(_) => Foot { title: "Added drawing", hint: at, pair: .Some((.Smaller, .Larger)), one: .Some(.DeleteItem) }
+            .Line => Foot { title: "Line", hint: at, one: .Some(.DeleteItem) }
+            .Mark(_) => Foot { title: "Mark", hint: at, pair: .Some((.Smaller, .Larger)), one: .Some(.DeleteItem) }
         })
     }
     let .Some(put) = r.placing else { return .None }
     let at = "Click a page to place it"
     .Some(match put {
-        .Text => Foot { title: "Add text", hint: at, colors: true, texts: true }
-        .Date => Foot { title: "Today's date", hint: at, colors: true, texts: true }
-        .Check => Foot { title: "Check mark", hint: at, colors: true }
-        .Cross => Foot { title: "Cross", hint: at, colors: true }
-        .Dot => Foot { title: "Dot", hint: at, colors: true }
-        .Line => Foot { title: "Line", hint: "Drag on a page to draw it", colors: true }
-        .Draw => Foot { title: "Draw freehand", hint: "Drag on a page to draw", colors: true }
+        .Text => Foot { title: "Add text", hint: at }
+        .Date => Foot { title: "Today's date", hint: at }
+        .Check => Foot { title: "Check mark", hint: at }
+        .Cross => Foot { title: "Cross", hint: at }
+        .Dot => Foot { title: "Dot", hint: at }
+        .Line => Foot { title: "Line", hint: "Drag on a page to draw it" }
+        .Draw => Foot { title: "Draw freehand", hint: "Drag on a page to draw" }
         .Signature => Foot { title: "Signature", hint: at }
         .Initials => Foot { title: "Initials", hint: at }
         .Image => Foot { title: "Add image", hint: at }
@@ -143,8 +131,6 @@ fn foot_high(f: Foot) -> f32 {
     let tall: f32 = 72.0
     if !f.lines.is_empty() { tall += 22.0 * f.lines.len().to_f32() + 12.0 }
     if !f.aside.is_empty() { tall += 20.0 * f.aside.len().to_f32() + 8.0 }
-    if f.colors { tall += 60.0 }
-    if f.texts { tall += 132.0 }
     if f.pair is .Some(_) { tall += 42.0 }
     if f.one is .Some(_) { tall += 42.0 }
     tall + 8.0
@@ -156,7 +142,7 @@ fn Reader.foot_tall(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let .Some(f) = r.foot() else { return 0.0 }
     let (_, h) = host.size()
     let tall = foot_high(f)
-    if h - BELOW - tall < INSP_ROOM || r.side_w(host) < SIDE - 32.0 { 0.0 } else { tall }
+    if h - BELOW - tall - EDGE < INSP_ROOM || r.side_card_w(host) < SIDE_CARD - 32.0 { 0.0 } else { tall }
 }
 
 /// Whether `node` is the foot of the column or something in it.
@@ -164,8 +150,8 @@ fn Reader.in_foot(r: Reader, t: ovel.core.Tree, node: u32) -> bool {
     if node == NONE { return false }
     let n = r.n.insp
     let up = t.parents[node.to_u64()]
-    for id in [n.back, n.line, n.title, n.hint, n.size_box, n.left, n.right, n.one, n.ring, r.n.style.ring] { if node == id || up == id { return true } }
-    n.lines.contains(node) || n.labels.contains(node)
+    for id in [n.back, n.line, n.title, n.hint, n.left, n.right, n.one, n.ring] { if node == id || up == id { return true } }
+    n.lines.contains(node)
 }
 
 /// What the button `id` at the foot does now.
@@ -199,13 +185,13 @@ fn Reader.place_foot(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let high = r.foot_tall(host)
     if high == 0.0 { return r.place_block_row(mut host) }
     let .Some(f) = r.foot() else { return }
-    let (_, h) = host.size()
-    let (x, wide) = (r.view_end(host), r.side_w(host))
-    let top = h - high
+    let (w, h) = host.size()
+    let (x, wide) = (r.view_end(host), r.side_card_w(host))
+    let top = h - edge_of(w) - high
     let (left, room) = (x + 16.0, wide - 32.0)
     for id in [n.back, n.line, n.title, n.hint] { host.tree.set_visible(id, true) }
     let _ = host.tree.set_rect(n.back, x, top, wide, high)
-    let _ = host.tree.set_rect(n.line, x, top, wide, 1.0)
+    let _ = host.tree.set_rect(n.line, x + 14.0, top, wide - 28.0, 1.0)
     let _ = write_at(mut host.tree, n.title, f.title, left, top + 24.0, room)
     let _ = write_at(mut host.tree, n.hint, f.hint, left, top + 46.0, room)
     let y = top + 72.0
@@ -230,8 +216,6 @@ fn Reader.place_foot(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         y += 20.0
     }
     if !f.aside.is_empty() { y += 8.0 }
-    if f.colors { y = r.place_inks(mut host, left, y) }
-    if f.texts { y = r.place_letters(mut host, left, y, room) }
     if f.pair is .Some((a, b)) {
         let half = kit_floor((room - 8.0) / 2.0)
         for (id, deed, at) in [(n.left, a, left), (n.right, b, left + half + 8.0)] {
@@ -251,55 +235,6 @@ fn Reader.place_foot(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
 }
 
-/// The colors at (`x`, `y`). Returns where the next part starts.
-fn Reader.place_inks(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32) -> f32 {
-    let label = r.n.insp.labels[0]
-    host.tree.set_visible(label, true)
-    let _ = write_at(mut host.tree, label, "Color", x, y + 8.0, 120.0)
-    let ink = if r.picked_item() is .Some(i) { i.color } else { r.ink }
-    for k in 0..6u64 {
-        let node = r.n.style.swatches[k]
-        let (sx, sy) = (x + k.to_f32() * 34.0, y + 26.0)
-        host.tree.set_visible(node, true)
-        host.tree.move_to(node, sx, sy)
-        host.tree.move_to(node + 1, sx + 2.0, sy + 2.0)
-        if k == std.num.min(ink.to_u64(), 5) {
-            host.tree.set_visible(r.n.style.ring, true)
-            host.tree.move_to(r.n.style.ring, sx - 2.0, sy - 2.0)
-        }
-    }
-    y + 60.0
-}
-
-/// The size and the face of a text at (`x`, `y`). Returns where the next part
-/// starts.
-fn Reader.place_letters(mut r: Reader, mut host: ovel.host.HeadlessHost, x: f32, y: f32, room: f32) -> f32 {
-    let (size, face) = match r.picked_item() {
-        .Some(i) => (if i.art is .Text { size, .. } { size } else { r.size }, i.face)
-        .None => (r.size, r.face)
-    }
-    for (k, word, at) in [(1u64, "Size", 8.0f32), (2u64, "Face", 74.0f32)] {
-        let label = r.n.insp.labels[k]
-        host.tree.set_visible(label, true)
-        let _ = write_at(mut host.tree, label, word, x, y + at, 120.0)
-    }
-    let n = r.n.style
-    host.tree.set_visible(r.n.insp.size_box, true)
-    let _ = host.tree.set_rect(r.n.insp.size_box, x, y + 22.0, room, 34.0)
-    for (node, mark, at) in [(n.smaller.node, n.smaller.icon, x + 2.0), (n.larger.node, n.larger.icon, x + room - BUTTON - 2.0)] {
-        host.tree.set_visible(node, true)
-        host.tree.set_visible(mark, true)
-        host.tree.move_to(node, at, y + 23.0)
-        host.tree.move_to(mark, at + (BUTTON - ICON) / 2.0, y + 23.0 + (BUTTON - ICON) / 2.0)
-    }
-    host.tree.set_visible(n.size, true)
-    let _ = write_mid(mut host.tree, n.size, "${size.round().to_u64()}", x + room / 2.0, y + 39.0, 60.0)
-    for id in [n.face, n.face_word] { host.tree.set_visible(id, true) }
-    let _ = host.tree.set_rect(n.face, x, y + 88.0, room, 32.0)
-    let _ = write_mid(mut host.tree, n.face_word, FACES[std.num.min(face.to_u64(), 2)], x + room / 2.0, y + 104.0, room - 8.0)
-    y + 132.0
-}
-
 /// A narrow window without the column has a row over the bar of the page for
 /// the picked block.
 fn Reader.block_row(r: Reader, host: ovel.host.HeadlessHost) -> bool {
@@ -314,10 +249,9 @@ fn Reader.place_block_row(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let n = r.n.insp
     let theme = theme_of(r.dark)
     let (from, to) = (r.view_start(host), r.view_end(host))
-    let top = r.view_bottom(host) - 48.0
-    for id in [n.back, n.line, n.lines[0], n.one] { host.tree.set_visible(id, true) }
-    let _ = host.tree.set_rect(n.back, from, top, to - from, 48.0)
-    let _ = host.tree.set_rect(n.line, from, top, to - from, 1.0)
+    let top = r.view_bottom(host) - 52.0
+    for id in [n.back, n.lines[0], n.one] { host.tree.set_visible(id, true) }
+    let _ = host.tree.set_rect(n.back, from + 4.0, top, to - from - 8.0, 48.0)
     host.tree.set_text_size(n.lines[0], LITTLE)
     host.tree.set_fg(n.lines[0], theme.text_muted)
     let _ = write_at(mut host.tree, n.lines[0], "Enter types over it", from + 12.0, top + 24.0, (to - from - 144.0).max(2.0))

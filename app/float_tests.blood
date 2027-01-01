@@ -1,0 +1,158 @@
+namespace octavo_app
+
+/// A reader in a window of `w` by `hh` with the card of Edit and something to
+/// undo.
+fn editing_card(mut h: ovel.host.HeadlessHost, w: u32, hh: u32) -> Reader {
+    h.resize(w, hh)
+    let r = reading(mut h, 9)
+    r.on_event(mut h, .Resize { width: w.to_f32(), height: hh.to_f32() })
+    r.show_tool(mut h, .Some(.Edit))
+    r.hear(mut h, .Changed(after_change(9)))
+    r.settle(mut h)
+    r.wishes.clear()
+    r
+}
+
+/// The left, top, right and bottom of a node.
+fn edges(t: ovel.core.Tree, id: u32) -> (f32, f32, f32, f32) {
+    let i = id.to_u64()
+    (t.x[i], t.y[i], t.x[i] + t.w[i], t.y[i] + t.h[i])
+}
+
+fn crosses(t: ovel.core.Tree, a: u32, b: u32) -> bool {
+    let (x0, y0, x1, y1) = edges(t, a)
+    let (u0, v0, u1, v1) = edges(t, b)
+    x0 < u1 && u0 < x1 && y0 < v1 && v0 < y1
+}
+
+test "undo and redo stand at the foot of the card of Edit, and in the header without it" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 740)
+    assert h.tree.shown(r.n.tools.undo.node) && h.tree.shown(r.n.tools.redo.node)
+    assert !r.head_has(.Undo) && !r.head_has(.Redo)
+    r.click_on(mut h, r.n.tools.undo.node)
+    assert r.wishes.contains(.Undo)
+    r.changing = false
+    r.show_tool(mut h, .None)
+    r.settle(mut h)
+    assert !h.tree.shown(r.n.tools.undo.node) && r.head_has(.Undo)
+}
+
+test "a window too low for the foot of the card keeps undo in the header" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 280)
+    assert !h.tree.shown(r.n.tools.undo.node) && r.head_has(.Undo)
+}
+
+test "the card of Edit has its tiles three side by side, and each adds what it says" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 740)
+    let tiles: Vec<u32> = []
+    for i in 0..r.n.tools.entries.len() {
+        if r.n.tools.entries[i].face != 0 { tiles.push(r.n.tools.rows[i].node) }
+    }
+    assert tiles.len() == 6
+    for k in 0..6u64 {
+        let (x, y, _, _) = edges(h.tree, tiles[k])
+        let (first_x, first_y, _, _) = edges(h.tree, tiles[k % 3])
+        assert x == first_x && y == first_y + (k / 3).to_f32() * TILE_ROW
+        for other in 0..k { assert !crosses(h.tree, tiles[k], tiles[other]) }
+    }
+    r.click_on(mut h, tiles[0])
+    assert r.placing == .Some(.Text)
+    // The keys reach a tile and work it as they do a row.
+    host_focus(mut h, tiles[2])
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.mode == .Links
+}
+
+fn host_focus(mut h: ovel.host.HeadlessHost, node: u32) {
+    h.input.focus(node)
+}
+
+test "the cards and the bar under the pages do not lie on one another" {
+    for (w, hh) in [(480u32, 420u32), (600u32, 500u32), (820u32, 600u32), (1120u32, 740u32), (1600u32, 900u32)] {
+        let h = small_window()
+        let r = editing_card(mut h, w, hh)
+        if !r.side_shows() { r.press_key(mut h, KEY_F4, 0) }
+        r.settle(mut h)
+        let pill = r.n.pill.back
+        let (x0, _, x1, y1) = edges(h.tree, pill)
+        assert x0 >= r.view_start(h) && x1 <= r.view_end(h) && y1 < hh.to_f32()
+        let left = r.n.tools.card.back
+        if h.tree.shown(left) {
+            let (a, b, c, d) = edges(h.tree, left)
+            assert a >= 0.0 && b >= BAR && c <= r.view_start(h) && d <= hh.to_f32() && !crosses(h.tree, left, pill)
+        }
+        if r.side_shows() {
+            let (a, _, c, d) = edges(h.tree, r.n.side_back)
+            assert a >= r.view_end(h) && c <= w.to_f32() && d <= hh.to_f32() && !crosses(h.tree, r.n.side_back, pill)
+        }
+        // What is read last stands over the bar.
+        r.press_key(mut h, ovel.input.KEY_END, 0)
+        let page = r.sheets.sizes.len() - 1
+        let (_, foot) = r.on_window(h, page, 0.0, 600.0)
+        assert foot <= edges(h.tree, pill).1 + 0.5
+    }
+}
+
+test "the bar of colors stands over what is typed and colors it" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 740)
+    r.start_writing(mut h, Writing { page: 0, x: 40.0, y: 300.0, id: 0, field: "" }, "")
+    r.on_event(mut h, .Text("abc"))
+    r.settle(mut h)
+    let (bar, writer) = (r.n.style.card.back, r.n.writer.box_id)
+    assert h.tree.shown(bar) && !crosses(h.tree, bar, writer) && edges(h.tree, bar).3 < edges(h.tree, writer).1
+    r.click_on(mut h, r.n.style.swatches[2])
+    assert r.ink == 2 && r.writing is .Some(_) && h.input.focused == writer
+    // The card of Edit at its side still does its work.
+    assert h.tree.shown(r.n.tools.card.back) && !crosses(h.tree, bar, r.n.tools.card.back)
+}
+
+test "a picked item has its bar over it, and its sign deletes it" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 740)
+    let item = tick_item(0, 100.0)
+    item.id = 7
+    item.y0 = 300.0
+    item.y1 = 330.0
+    r.items = [item]
+    r.picked = 7
+    r.settle(mut h)
+    let bar = r.n.style.card.back
+    let (_, top) = r.on_window(h, 0, 100.0, 300.0)
+    assert h.tree.shown(bar) && edges(h.tree, bar).3 < top && h.tree.shown(r.n.style.erase.node)
+    r.click_on(mut h, r.n.style.erase.node)
+    assert r.changes().len() == 1
+}
+
+test "the cards come to rest" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 740)
+    if !r.side_shows() { r.press_key(mut h, KEY_F4, 0) }
+    r.open_find(mut h)
+    r.serve(mut h)
+    r.settle(mut h)
+    let turns: u64 = 0
+    while r.tick(mut h, 0.05) && turns < 100 { turns += 1 }
+    let _ = h.step_frame(0.0)
+    r.settle(mut h)
+    let idle = h.step_frame(0.0)
+    assert turns < 100 && idle.damage_px == 0 && idle.encoded_cmds == 0
+}
+
+test "Tab brings a row that has the keys into a card that scrolls" {
+    let h = small_window()
+    let r = editing_card(mut h, 1120, 420)
+    let seen: u64 = 0
+    for _ in 0..80 {
+        r.press_key(mut h, ovel.input.KEY_TAB, 0)
+        let .Some(i) = r.tool_row(h.tree, h.input.focused) else { continue }
+        seen += 1
+        let (_, top, _, low) = edges(h.tree, r.n.tools.rows[i].node)
+        let (_, from, _, to) = edges(h.tree, r.n.tools.view)
+        assert top >= from - 0.5 && low <= to + 0.5
+    }
+    assert seen > 12
+}

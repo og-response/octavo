@@ -171,7 +171,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
-    for k in [r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.undo.node, r.n.tools.redo.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node] { if k == id && t.can_focus(k) { return k } }
     NONE
 }
 
@@ -180,6 +180,8 @@ fn Reader.name_of_button(r: Reader, id: u32) -> str {
     if id == n.tip_at { r.head_name() }
     else if id == n.tools.back.node { n.tools.back.name.clone() }
     else if id == n.tools.shut.node { n.tools.shut.name.clone() }
+    else if id == n.tools.undo.node { n.tools.undo.name.clone() }
+    else if id == n.tools.redo.node { n.tools.redo.name.clone() }
     else if id == n.bookmarks.node { n.bookmarks.name.clone() }
     else if id == n.thumbnails.node { n.thumbnails.name.clone() }
     else if id == n.fit.node { n.fit.name.clone() }
@@ -202,7 +204,7 @@ fn Reader.hover(mut r: Reader, mut host: ovel.host.HeadlessHost, node: u32) {
     let writes = node == r.n.field.box_id || node == r.n.field.text_id || node == r.n.query.box_id || node == r.n.query.text_id
     let beside = r.side_target(host.tree, node)
     let style = r.style_target(host.tree, node)
-    if style != NONE && style != r.n.style.back && style != r.n.style.edge && style != r.n.style.size { beside = style }
+    if style != NONE && style != r.n.style.back && style != r.n.style.card.near.0 && style != r.n.style.card.near.1 && style != r.n.style.size { beside = style }
     host.cursor = if id != NONE || beside != NONE || r.n.menu.is_open() { .Pointer } else if writes || r.over_text { .Text } else { .Default }
     r.n.touch.on_hover(host.tree, if id != NONE { id } else { beside })
     if id == r.hot { return }
@@ -235,10 +237,12 @@ fn Reader.tick_tip(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> 
     r.rest = 0.0
     if r.n.menu.is_open() { return false }
     r.n.tip.show(mut host.tree, r.hot, r.name_of_button(r.hot))
-    // Not past the edge of the window.
-    let (w, _) = host.size()
+    // Not past the edge of the window: over what is at its foot.
+    let (w, h) = host.size()
     let id = r.n.tip.node.to_u64()
-    host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 4.0).max(4.0), host.tree.y[id])
+    let y = host.tree.y[id]
+    let y = if y + host.tree.h[id] > h - 4.0 { y - host.tree.h[id] - host.tree.h[r.hot.to_u64()] - 8.0 } else { y }
+    host.tree.move_to(r.n.tip.node, host.tree.x[id].min(w - host.tree.w[id] - 4.0).max(4.0), y)
     false
 }
 
@@ -362,6 +366,8 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
     if id == r.n.tools.back.node { r.show_tool(mut host, .Some(.Menu)) }
     // The panel of the grid is there while the grid is: closing it closes that.
     if id == r.n.tools.shut.node { if r.organizing { r.leave_organize(mut host, .None) } else { r.show_tool(mut host, .None) } }
+    if id == r.n.tools.undo.node { r.undo() }
+    if id == r.n.tools.redo.node { r.redo() }
     if id == r.n.notice.shut.node { r.notice = .None }
     if id == r.n.notice.show {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
@@ -498,6 +504,8 @@ fn Reader.on_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, mods
         r.walk(mut host, (mods & ovel.input.MOD_SHIFT) != 0)
         r.by_key = true
         if host.input.focused == r.n.field.box_id { r.select_page(mut host) }
+        // A card that scrolls shows the row that has the keys now.
+        if r.tool_row(host.tree, host.input.focused) is .Some(i) { r.reveal_row(host, i) }
         return
     }
     if key == ovel.input.KEY_ESCAPE { return r.leave(mut host) }

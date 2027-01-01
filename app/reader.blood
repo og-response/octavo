@@ -281,6 +281,8 @@ struct Reader {
     drop_panels: Vec<ovel.layout.Rect>
     /// An export was written, and nothing changed since: the light is green.
     exported: bool = false
+    /// The pictures on the faces of the tiles, from the first time one shows.
+    faces: Vec<u32> = []
     /// The picture of the light, and what it is of.
     glow_image: u32 = 0
     glow_of: u64 = 0
