@@ -1,0 +1,142 @@
+/// How a color goes over what lies under it: the blend modes, and the math
+/// for pixels that are clear in part, as those of a group are.
+namespace octavo
+
+@derive(Copy, Eq, Show)
+pub enum Blend {
+    Normal
+    Multiply
+    Screen
+    Overlay
+    Darken
+    Lighten
+    Dodge
+    Burn
+    HardLight
+    SoftLight
+    Difference
+    Exclusion
+    Hue
+    Saturation
+    Color
+    Luminosity
+}
+
+const BLEND_NAMES: [(str, Blend); 17] = [
+    ("Normal", .Normal), ("Compatible", .Normal), ("Multiply", .Multiply), ("Screen", .Screen),
+    ("Overlay", .Overlay), ("Darken", .Darken), ("Lighten", .Lighten), ("ColorDodge", .Dodge),
+    ("ColorBurn", .Burn), ("HardLight", .HardLight), ("SoftLight", .SoftLight), ("Difference", .Difference),
+    ("Exclusion", .Exclusion), ("Hue", .Hue), ("Saturation", .Saturation), ("Color", .Color),
+    ("Luminosity", .Luminosity),
+]
+
+/// Blend modes of one list.
+const MAX_BLEND_MODES: u64 = 32
+
+/// The blend mode that `mode` names. It is a name, or a list of which the
+/// first one that is known counts. Every other one covers.
+fn blend_of_state(mut file: File, mode: pdf.ObjId) -> Blend {
+    if blend_named(file, mode) is .Some(b) { return b }
+    for i in 0..std.num.min(file.array_len(mode), MAX_BLEND_MODES) {
+        let .Some(one) = file.item(mode, i) else { continue }
+        if blend_named(file, one) is .Some(b) { return b }
+    }
+    .Normal
+}
+
+fn blend_named(file: File, id: pdf.ObjId) -> Option<Blend> {
+    for (name, blend) in BLEND_NAMES { if file.is_name(id, name) { return .Some(blend) } }
+    .None
+}
+
+/// One channel of `over` on `under`, both 0 to 1.
+fn Blend.channel(b: Blend, under: f32, over: f32) -> f32 {
+    match b {
+        .Multiply => under * over
+        .Screen => under + over - under * over
+        .Overlay => Blend.HardLight.channel(over, under)
+        .Darken => under.min(over)
+        .Lighten => under.max(over)
+        .Dodge => { if under <= 0.0 { 0.0 } else if over >= 1.0 { 1.0 } else { (under / (1.0 - over)).min(1.0) } }
+        .Burn => { if under >= 1.0 { 1.0 } else if over <= 0.0 { 0.0 } else { 1.0 - ((1.0 - under) / over).min(1.0) } }
+        .HardLight => { if over <= 0.5 { under * 2.0 * over } else { under + (2.0 * over - 1.0) - under * (2.0 * over - 1.0) } }
+        .SoftLight => {
+            if over <= 0.5 { return under - (1.0 - 2.0 * over) * under * (1.0 - under) }
+            let d = if under <= 0.25 { ((16.0 * under - 12.0) * under + 4.0) * under } else { under.sqrt() }
+            under + (2.0 * over - 1.0) * (d - under)
+        }
+        .Difference => (under - over).abs()
+        .Exclusion => under + over - 2.0 * under * over
+        _ => over
+    }
+}
+
+fn light_of(c: [f32; 3]) -> f32 { 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] }
+
+fn strength_of(c: [f32; 3]) -> f32 { c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) }
+
+/// `c` with the lightness `light`, pulled back to colors that there are.
+fn with_light(c: [f32; 3], light: f32) -> [f32; 3] {
+    let d = light - light_of(c)
+    let out = [c[0] + d, c[1] + d, c[2] + d]
+    let l = light_of(out)
+    let low = out[0].min(out[1]).min(out[2])
+    let high = out[0].max(out[1]).max(out[2])
+    for k in 0..3u64 {
+        if low < 0.0 && l > low { out[k] = l + (out[k] - l) * l / (l - low) }
+        if high > 1.0 && high > l { out[k] = l + (out[k] - l) * (1.0 - l) / (high - l) }
+    }
+    out
+}
+
+/// `c` with its channels spread as far as `strength`.
+fn with_strength(c: [f32; 3], strength: f32) -> [f32; 3] {
+    let low = c[0].min(c[1]).min(c[2])
+    let spread = strength_of(c)
+    if spread <= 0.0 { return [0.0, 0.0, 0.0] }
+    [(c[0] - low) * strength / spread, (c[1] - low) * strength / spread, (c[2] - low) * strength / spread]
+}
+
+fn Blend.color(b: Blend, under: [f32; 3], over: [f32; 3]) -> [f32; 3] {
+    match b {
+        .Hue => with_light(with_strength(over, strength_of(under)), light_of(under))
+        .Saturation => with_light(with_strength(under, strength_of(over)), light_of(under))
+        .Color => with_light(over, light_of(under))
+        .Luminosity => with_light(under, light_of(over))
+        _ => [b.channel(under[0], over[0]), b.channel(under[1], over[1]), b.channel(under[2], over[2])]
+    }
+}
+
+/// `src` over `dst`. The colors of both are times their opacity.
+@inline(always)
+@overflow(wrap)
+fn over_any(dst: u32, src: u32) -> u32 {
+    let k = 255 - (src & 0xFF)
+    src + (scale_pair(dst >> 8 & 0x00FF_00FF, k) << 8) + scale_pair(dst & 0x00FF_00FF, k)
+}
+
+/// The channels of a pixel without its opacity, and that.
+fn channels_of(px: u32) -> ([f32; 3], f32) {
+    let a = px & 0xFF
+    if a == 0 { return ([0.0, 0.0, 0.0], 0.0) }
+    let all = a.to_f32()
+    ([((px >> 24).to_f32() / all).min(1.0), ((px >> 16 & 0xFF).to_f32() / all).min(1.0), ((px >> 8 & 0xFF).to_f32() / all).min(1.0)], all / 255.0)
+}
+
+/// `src` blended over `dst`, their colors times their opacity. `behind` lies
+/// under `dst` and is blended with, but does not come into the result.
+fn blended(dst: u32, src: u32, blend: Blend, behind: u32) -> u32 {
+    let (over, a) = channels_of(src)
+    let (under, seen) = channels_of(if behind == 0 { dst } else { over_any(behind, dst) })
+    let mixed = blend.color(under, over)
+    let own = (dst & 0xFF).to_f32() / 255.0
+    let alpha = own + a - own * a
+    let out = (alpha * 255.0 + 0.5).min(255.0).to_u32()
+    for k in 0..3u64 {
+        let shift = (24 - 8 * k).to_u32()
+        let old = (dst >> shift & 0xFF).to_f32() / 255.0
+        let v = old * (1.0 - a) + a * ((1.0 - seen) * over[k] + seen * mixed[k])
+        out |= (v.max(0.0).min(alpha) * 255.0 + 0.5).min(255.0).to_u32() << shift
+    }
+    out
+}

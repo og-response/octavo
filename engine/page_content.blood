@@ -241,7 +241,7 @@ fn strips_meet(a: Rect, b: Rect) -> bool {
 }
 
 /// The page shows the picture `id` now: take note of it, or draw it.
-fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) {
+fn Painter.note_picture(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) needs { SystemFonts } {
     if p.reader.shots.painting {
         p.paint_shot(mut file, id, resources)
     } else if p.reader.shots.draws >= MAX_PICTURE_DRAWS {
@@ -275,7 +275,7 @@ fn Painter.shot_of(p: Painter, mut file: File, id: pdf.ObjId) -> Option<Shot> {
 }
 
 /// Draw the picture `id` into the frame that was planned for this time.
-fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) {
+fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>) needs { SystemFonts } {
     let n = p.reader.shots.draws
     p.reader.shots.draws += 1
     if n >= p.reader.shots.frame_of.len() { return }
@@ -285,8 +285,11 @@ fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: 
     let (width, height) = p.reader.shots.frames[f].size()
     let drawing = std.mem.replace(mut p.reader.shots.frames[f].canvas, .None).unwrap_or(Canvas.new(width, height))
     let canvas = std.mem.replace(mut p.canvas, move drawing)
-    let (ctm, clip) = (p.state.ctm, p.state.clip)
-    p.state.ctm = ctm.then(Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale })
+    let (ctm, clip, pattern) = (p.state.ctm, p.state.clip, p.state.fill_pattern)
+    let to_frame = Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: -area.x0 * scale, f: -area.y0 * scale }
+    p.state.ctm = ctm.then(to_frame)
+    if pattern is .Some(use) { p.state.fill_pattern = .Some(PatternUse { to_page: use.to_page.then(to_frame), ..use }) }
+    p.shots.clear()
     // What the page's clip leaves of the frame.
     let .Some(shot) = p.reader.shots.seen[n] else { return }
     let part = Box {
@@ -306,6 +309,8 @@ fn Painter.paint_shot(mut p: Painter, mut file: File, id: pdf.ObjId, resources: 
     p.reader.on = true
     p.state.ctm = ctm
     p.state.clip = clip
+    p.state.fill_pattern = pattern
+    p.shots.clear()
     if file.unpacked > MAX_UNPACKED { p.reader.shots.left_out = true }
     p.reader.shots.frames[f].canvas = .Some(std.mem.replace(mut p.canvas, move canvas))
 }

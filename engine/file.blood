@@ -11,6 +11,10 @@ pub struct File {
     /// Numbers of objects that could not be read. Reading one costs time and
     /// room each time, and many places may name the same.
     priv broken: Set<u32>
+    /// The object numbers of the layers that the file hides, once asked for.
+    priv hidden: Option<Set<u32>>
+    /// Whether what belongs to a layer or a rule shows, once it was asked.
+    priv shown: Map<pdf.ObjId, bool>
 }
 
 /// Left, bottom, right and top, in that order whatever the file says.
@@ -32,7 +36,7 @@ pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
 
 pub fn File.open(move data: Vec<u8>) -> File fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
-    File { data, doc, unpacked: 0, broken: Set.new<u32>() }
+    File { data, doc, unpacked: 0, broken: Set.new<u32>(), hidden: .None, shown: Map.new<pdf.ObjId, bool>() }
 }
 
 pub fn File.value(f: File, id: pdf.ObjId) -> pdf.Obj { pdf.arena_get(f.doc.arena, id) }
@@ -193,4 +197,15 @@ fn push_char(mut out: str, code: u32) {
 
 pub fn File.is_name(f: File, id: pdf.ObjId, name: [u8]) -> bool {
     pdf.obj_is_name(f.data, f.doc.arena, f.doc.objstm_pool.view_of(), id, name)
+}
+
+/// How many entries a dictionary has, 0 for anything else.
+fn File.dict_len(f: File, id: pdf.ObjId) -> u64 { if f.value(id) is .Dict { len, .. } { len.to_u64() } else { 0 } }
+
+/// The value of entry `i` of a dictionary.
+fn File.entry(mut f: File, dict: pdf.ObjId, i: u64) -> Option<pdf.ObjId> {
+    let .Dict { start, len } = f.value(dict) else { return .None }
+    if i >= len { return .None }
+    let id = f.doc.arena.entries()[start.to_u64() + i].val
+    f.resolve(id)
 }

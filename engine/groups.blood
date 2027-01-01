@@ -1,0 +1,354 @@
+/// Groups of a page, which are drawn apart and then laid on it as one, and the
+/// soft masks that they make.
+namespace octavo
+
+/// Pixels of the groups and masks of one page, some seconds in all. What
+/// comes after them is drawn without.
+const MAX_GROUP_PIXELS: u64 = 2_000_000_000
+/// Pixels of the groups that are open at once.
+const MAX_OPEN_PIXELS: u64 = 268_435_456
+/// Resources that are looked through for blend modes, and forms inside forms.
+const MAX_LOOKED: u64 = 1000
+const MAX_LOOK_DEPTH: u64 = 6
+
+/// How a group is laid on what is under it.
+@derive(Copy)
+struct Group {
+    area: Box
+    alpha: u32
+    blend: Blend
+    mask: u32
+    mask_floor: u64
+}
+
+/// What content that is drawn apart must not touch.
+struct Aside {
+    path: Path
+    text_clip: Path
+    clip_rule: Option<Rule>
+    operands: Vec<Token>
+    last: (f64, f64)
+    text: Matrix
+    line: Matrix
+    base: Matrix
+    mask_floor: u64
+    hidden: u64
+}
+
+/// Put away what is being drawn, to draw something else first.
+fn Painter.step_aside(mut p: Painter) -> Aside {
+    let kept = Aside {
+        path: std.mem.replace(mut p.path, Path.new())
+        text_clip: std.mem.replace(mut p.text_clip, Path.new())
+        clip_rule: p.clip_rule
+        operands: std.mem.take(mut p.operands)
+        last: p.last
+        text: p.text
+        line: p.line
+        base: p.base
+        mask_floor: p.mask_floor
+        hidden: p.hidden
+    }
+    p.clip_rule = .None
+    p.hidden = 0
+    p.mask_floor = p.canvas.masks.len()
+    kept
+}
+
+fn Painter.step_back(mut p: Painter, move kept: Aside) {
+    p.path = kept.path
+    p.text_clip = kept.text_clip
+    p.clip_rule = kept.clip_rule
+    p.operands = kept.operands
+    p.last = kept.last
+    p.text = kept.text
+    p.line = kept.line
+    p.base = kept.base
+    p.mask_floor = kept.mask_floor
+    p.hidden = kept.hidden
+}
+
+fn Box.pixels(b: Box) -> u64 { if b.is_empty() { 0 } else { (b.x1 - b.x0).to_u64() * (b.y1 - b.y0).to_u64() } }
+
+/// Whether a picture of `area` may be drawn apart. It is paid for then.
+fn Painter.pays_for(mut p: Painter, area: Box) -> bool {
+    let n = area.pixels()
+    if n == 0 { return false }
+    let open = n + p.canvas.behind.len()
+    for layer in p.canvas.under { open += layer.bitmap.pixels.len() + layer.behind.len() }
+    open <= MAX_OPEN_PIXELS + p.canvas.bitmap.pixels.len() && p.pays(n)
+}
+
+/// Whether there is time for what takes as long as `n` pixels of a group.
+fn Painter.pays(mut p: Painter, n: u64) -> bool {
+    if p.group_pixels + n > MAX_GROUP_PIXELS { return false }
+    p.group_pixels += n
+    true
+}
+
+/// Whether something in these resources may blend with what lies under it.
+/// With `over_white` only the modes count in which white paper is seen.
+fn File.blends(mut f: File, resources: Option<pdf.ObjId>, over_white: bool, depth: u64, mut left: u64) -> bool {
+    let .Some(res) = resources else { return false }
+    if depth > MAX_LOOK_DEPTH { return true }
+    for (part, form) in [("ExtGState", false), ("XObject", true)] {
+        let .Some(dict) = f.get(res, part) else { continue }
+        for i in 0..f.dict_len(dict) {
+            if left == 0 { return true }
+            left -= 1
+            let .Some(one) = f.entry(dict, i) else { continue }
+            if form {
+                let .Some(kind) = f.get(one, "Subtype") else { continue }
+                if !f.is_name(kind, "Form") { continue }
+                let inner = f.get(one, "Resources")
+                // Without its own it has those of whoever draws it, which are looked at here.
+                if inner is .Some(_) && f.blends(inner, over_white, depth + 1, mut left) { return true }
+            } else if f.get(one, "BM") is .Some(mode) {
+                match blend_of_state(mut f, mode) {
+                    .Normal => {}
+                    .Multiply | .Darken if over_white => {}
+                    _ => return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Start the group that `form` is, when it is one and it shows: most look the
+/// same as when they are drawn straight on the page.
+fn Painter.open_group(mut p: Painter, mut file: File, form: pdf.ObjId, resources: Option<pdf.ObjId>) -> Option<Group> {
+    if p.reader.on { return .None }
+    let .Some(dict) = file.get(form, "Group") else { return .None }
+    let .Some(kind) = file.get(dict, "S") else { return .None }
+    if !file.is_name(kind, "Transparency") { return .None }
+    let s = p.state.clone()
+    let plain = s.fill_alpha == 255 && s.blend == .Normal && s.soft_spot is .None
+    let isolated = file.is_true(dict, "I")
+    if plain { p.state.stroke_alpha = 255 }
+    let area = p.area_now()
+    if plain && !isolated || area.is_empty() { return .None }
+    let left = MAX_LOOKED
+    let blends = file.blends(resources, false, 0, mut left)
+    if plain && !blends || !p.pays_for(area) { return .None }
+    let group = Group { area, alpha: s.fill_alpha, blend: s.blend, mask: p.mask_now(), mask_floor: p.mask_floor }
+    p.canvas.open(area, blends && !isolated)
+    p.mask_floor = p.canvas.masks.len()
+    p.state.fill_alpha = 255
+    p.state.stroke_alpha = 255
+    p.state.blend = .Normal
+    p.state.soft = NO_MASK
+    p.state.through = NO_MASK
+    p.state.soft_spot = .None
+    p.state.clip = Clip { area, mask: NO_MASK }
+    .Some(group)
+}
+
+/// Draw the page apart when it says that it is a group and has colors that
+/// would else be blended with the white of the paper.
+fn Painter.open_page(mut p: Painter, mut file: File, page: pdf.ObjId, resources: Option<pdf.ObjId>) -> bool {
+    let left = MAX_LOOKED
+    let area = p.canvas.area()
+    if file.get(page, "Group") is .None || !file.blends(resources, true, 0, mut left) || !p.pays_for(area) { return false }
+    p.canvas.open(area, false)
+    true
+}
+
+fn Painter.close_page(mut p: Painter) {
+    let area = p.canvas.area()
+    let picture = p.canvas.close()
+    p.canvas.mask = NO_MASK
+    p.canvas.blend = .Normal
+    p.canvas.alpha = 255
+    p.canvas.put(picture, area)
+}
+
+fn Painter.close_group(mut p: Painter, g: Group) {
+    let picture = p.canvas.close()
+    p.mask_floor = g.mask_floor
+    p.canvas.mask = g.mask
+    p.canvas.blend = g.blend
+    p.canvas.alpha = g.alpha
+    p.canvas.put(picture, g.area)
+}
+
+/// The mask that what is drawn now goes through: the clip and the soft mask.
+/// Some of the page shows through both.
+fn Painter.mask_now(mut p: Painter) -> u32 {
+    let (clip, soft) = (p.state.clip, p.state.soft)
+    if soft == NO_MASK { return clip.mask }
+    if clip.mask == NO_MASK { return soft }
+    if p.state.through != NO_MASK { return p.state.through }
+    let m = Mask.new(p.area_now())
+    std.slice.fill(mut m.cover, 255)
+    m.multiply(p.canvas.masks[soft.to_u64()])
+    m.multiply(p.canvas.masks[clip.mask.to_u64()])
+    p.state.through = p.canvas.masks.len().to_u32()
+    p.canvas.masks.push(move m)
+    p.state.through
+}
+
+/// The pixels of `area` that a form can touch, drawn with `ctm`.
+fn Painter.form_area(mut p: Painter, mut file: File, form: pdf.ObjId, ctm: Matrix, area: Box) -> Box {
+    let .Some(b) = file.get(form, "BBox") else { return area }
+    let .Some(r) = file.rect(b) else { return area }
+    let m = file.matrix(form).then(ctm)
+    let box = Path.new()
+    for (x, y) in [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)] { box.line_to(m.apply(x, y)) }
+    area.intersect(box.bounds())
+}
+
+/// Go on with the state that a page starts with. The dashes of the states
+/// before stay.
+fn Painter.start_afresh(mut p: Painter, ctm: Matrix, area: Box) {
+    p.state = first_state(ctm, area)
+    p.state.dash_start = p.dashes.len()
+}
+
+/// Draw a form on a clear picture of its own, with a fresh state.
+fn Painter.draw_alone(mut p: Painter, mut file: File, form: pdf.ObjId, area: Box) -> Option<Pixmap> needs { SystemFonts } {
+    if !p.pays_for(area) || !p.enter(form) { return .None }
+    let kept = p.step_aside()
+    let ctm = p.state.ctm
+    p.start_afresh(ctm, area)
+    p.canvas.open(area, false)
+    p.draw_form(mut file, form, .None)
+    let picture = p.canvas.close()
+    p.step_back(move kept)
+    p.leave()
+    .Some(picture)
+}
+
+/// The lightness of a pixel, 0 to 255.
+@overflow(wrap)
+fn light(px: u32) -> u32 { ((px >> 24) * 77 + (px >> 16 & 0xFF) * 151 + (px >> 8 & 0xFF) * 28 + 128) >> 8 }
+
+/// Whether the content of a form only saves and restores states. As a mask it
+/// would hide everything, but other readers take it for none.
+fn File.draws_nothing(mut f: File, form: pdf.ObjId) -> bool {
+    if f.unpacked > MAX_UNPACKED { return false }
+    let .Some(content) = f.stream(form) else { return true }
+    let scan = Scanner { at: 0 }
+    while true {
+        match scan.next(content) {
+            .End => return true
+            .Op(code) if code == OP_SAVE || code == OP_RESTORE => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+/// A soft mask that was made for one place, to be used there again.
+struct KnownSoft {
+    dict: pdf.ObjId
+    ctm: Matrix
+    area: Box
+    /// The part of `area` that it leaves, `.None` when it is no mask at all.
+    spot: Option<Box>
+    mask: Mask
+}
+
+const MAX_KNOWN_SOFTS: u64 = 16
+const MAX_KNOWN_SOFT_PIXELS: u64 = 67_108_864
+/// The box of a mask that hides everything.
+const NOWHERE: Box = Box { x0: 0, y0: 0, x1: 0, y1: 0 }
+
+/// The part of the page that what is drawn now can touch.
+fn Painter.area_now(p: Painter) -> Box {
+    if p.state.soft_spot is .Some(spot) { p.state.clip.area.intersect(spot) } else { p.state.clip.area }
+}
+
+/// Set the soft mask of a graphics state: a group whose lightness or opacity
+/// says how much shows. Without time or room for it nothing shows.
+fn Painter.set_soft(mut p: Painter, mut file: File, dict: pdf.ObjId) needs { SystemFonts } {
+    p.state.soft = NO_MASK
+    p.state.through = NO_MASK
+    p.state.soft_spot = .None
+    let area = p.state.clip.area
+    if p.reader.on || area.is_empty() { return }
+    let .Some(form) = file.get(dict, "G") else { return }
+    let at = p.softs.len()
+    for i in 0..p.softs.len() { if p.softs[i].dict == dict && p.softs[i].ctm == p.state.ctm && p.softs[i].area == area { at = i } }
+    if at == p.softs.len() {
+        let .Some(made) = p.make_soft(mut file, dict, form, area) else {
+            p.state.soft_spot = .Some(NOWHERE)
+            return
+        }
+        let pixels = made.mask.cover.len()
+        for s in p.softs { pixels += s.mask.cover.len() }
+        // The masks inside of this one may have been kept meanwhile.
+        if p.softs.len() >= MAX_KNOWN_SOFTS || pixels > MAX_KNOWN_SOFT_PIXELS { p.softs.clear() }
+        at = p.softs.len()
+        p.softs.push(move made)
+    }
+    p.state.soft_spot = p.softs[at].spot
+    let n = p.softs[at].mask.cover.len()
+    if n == 0 { return }
+    // The masks that this state replaced before go.
+    let own = if p.state.clip.mask == NO_MASK { 0 } else { p.state.clip.mask.to_u64() + 1 }
+    p.canvas.masks.truncate(std.num.max(std.num.max(p.state.held, own), p.mask_floor))
+    if p.canvas.masks.len() >= MAX_MASKS * 2 || !p.pays(n / 8) {
+        p.state.soft_spot = .Some(NOWHERE)
+        return
+    }
+    p.state.soft = p.canvas.masks.len().to_u32()
+    p.canvas.masks.push(Mask { area: p.softs[at].mask.area, cover: p.softs[at].mask.cover.clone() })
+}
+
+/// The color that lies around the form of a mask of lightness.
+fn File.mask_back(mut f: File, dict: pdf.ObjId, form: pdf.ObjId) -> u32 {
+    let numbers = f.number_list(dict, "BC")
+    if numbers.is_empty() { return 0xFF }
+    let space: ColorSpace = if numbers.len() == 4 { .Cmyk } else if numbers.len() == 3 { .Rgb } else { .Gray }
+    if f.get(form, "Group") is .Some(group) && f.get(group, "CS") is .Some(named) {
+        if ColorSpace.load(mut f, named, .None) is .Some(own) { space = own }
+    }
+    if space.components() == numbers.len() { space.pixel(numbers) } else { 0xFF }
+}
+
+/// Draw the form of a soft mask and read from it how much shows where.
+fn Painter.make_soft(mut p: Painter, mut file: File, dict: pdf.ObjId, form: pdf.ObjId, area: Box) -> Option<KnownSoft> needs { SystemFonts } {
+    let made = KnownSoft { dict, ctm: p.state.ctm, area, spot: .None, mask: Mask.new(NOWHERE) }
+    if file.draws_nothing(form) { return .Some(made) }
+    // Reading the color around it and its function takes time as well.
+    if !p.pays(4096) { return .None }
+    let by_light = file.get(dict, "S") is .Some(s) && file.is_name(s, "Luminosity")
+    let back: u32 = if by_light { file.mask_back(dict, form) } else { 0xFF }
+    // What the function of the mask makes of each value.
+    let table: Vec<u8> = []
+    let change: Option<Function> = .None
+    if file.get(dict, "TR") is .Some(f) { change = Function.load(mut file, f) }
+    if change is .Some(f) && !p.pays(f.weight() + f.cost() * 256) { return .None }
+    for v in 0..256u64 {
+        let out = [0.0f64; 32]
+        out[0] = v.to_f64() / 255.0
+        if change is .Some(f) { let _ = f.run([v.to_f64() / 255.0], mut out) }
+        table.push(to_byte(out[0]).to_u8())
+    }
+    let outside = table[if by_light { light(back).to_u64() } else { 0 }]
+    let inside = p.form_area(mut file, form, p.state.ctm, area)
+    let spot = if outside == 0 { inside } else { area }
+    made.spot = .Some(spot)
+    if spot.is_empty() { return .Some(made) }
+    let picture = Pixmap.empty()
+    if !inside.is_empty() {
+        let .Some(drawn) = p.draw_alone(mut file, form, inside) else { return .None }
+        picture = drawn
+    }
+    if !p.pays_for(spot) { return .None }
+    made.mask = Mask.new(spot)
+    std.slice.fill(mut made.mask.cover, outside)
+    if picture.pixels.is_empty() { return .Some(made) }
+    let at: u64 = 0
+    for y in inside.y0..inside.y1 {
+        let to = made.mask.row(y) + (inside.x0 - spot.x0).to_u64()
+        for i in 0..(inside.x1 - inside.x0).to_u64() {
+            let px = picture.pixels[at]
+            let v = if by_light { light(over_any(back, px)) } else { px & 0xFF }
+            made.mask.cover[to + i] = table[v.to_u64()]
+            at += 1
+        }
+    }
+    .Some(made)
+}

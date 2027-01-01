@@ -18,8 +18,6 @@ const MAX_READ_MASK_PIXELS: u64 = 4_000_000
 const MAX_CONTENT_BYTES: u64 = 536_870_912
 /// Operands kept for one operator. A long text array is the largest there is.
 const MAX_OPERANDS: u64 = 100_000
-/// Blend modes of one list.
-const MAX_BLEND_MODES: u64 = 32
 
 struct State {
     ctm: Matrix
@@ -31,9 +29,18 @@ struct State {
     /// 0 to 255.
     fill_alpha: u32
     stroke_alpha: u32
-    /// Whether colors multiply what lies under them, the blend mode of a
-    /// highlight, rather than cover it.
-    multiply: bool
+    blend: Blend
+    /// The patterns that paint in place of the colors.
+    fill_pattern: Option<PatternUse>
+    stroke_pattern: Option<PatternUse>
+    /// Which of the canvas's masks is the soft mask, and which one is that and
+    /// the clip together, once it was needed.
+    soft: u32
+    through: u32
+    /// The part of the page that the soft mask leaves, when there is one.
+    soft_spot: Option<Box>
+    /// How many masks the states that are saved under it need.
+    held: u64
     pen: Pen
     /// The part of `Painter.dashes` in use.
     dash_start: u64
@@ -75,6 +82,10 @@ pub struct Painter {
     priv glyph_steps: u64
     /// Steps that its mixed colors took.
     priv color_steps: u64
+    /// The same for shadings.
+    priv shade_steps: u64
+    /// Soft masks that were made for this page.
+    priv softs: Vec<KnownSoft>
     priv glyphs: Glyphs
     priv reader: TextReader
     /// The spaces of the device, and then the ones that the file defines.
@@ -82,6 +93,18 @@ pub struct Painter {
     priv space_ids: Vec<pdf.ObjId>
     priv pictures: PictureCache
     priv content_bytes: u64
+    /// From the space of the page or the form that is drawn, where patterns
+    /// start, to the canvas.
+    priv base: Matrix
+    priv shots: Vec<PatternShot>
+    priv shadings: Vec<KnownShading>
+    /// The masks that what lies around a group still needs.
+    priv mask_floor: u64
+    priv group_pixels: u64
+    /// For each marked content that is open, whether its layer is hidden, and
+    /// how many of them are.
+    priv marks: Vec<bool>
+    priv hidden: u64
 }
 
 fn first_state(ctm: Matrix, area: Box) -> State {
@@ -93,7 +116,13 @@ fn first_state(ctm: Matrix, area: Box) -> State {
         stroke_space: SPACE_GRAY
         fill_alpha: 255
         stroke_alpha: 255
-        multiply: false
+        blend: .Normal
+        fill_pattern: .None
+        stroke_pattern: .None
+        soft: NO_MASK
+        through: NO_MASK
+        soft_spot: .None
+        held: 0
         pen: Pen { width: 1.0, cap: .Butt, join: .Miter, miter: 10.0 }
         dash_start: 0
         dash_len: 0
@@ -127,12 +156,21 @@ pub fn Painter.new() -> Painter {
         font_files: FontFiles.new()
         glyph_steps: 0
         color_steps: 0
+        shade_steps: 0
+        softs: []
         glyphs: Glyphs.new()
         reader: TextReader.new()
         spaces: [.Gray, .Rgb, .Cmyk, .Pattern(.None)]
         space_ids: []
         pictures: PictureCache.new()
         content_bytes: 0
+        base: IDENTITY
+        shots: []
+        shadings: []
+        mask_floor: 0
+        group_pixels: 0
+        marks: []
+        hidden: 0
     }
 }
 
@@ -146,9 +184,16 @@ pub fn Painter.start(mut p: Painter, width: u32, height: u32, ctm: Matrix) {
     p.text_clip.clear()
     p.clip_rule = .None
     p.color_steps = 0
+    p.shade_steps = 0
+    p.softs.clear()
     p.forms = 0
     p.content_bytes = 0
     p.glyph_steps = 0
+    p.base = ctm
+    p.shots.clear()
+    p.mask_floor = 0
+    p.group_pixels = 0
+    p.close_marks(0)
     if p.font_files.is_full() {
         p.fonts.clear()
         p.font_ids.clear()
@@ -165,6 +210,7 @@ pub fn Painter.finish(mut p: Painter) -> Bitmap {
 /// Draw `data`, whose names stand in `resources`.
 pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
     let floor = p.saved.len()
+    let marks = p.marks.len()
     // States past the limit are not saved, and their `Q` gives nothing back.
     let unsaved: u64 = 0
     let scan = Scanner { at: 0 }
@@ -175,7 +221,7 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
             .End => break
             .Op(code) => {
                 match code {
-                    OP_SAVE => { if p.saved.len() < floor + MAX_STATES { p.saved.push(p.state.clone()) } else { unsaved += 1 } }
+                    OP_SAVE => { if p.saved.len() < floor + MAX_STATES { p.save() } else { unsaved += 1 } }
                     OP_RESTORE => { if unsaved > 0 { unsaved -= 1 } else if p.saved.len() > floor { p.restore() } }
                     OP_OBJECT => p.draw_object(mut file, resources, data)
                     OP_EXT_STATE => p.set_ext_state(mut file, resources, data)
@@ -185,12 +231,20 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
                         let space = p.space_named(mut file, resources, data)
                         p.state.fill_space = space
                         p.state.fill = p.spaces[space].first()
+                        p.state.fill_pattern = .None
                     }
                     OP_SPACE_STROKE => {
                         let space = p.space_named(mut file, resources, data)
                         p.state.stroke_space = space
                         p.state.stroke = p.spaces[space].first()
+                        p.state.stroke_pattern = .None
                     }
+                    OP_COLOR_NAMED if p.names_pattern() => p.choose_pattern(mut file, resources, data, false)
+                    OP_COLOR_NAMED_STROKE if p.names_pattern() => p.choose_pattern(mut file, resources, data, true)
+                    OP_SHADE => p.draw_shading(mut file, resources, data)
+                    OP_MARK => p.open_mark(false)
+                    OP_MARK_WITH => p.open_mark(p.marks_hidden(mut file, resources, data))
+                    OP_MARK_END => { if p.marks.len() > marks { p.close_marks(p.marks.len() - 1) } }
                     OP_TEXT_FONT => p.choose_font(mut file, resources, data)
                     OP_SHOW | OP_SHOW_ALL => p.show_operands(mut file, resources, data)
                     OP_SHOW_LINE => {
@@ -203,7 +257,7 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
                         p.next_line(0.0, -p.state.text.leading)
                         p.show_operands(mut file, resources, data)
                     }
-                    _ => p.execute(code)
+                    _ => p.execute(mut file, code)
                 }
                 p.operands.clear()
             }
@@ -211,17 +265,30 @@ pub fn Painter.run(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>,
         }
     }
     while p.saved.len() > floor { p.restore() }
+    p.close_marks(marks)
+}
+
+/// Keep the state for `restore`, and its masks with it.
+fn Painter.save(mut p: Painter) {
+    // The mask that the clip and the soft mask make outlives the states in it.
+    if p.state.soft != NO_MASK && p.state.clip.mask != NO_MASK && !p.area_now().is_empty() { let _ = p.mask_now() }
+    p.saved.push(p.state.clone())
+    p.state.held = masks_of(p.state)
 }
 
 fn Painter.restore(mut p: Painter) {
     let .Some(s) = (try p.saved.pop()).ok() else { return }
     p.dashes.truncate(s.dash_start + s.dash_len)
-    p.canvas.masks.truncate(masks_of(s))
+    p.canvas.masks.truncate(std.num.max(masks_of(s), p.mask_floor))
     p.state = s
 }
 
-/// How many masks a state needs: its own and the ones before it.
-fn masks_of(s: State) -> u64 { if s.clip.mask == NO_MASK { 0 } else { s.clip.mask.to_u64() + 1 } }
+/// How many masks a state needs: its own and the ones before them.
+fn masks_of(s: State) -> u64 {
+    let n = s.held
+    for mask in [s.clip.mask, s.soft, s.through] { if mask != NO_MASK { n = std.num.max(n, mask.to_u64() + 1) } }
+    n
+}
 
 /// Operand `i`, 0 when it is missing or no number.
 fn Painter.arg(p: Painter, i: u64) -> f64 {
@@ -230,7 +297,7 @@ fn Painter.arg(p: Painter, i: u64) -> f64 {
 
 fn Painter.to_px(p: Painter, x: f64, y: f64) -> Point { p.state.ctm.apply(x, y) }
 
-fn Painter.execute(mut p: Painter, code: u32) {
+fn Painter.execute(mut p: Painter, mut file: File, code: u32) needs { SystemFonts } {
     match code {
         OP_GRAY | OP_RGB | OP_CMYK | OP_COLOR | OP_COLOR_NAMED if p.state.shape_only => {}
         OP_GRAY_STROKE | OP_RGB_STROKE | OP_CMYK_STROKE | OP_COLOR_STROKE | OP_COLOR_NAMED_STROKE if p.state.shape_only => {}
@@ -261,24 +328,24 @@ fn Painter.execute(mut p: Painter, code: u32) {
             p.add_rect(x, y, x + w, y + h)
             p.last = (x, y)
         }
-        OP_STROKE => p.paint(.None, true)
+        OP_STROKE => p.paint(mut file, .None, true)
         OP_CLOSE_STROKE => {
             p.path.close()
-            p.paint(.None, true)
+            p.paint(mut file, .None, true)
         }
-        OP_FILL | OP_FILL_OLD => p.paint(.Some(.NonZero), false)
-        OP_FILL_ODD => p.paint(.Some(.EvenOdd), false)
-        OP_BOTH => p.paint(.Some(.NonZero), true)
-        OP_BOTH_ODD => p.paint(.Some(.EvenOdd), true)
+        OP_FILL | OP_FILL_OLD => p.paint(mut file, .Some(.NonZero), false)
+        OP_FILL_ODD => p.paint(mut file, .Some(.EvenOdd), false)
+        OP_BOTH => p.paint(mut file, .Some(.NonZero), true)
+        OP_BOTH_ODD => p.paint(mut file, .Some(.EvenOdd), true)
         OP_CLOSE_BOTH => {
             p.path.close()
-            p.paint(.Some(.NonZero), true)
+            p.paint(mut file, .Some(.NonZero), true)
         }
         OP_CLOSE_BOTH_ODD => {
             p.path.close()
-            p.paint(.Some(.EvenOdd), true)
+            p.paint(mut file, .Some(.EvenOdd), true)
         }
-        OP_NO_PAINT => p.paint(.None, false)
+        OP_NO_PAINT => p.paint(mut file, .None, false)
         OP_CLIP => p.clip_rule = .Some(.NonZero)
         OP_CLIP_ODD => p.clip_rule = .Some(.EvenOdd)
         OP_GRAY => p.set_fill(SPACE_GRAY)
@@ -313,11 +380,13 @@ fn Painter.add_rect(mut p: Painter, x0: f64, y0: f64, x1: f64, y1: f64) {
 
 fn Painter.set_fill(mut p: Painter, space: u64) {
     p.state.fill_space = space
+    p.state.fill_pattern = .None
     if p.color(space) is .Some(c) { p.state.fill = c }
 }
 
 fn Painter.set_stroke(mut p: Painter, space: u64) {
     p.state.stroke_space = space
+    p.state.stroke_pattern = .None
     if p.color(space) is .Some(c) { p.state.stroke = c }
 }
 
@@ -330,9 +399,16 @@ fn Painter.color(mut p: Painter, space: u64) -> Option<u32> {
         let .Number(x) = p.operands[i] else { return .None }
         v[i] = x
     }
-    if p.color_steps > MAX_COLOR_STEPS { return .None }
-    p.color_steps += p.spaces[space].cost()
+    if !p.pays_color(p.spaces[space].cost()) { return .None }
     .Some(p.spaces[space].pixel(v[..n]))
+}
+
+/// Whether there is time for a color of this cost. Plain ones always have it.
+fn Painter.pays_color(mut p: Painter, cost: u64) -> bool {
+    if cost <= 1 { return true }
+    if p.color_steps > MAX_COLOR_STEPS { return false }
+    p.color_steps += cost
+    true
 }
 
 fn Painter.set_dash(mut p: Painter) {
@@ -372,31 +448,60 @@ fn Painter.set_dash_object(mut p: Painter, mut file: File, pair: pdf.ObjId) {
 }
 
 /// Fill and stroke the path, cut the clip with it if that was asked, and drop it.
-fn Painter.paint(mut p: Painter, fill: Option<Rule>, stroke: bool) {
-    let area = p.state.clip.area
+fn Painter.paint(mut p: Painter, mut file: File, fill: Option<Rule>, stroke: bool) needs { SystemFonts } {
+    let area = p.area_now()
     // A page that is read has a clip, for its pictures, and nothing to draw on.
-    if !p.path.is_empty() && !area.is_empty() && !p.reader.on {
-        p.canvas.mask = p.state.clip.mask
-        p.canvas.multiply = p.state.multiply
+    if !p.path.is_empty() && !area.is_empty() && !p.reader.on && p.hidden == 0 {
         if fill is .Some(rule) {
-            p.canvas.color = p.state.fill
-            p.canvas.alpha = p.state.fill_alpha
-            p.raster.begin(area)
-            p.raster.add_path(p.path)
-            p.raster.sweep(rule, mut p.canvas)
+            if p.state.fill_pattern is .Some(use) {
+                p.paint_pattern(mut file, use, area.intersect(p.path.bounds()), .Some(rule), p.state.fill_alpha)
+            } else {
+                p.use_color(p.state.fill, p.state.fill_alpha)
+                p.sweep_path(area, .Some(rule))
+            }
         }
         if stroke {
-            p.canvas.color = p.state.stroke
-            p.canvas.alpha = p.state.stroke_alpha
-            p.raster.begin(area)
-            let dash = p.dashes.view_of()[p.state.dash_start..(p.state.dash_start + p.state.dash_len)]
-            p.raster.add_stroke(p.path, p.state.pen, p.state.ctm, dash, p.state.dash_phase)
-            p.raster.sweep(.NonZero, mut p.canvas)
+            if p.state.stroke_pattern is .Some(use) {
+                p.paint_pattern(mut file, use, area.intersect(p.line_bounds()), .None, p.state.stroke_alpha)
+            } else {
+                p.use_color(p.state.stroke, p.state.stroke_alpha)
+                p.sweep_path(area, .None)
+            }
         }
     }
     if p.clip_rule is .Some(rule) { p.cut_clip(rule) }
     p.clip_rule = .None
     p.path.clear()
+}
+
+/// Draw with a color through the clip and the soft mask from now on.
+fn Painter.use_color(mut p: Painter, color: u32, alpha: u32) {
+    p.canvas.mask = p.mask_now()
+    p.canvas.blend = p.state.blend
+    p.canvas.color = color
+    p.canvas.alpha = alpha
+}
+
+/// Send the path to the canvas: what it holds by `fill`, or else its line.
+fn Painter.sweep_path(mut p: Painter, area: Box, fill: Option<Rule>) {
+    p.raster.begin(area)
+    if fill is .Some(rule) {
+        p.raster.add_path(p.path)
+        p.raster.sweep(rule, mut p.canvas)
+        return
+    }
+    let dash = p.dashes.view_of()[p.state.dash_start..(p.state.dash_start + p.state.dash_len)]
+    p.raster.add_stroke(p.path, p.state.pen, p.state.ctm, dash, p.state.dash_phase)
+    p.raster.sweep(.NonZero, mut p.canvas)
+}
+
+/// The pixels that the line along the path can touch.
+fn Painter.line_bounds(p: Painter) -> Box {
+    let b = p.path.bounds()
+    let m = p.state.ctm
+    let wide = p.state.pen.width.abs() * m.a.hypot(m.b).max(m.c.hypot(m.d)) * p.state.pen.miter.max(1.5) / 2.0
+    let more = (wide + 2.0).min(1.0e6).to_i32()
+    Box { x0: b.x0 - more, y0: b.y0 - more, x1: b.x1 + more, y1: b.y1 + more }
 }
 
 fn Painter.cut_clip(mut p: Painter, rule: Rule) {
@@ -415,8 +520,9 @@ fn Painter.cut_clip(mut p: Painter, rule: Rule) {
     p.raster.add_path(p.path)
     p.raster.sweep(rule, mut m)
     if clip.mask != NO_MASK { m.multiply(p.canvas.masks[clip.mask.to_u64()]) }
-    let n = p.saved.len()
-    p.canvas.masks.truncate(if n == 0 { 0 } else { masks_of(p.saved[n - 1]) })
+    let soft = if p.state.soft == NO_MASK { 0 } else { p.state.soft.to_u64() + 1 }
+    p.canvas.masks.truncate(std.num.max(std.num.max(p.state.held, soft), p.mask_floor))
+    p.state.through = NO_MASK
     p.state.clip.mask = p.canvas.masks.len().to_u32()
     p.canvas.masks.push(move m)
 }
@@ -443,7 +549,8 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
     let .Some(gs) = p.named(mut file, resources, "ExtGState", data) else { return }
     if file.get_number(gs, "ca") is .Some(a) { p.state.fill_alpha = to_byte(a) }
     if file.get_number(gs, "CA") is .Some(a) { p.state.stroke_alpha = to_byte(a) }
-    if file.get(gs, "BM") is .Some(mode) { p.state.multiply = multiplies(mut file, mode) }
+    if file.get(gs, "BM") is .Some(mode) { p.state.blend = blend_of_state(mut file, mode) }
+    if file.get(gs, "SMask") is .Some(mask) { p.set_soft(mut file, mask) }
     if file.get_number(gs, "LW") is .Some(w) { p.state.pen.width = w }
     if file.get_number(gs, "LC") is .Some(c) { p.state.pen.cap = cap_of(c) }
     if file.get_number(gs, "LJ") is .Some(j) { p.state.pen.join = join_of(j) }
@@ -455,21 +562,10 @@ fn Painter.set_ext_state(mut p: Painter, mut file: File, resources: Option<pdf.O
     if file.get(gs, "D") is .Some(pair) { p.set_dash_object(mut file, pair) }
 }
 
-/// Whether the blend mode `mode` is `Multiply`. It is a name, or a list of
-/// which the first one that is known counts. Every other mode covers.
-fn multiplies(mut file: File, mode: pdf.ObjId) -> bool {
-    if file.is_name(mode, "Multiply") { return true }
-    for i in 0..std.num.min(file.array_len(mode), MAX_BLEND_MODES) {
-        let .Some(one) = file.item(mode, i) else { continue }
-        if file.is_name(one, "Multiply") { return true }
-        if file.is_name(one, "Normal") || file.is_name(one, "Compatible") { break }
-    }
-    false
-}
-
 fn Painter.draw_object(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) needs { SystemFonts } {
     let .Some(object) = p.named(mut file, resources, "XObject", data) else { return }
     let .Some(kind) = file.get(object, "Subtype") else { return }
+    if p.hidden > 0 || file.is_off(object) { return }
     if file.is_name(kind, "Form") && p.enter(object) {
         p.draw_form(mut file, object, resources)
         p.leave()
@@ -485,7 +581,7 @@ fn Painter.enter(mut p: Painter, content: pdf.ObjId) -> bool {
     if p.open_forms.contains(content) { return false }
     p.open_forms.push(content)
     p.forms += 1
-    p.saved.push(p.state.clone())
+    p.save()
     true
 }
 
@@ -502,6 +598,8 @@ fn Painter.draw_apart(mut p: Painter, mut file: File, form: pdf.ObjId, ctm: Matr
     p.path.clear()
     p.clip_rule = .None
     p.canvas.masks.clear()
+    p.mask_floor = 0
+    p.close_marks(0)
     p.state = first_state(ctm, p.canvas.area())
     p.text = IDENTITY
     p.line = IDENTITY
@@ -528,5 +626,11 @@ fn Painter.draw_form(mut p: Painter, mut file: File, form: pdf.ObjId, resources:
         }
     }
     let own = file.get(form, "Resources")
-    p.run(mut file, if own is .Some(_) { own } else { resources }, content)
+    let names = if own is .Some(_) { own } else { resources }
+    let base = p.base
+    p.base = p.state.ctm
+    let group = p.open_group(mut file, form, names)
+    p.run(mut file, names, content)
+    if group is .Some(g) { p.close_group(g) }
+    p.base = base
 }

@@ -74,22 +74,46 @@ pub struct Placement {
     pub stencil: bool
 }
 
+/// The place of a picture with a pixel for each of `area`.
+fn Placement.direct(area: Box) -> Placement {
+    Placement { from_page: moved(-area.x0.to_f64(), -area.y0.to_f64()), smooth: false, stencil: false }
+}
+
 /// One pixel of the picture is one of the page.
 fn Placement.is_direct(p: Placement) -> bool {
     let m = p.from_page
     m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == m.e.floor() && m.f == m.f.floor()
 }
 
+/// A drawing that waits while a group is drawn over it.
+struct Layer {
+    bitmap: Bitmap
+    left: i32
+    top: i32
+    clear: bool
+    behind: Vec<u32>
+}
+
 pub struct Canvas {
+    /// The page, or the group that is being drawn.
     pub bitmap: Bitmap
+    /// Where the bitmap lies on the page.
+    priv left: i32
+    priv top: i32
+    /// Its pixels have opacity, and colors that are times it.
+    priv clear: bool
+    /// For each pixel what lies under the group, for the colors that are
+    /// blended with it. Empty when the group does not see it.
+    priv behind: Vec<u32>
+    /// What the group goes over, the page first.
+    priv under: Vec<Layer>
     pub masks: Vec<Mask>
     /// The mask that spans go through now.
     pub mask: u32
     /// The color of the spans, `0xRRGGBBFF`, and how opaque it is, 0 to 255.
     pub color: u32
     pub alpha: u32
-    /// Multiply what lies under the spans with them instead of covering it.
-    pub multiply: bool
+    pub blend: Blend
     pub paint: Paint
     pub picture: Pixmap
     /// The pixels of the paint for one span.
@@ -99,11 +123,16 @@ pub struct Canvas {
 pub fn Canvas.new(width: u32, height: u32) -> Canvas {
     Canvas {
         bitmap: Bitmap { width, height, pixels: Vec.filled(width.to_u64() * height.to_u64(), 0xFFFF_FFFF) }
+        left: 0
+        top: 0
+        clear: false
+        behind: []
+        under: []
         masks: []
         mask: NO_MASK
         color: 0x0000_00FF
         alpha: 255
-        multiply: false
+        blend: .Normal
         paint: .Plain
         picture: Pixmap.empty()
         line: []
@@ -111,8 +140,86 @@ pub fn Canvas.new(width: u32, height: u32) -> Canvas {
 }
 
 pub fn Canvas.area(c: Canvas) -> Box {
-    Box { x0: 0, y0: 0, x1: c.bitmap.width.to_i32(), y1: c.bitmap.height.to_i32() }
+    Box { x0: c.left, y0: c.top, x1: c.left + c.bitmap.width.to_i32(), y1: c.top + c.bitmap.height.to_i32() }
 }
+
+/// Where the pixel `x`, `y` of the page is in the bitmap.
+@inline(always)
+@overflow(wrap)
+fn Canvas.place(c: Canvas, x: i32, y: i32) -> u64 {
+    (y - c.top).to_u64() * c.bitmap.width.to_u64() + (x - c.left).to_u64()
+}
+
+/// Draw on a clear picture of `area` from now on. With `seen`, blend modes see
+/// through it what is drawn already.
+pub fn Canvas.open(mut c: Canvas, area: Box, seen: bool) {
+    let (width, height) = ((area.x1 - area.x0).to_u32(), (area.y1 - area.y0).to_u32())
+    let n = width.to_u64()
+    let behind: Vec<u32> = []
+    if seen {
+        behind = Vec.with_capacity(n * height.to_u64())
+        for y in area.y0..area.y1 {
+            let from = c.place(area.x0, y)
+            for i in from..(from + n) { behind.push(if c.behind.is_empty() { c.bitmap.pixels[i] } else { over_any(c.behind[i], c.bitmap.pixels[i]) }) }
+        }
+    }
+    let fresh = Bitmap { width, height, pixels: Vec.filled(n * height.to_u64(), 0) }
+    let layer = Layer { bitmap: std.mem.replace(mut c.bitmap, move fresh), left: c.left, top: c.top, clear: c.clear, behind: std.mem.replace(mut c.behind, move behind) }
+    c.under.push(move layer)
+    c.left = area.x0
+    c.top = area.y0
+    c.clear = true
+}
+
+/// What was drawn since `open`. Drawing goes on where it was before.
+pub fn Canvas.close(mut c: Canvas) -> Pixmap {
+    let .Ok(layer) = (try c.under.pop()) else { return Pixmap.empty() }
+    c.left = layer.left
+    c.top = layer.top
+    c.clear = layer.clear
+    c.behind = layer.behind
+    let done = std.mem.replace(mut c.bitmap, layer.bitmap)
+    Pixmap { width: done.width.to_u64(), height: done.height.to_u64(), pixels: done.pixels, opaque: false }
+}
+
+/// Draw a picture that has one pixel for each of `area`.
+pub fn Canvas.put(mut c: Canvas, move picture: Pixmap, area: Box) {
+    c.paint = .Picture(Placement.direct(area))
+    c.picture = picture
+    c.fill_box(area)
+    c.paint = .Plain
+    c.picture = Pixmap.empty()
+}
+
+/// Whether the fast ways of drawing do: the page is opaque and the color
+/// covers it or multiplies it.
+@inline(always)
+fn Canvas.is_plain(c: Canvas) -> bool { !c.clear && (c.blend is .Normal || c.blend is .Multiply) }
+
+/// Draw the first `n` pixels of `line` from `x` on, in any blend mode.
+@overflow(wrap)
+fn Canvas.lay(mut c: Canvas, y: i32, x: i32, n: u64, alpha: u32) {
+    let at = c.place(x, y)
+    let blend = c.blend
+    let line = c.line.view_of()[..n]
+    let row = c.bitmap.pixels.items.slice_mut(at, at + n)
+    let behind: [u32] = if c.behind.is_empty() { [] } else { c.behind.view_of()[at..(at + n)] }
+    let through: [u8] = []
+    if c.mask != NO_MASK {
+        let m = c.masks[c.mask.to_u64()]
+        let from = m.row(y) + (x - m.area.x0).to_u64()
+        through = m.cover.view_of()[from..(from + n)]
+    }
+    for i in 0..n {
+        let a = if through.is_empty() { alpha } else { scale255(through[i].to_u32(), alpha) }
+        let src = mix(0, line[i], a + (a >> 7))
+        if src & 0xFF == 0 { continue }
+        row[i] = if blend is .Normal { over_any(row[i], src) } else { blended(row[i], src, blend, if behind.is_empty() { 0 } else { behind[i] }) }
+    }
+}
+
+/// Make `line` hold `n` pixels at least.
+fn Canvas.reserve_line(mut c: Canvas, n: u64) { if c.line.len() < n { c.line = Vec.filled(n, 0) } }
 
 /// `a * b / 255` for two values of 0 to 255, right at both ends.
 @inline(always)
@@ -186,14 +293,20 @@ impl Sink for Canvas {
     @overflow(wrap)
     fn span(mut s: Canvas, y: i32, x0: i32, x1: i32, cover: u32) {
         let n = (x1 - x0).to_u64()
-        let at = y.to_u64() * s.bitmap.width.to_u64() + x0.to_u64()
+        let at = s.place(x0, y)
         let alpha = scale255(cover, s.alpha)
         let color = s.color
         if s.paint is .Picture(p) {
             s.picture_span(p, y, x0, n, alpha)
             return
         }
-        if s.multiply {
+        if !s.is_plain() {
+            s.reserve_line(n)
+            for i in 0..n { s.line[i] = color }
+            s.lay(y, x0, n, alpha)
+            return
+        }
+        if s.blend is .Multiply {
             s.multiply_span(y, x0, n, alpha)
             return
         }
@@ -217,7 +330,7 @@ impl Sink for Canvas {
 /// Multiply `n` pixels from `x` on with the color.
 @overflow(wrap)
 fn Canvas.multiply_span(mut c: Canvas, y: i32, x: i32, n: u64, alpha: u32) {
-    let at = y.to_u64() * c.bitmap.width.to_u64() + x.to_u64()
+    let at = c.place(x, y)
     let color = c.color
     let row = c.bitmap.pixels.items.slice_mut(at, at + n)
     if c.mask == NO_MASK {
@@ -233,15 +346,19 @@ fn Canvas.multiply_span(mut c: Canvas, y: i32, x: i32, n: u64, alpha: u32) {
 /// Draw `n` pixels of the picture from `x` on.
 @overflow(wrap)
 fn Canvas.picture_span(mut c: Canvas, p: Placement, y: i32, x: i32, n: u64, alpha: u32) {
-    if c.line.len() < n { c.line = Vec.filled(n, 0) }
+    c.reserve_line(n)
     c.picture.fetch(p, y, x, mut c.line.items.slice_mut(0, n))
     if p.stencil {
         for i in 0..n { c.line[i] = mix(0, c.color, (c.line[i] & 0xFF) + (c.line[i] >> 7 & 1)) }
     }
-    let at = y.to_u64() * c.bitmap.width.to_u64() + x.to_u64()
+    if !c.is_plain() {
+        c.lay(y, x, n, alpha)
+        return
+    }
+    let at = c.place(x, y)
     let row = c.bitmap.pixels.items.slice_mut(at, at + n)
     let line = c.line.view_of()[..n]
-    if c.multiply {
+    if c.blend is .Multiply {
         if c.mask == NO_MASK {
             for i in 0..n { row[i] = times_clear(row[i], line[i], alpha) }
             return
@@ -300,11 +417,18 @@ pub fn Canvas.stamp(mut c: Canvas, cover: [u8], area: Box, x: i32, y: i32, clip:
     if shown.is_empty() { return }
     let width = (placed.x1 - placed.x0).to_u64()
     let n = (shown.x1 - shown.x0).to_u64()
-    let (color, alpha, multiply) = (c.color, c.alpha, c.multiply)
+    let (color, alpha, multiply) = (c.color, c.alpha, c.blend is .Multiply)
+    let plain = c.is_plain()
+    if !plain { c.reserve_line(n) }
     for row in shown.y0..shown.y1 {
         let from = (row - placed.y0).to_u64() * width + (shown.x0 - placed.x0).to_u64()
         let through = cover[from..(from + n)]
-        let at = row.to_u64() * c.bitmap.width.to_u64() + shown.x0.to_u64()
+        if !plain {
+            for i in 0..n { c.line[i] = mix(0, color, through[i].to_u32() + (through[i] >> 7).to_u32()) }
+            c.lay(row, shown.x0, n, alpha)
+            continue
+        }
+        let at = c.place(shown.x0, row)
         let pixels = c.bitmap.pixels.items.slice_mut(at, at + n)
         if c.mask == NO_MASK {
             for i in 0..pixels.len() {

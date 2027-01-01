@@ -1,0 +1,316 @@
+/// Shadings: colors that go over into each other, along a line, between two
+/// circles, by a function of the place, or over a mesh.
+namespace octavo
+
+pub struct Shading {
+    priv kind: ShadingKind
+    priv space: ColorSpace
+    /// From the number that the shading goes along to a color of the space.
+    priv mix: Vec<Function>
+    priv background: Option<u32>
+    priv bbox: Option<Rect>
+    /// The colors between both ends, `SHADES` of them, when it goes along a line.
+    priv shades: Vec<u32>
+}
+
+enum ShadingKind {
+    /// A function of both coordinates, in its own space.
+    Plane { domain: [f64; 4], own: Matrix }
+    /// Along the line between two points.
+    Line { ends: [f64; 4], along: Along }
+    /// From one circle to another: each has a center and a radius.
+    Circles { ends: [f64; 6], along: Along }
+    Mesh(Mesh)
+}
+
+/// The numbers at both ends, and whether the color goes on past them.
+@derive(Copy)
+struct Along {
+    from: f64
+    to: f64
+    before: bool
+    after: bool
+}
+
+/// The most pixels along a side of a square with one color.
+const MAX_SQUARE: u64 = 64
+/// The colors of a shading that goes along a line are looked up in this many steps.
+const SHADES: u64 = 1024
+
+pub fn Shading.load(mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, mut steps: u64) -> Option<Shading> {
+    if steps > MAX_COLOR_STEPS { return .None }
+    let number = whole(file.get_number(id, "ShadingType") ?? 0.0)
+    if number < 1 || number > 7 || (number == 2 || number == 3) && file.get(id, "Coords") is .None { return .None }
+    let .Some(named) = file.get(id, "ColorSpace") else { return .None }
+    let .Some(space) = ColorSpace.load(mut file, named, resources) else { return .None }
+    steps += space.weight()
+    if space.components() == 0 { return .None }
+    let mix: Vec<Function> = []
+    if file.get(id, "Function") is .Some(f) { mix = Function.load_all(mut file, f) }
+    for f in mix { steps += f.weight() }
+    let background: Option<u32> = .None
+    let back = file.number_list(id, "Background")
+    if back.len() == space.components() { background = .Some(space.pixel(back)) }
+    let bbox: Option<Rect> = .None
+    if file.get(id, "BBox") is .Some(b) { bbox = file.rect(b) }
+    if number <= 3 && mix.is_empty() { return .None }
+    let kind: ShadingKind = match number {
+        1 => {
+            let domain: [f64; 4] = [0.0, 1.0, 0.0, 1.0]
+            if file.get(id, "Domain") is .Some(d) { let _ = file.numbers(d, mut domain) }
+            .Plane { domain, own: file.matrix(id) }
+        }
+        2 => {
+            let ends = [0.0f64; 4]
+            let .Some(c) = file.get(id, "Coords") else { return .None }
+            if !file.numbers(c, mut ends) { return .None }
+            .Line { ends, along: file.along(id) }
+        }
+        3 => {
+            let ends = [0.0f64; 6]
+            let .Some(c) = file.get(id, "Coords") else { return .None }
+            if !file.numbers(c, mut ends) { return .None }
+            .Circles { ends, along: file.along(id) }
+        }
+        4 | 5 | 6 | 7 => {
+            let .Some(m) = Mesh.load(mut file, id, number, space, !mix.is_empty(), mut steps) else { return .None }
+            .Mesh(m)
+        }
+        _ => return .None
+    }
+    let s = Shading { kind, space, mix, background, bbox, shades: [] }
+    let ends: Option<(f64, f64)> = match s.kind {
+        .Plane { .. } => .None
+        .Line { along, .. } | .Circles { along, .. } => .Some((along.from, along.to))
+        .Mesh(m) => if s.mix.is_empty() { .None } else { .Some((m.from, m.to)) }
+    }
+    if ends is .Some((from, to)) {
+        if steps + s.cost() * SHADES > MAX_COLOR_STEPS { return .None }
+        let shades = s.mixed(from, to, mut steps)
+        s.shades = shades
+    }
+    // All but the ones by place have their colors now.
+    if !(s.kind is .Plane { .. }) {
+        s.mix = []
+        s.space = .Gray
+    }
+    .Some(s)
+}
+
+/// A shading that was looked for, and what was found. Its color space may
+/// have a name in the resources.
+struct KnownShading {
+    id: pdf.ObjId
+    resources: Option<pdf.ObjId>
+    shading: Option<Shading>
+}
+
+const MAX_KNOWN_SHADINGS: u64 = 256
+/// Numbers of all the shadings that are kept.
+const MAX_KEPT_NUMBERS: u64 = 8_388_608
+/// What it counts for to look for a shading in vain.
+const FAILED_STEPS: u64 = 1_000_000
+
+/// How many numbers it keeps, about.
+fn KnownShading.weight(k: KnownShading) -> u64 {
+    let .Some(s) = k.shading else { return 16 }
+    let all = s.shades.len() + s.space.weight()
+    for f in s.mix { all += f.weight() }
+    if s.kind is .Mesh(m) { all += m.corners.len() * 8 + m.triangles.len() + m.patches.len() * 80 }
+    all
+}
+
+/// The pixels `area` of the shading `id`: see `Shading.draw`.
+fn Painter.shade(mut p: Painter, mut file: File, id: pdf.ObjId, resources: Option<pdf.ObjId>, to_page: Matrix, area: Box, background: bool) -> Option<Pixmap> {
+    let known: Option<KnownShading> = .None
+    for i in 0..p.shadings.len() {
+        if p.shadings[i].id == id && p.shadings[i].resources == resources {
+            known = (try p.shadings.remove(i)).ok()
+            break
+        }
+    }
+    if known is .None {
+        let shading = Shading.load(mut file, id, resources, mut p.shade_steps)
+        // Without time it is not known to be broken.
+        if shading is .None && p.shade_steps > MAX_COLOR_STEPS { return .None }
+        if shading is .None { p.shade_steps += FAILED_STEPS }
+        let fresh = KnownShading { id, resources, shading }
+        let all = fresh.weight()
+        for k in p.shadings { all += k.weight() }
+        if p.shadings.len() >= MAX_KNOWN_SHADINGS || all > MAX_KEPT_NUMBERS { p.shadings.clear() }
+        known = .Some(fresh)
+    }
+    let .Some(k) = known else { return .None }
+    let picture: Option<Pixmap> = if k.shading is .Some(s) { s.draw(to_page, area, background, mut p.shade_steps) } else { .None }
+    if k.weight() <= MAX_KEPT_NUMBERS { p.shadings.push(move k) }
+    picture
+}
+
+/// The `Matrix` of a dictionary.
+fn File.matrix(mut f: File, dict: pdf.ObjId) -> Matrix {
+    let v: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    let .Some(m) = f.get(dict, "Matrix") else { return IDENTITY }
+    if !f.numbers(m, mut v) { return IDENTITY }
+    Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+}
+
+fn File.along(mut f: File, id: pdf.ObjId) -> Along {
+    let domain: [f64; 2] = [0.0, 1.0]
+    if f.get(id, "Domain") is .Some(d) { let _ = f.numbers(d, mut domain) }
+    let extend = [false, false]
+    if f.get(id, "Extend") is .Some(e) {
+        for i in 0..2u64 { if f.item(e, i) is .Some(one) { extend[i] = f.value(one) is .Bool(true) } }
+    }
+    Along { from: domain[0], to: domain[1], before: extend[0], after: extend[1] }
+}
+
+/// About how many steps it takes to mix a color.
+fn Shading.cost(s: Shading) -> u64 {
+    let steps = s.space.cost()
+    for f in s.mix { steps += f.cost() }
+    steps
+}
+
+/// The color for what goes into the functions, or of the numbers themselves.
+fn Shading.pixel(s: Shading, input: [f64]) -> u32 {
+    if s.mix.is_empty() { return s.space.pixel(input) }
+    let mixed = [0.0f64; 32]
+    let n: u64 = 0
+    for f in s.mix { n += f.run(input, mut mixed[n..]) }
+    s.space.pixel(mixed[..n])
+}
+
+/// The colors between two numbers, `SHADES` of them.
+fn Shading.mixed(s: Shading, from: f64, to: f64, mut steps: u64) -> Vec<u32> {
+    steps += s.cost() * SHADES
+    let out = Vec.with_capacity<u32>(SHADES)
+    for i in 0..SHADES { out.push(s.pixel([from + (to - from) * i.to_f64() / (SHADES - 1).to_f64()])) }
+    out
+}
+
+@inline(always)
+fn shade_at(part: f64) -> u64 { (part.max(0.0).min(1.0) * (SHADES - 1).to_f64() + 0.5).to_u64() }
+
+/// The pixels `area` of a page, to which `to_page` maps the shading. Where it
+/// paints nothing they are clear, or have its background if that is wanted.
+fn Shading.draw(s: Shading, to_page: Matrix, area: Box, background: bool, mut steps: u64) -> Option<Pixmap> {
+    if area.is_empty() { return .None }
+    let (width, height) = ((area.x1 - area.x0).to_u64(), (area.y1 - area.y0).to_u64())
+    let pixels: Vec<u32> = Vec.filled(width * height, 0)
+    let back = to_page.inverse()
+    if back is .Some(from_page) {
+        match s.kind {
+            .Plane { domain, own } => s.draw_plane(domain, own, from_page, area, mut pixels, mut steps)
+            .Line { ends, along } => s.draw_line(ends, along, from_page, area, mut pixels)
+            .Circles { ends, along } => s.draw_circles(ends, along, from_page, area, mut pixels)
+            .Mesh(m) => m.draw(to_page, area, s.shades, mut pixels, mut steps)
+        }
+        if s.bbox is .Some(b) { cut_to(b, from_page, area, mut pixels) }
+    }
+    if background && s.background is .Some(color) {
+        for px in mut pixels { if px == 0 { px = color } }
+    }
+    .Some(Pixmap { width, height, pixels, opaque: false })
+}
+
+/// Clear the pixels whose middle is outside `b`.
+fn cut_to(b: Rect, from_page: Matrix, area: Box, mut pixels: [u32]) {
+    let m = from_page
+    let i: u64 = 0
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let (u, v) = (m.a * px + m.c * py + m.e, m.b * px + m.d * py + m.f)
+            if !(u >= b.x0 && u <= b.x1 && v >= b.y0 && v <= b.y1) { pixels[i] = 0 }
+            i += 1
+        }
+    }
+}
+
+fn Shading.draw_plane(s: Shading, domain: [f64; 4], own: Matrix, from_page: Matrix, area: Box, mut pixels: [u32], mut steps: u64) {
+    let .Some(back) = own.inverse() else { return }
+    let m = from_page.then(back)
+    let cost = s.cost()
+    // Where there is not enough time for each pixel, squares of them share one color.
+    let side: u64 = 1
+    while area.pixels() / (side * side) * cost > MAX_COLOR_STEPS.saturating_sub(steps) / 4 {
+        side *= 2
+        if side > MAX_SQUARE { return }
+    }
+    let width = (area.x1 - area.x0).to_u64()
+    let colors: Vec<u32> = Vec.filled(width / side + 1, 0)
+    let i: u64 = 0
+    for y in area.y0..area.y1 {
+        let down = (y - area.y0).to_u64() % side
+        for x in area.x0..area.x1 {
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let (u, v) = (m.a * px + m.c * py + m.e, m.b * px + m.d * py + m.f)
+            let column = i % width / side
+            if down == 0 && i % width % side == 0 {
+                colors[column] = s.pixel([u.max(domain[0]).min(domain[1]), v.max(domain[2]).min(domain[3])])
+                steps += cost
+            }
+            if u >= domain[0] && u <= domain[1] && v >= domain[2] && v <= domain[3] { pixels[i] = colors[column] }
+            i += 1
+        }
+    }
+}
+
+fn Shading.draw_line(s: Shading, ends: [f64; 4], along: Along, from_page: Matrix, area: Box, mut pixels: [u32]) {
+    let (dx, dy) = (ends[2] - ends[0], ends[3] - ends[1])
+    let length = dx * dx + dy * dy
+    if !(length > 0.0) { return }
+    let m = from_page
+    // How far along the line a pixel is changes evenly over the page.
+    let step_x = (m.a * dx + m.b * dy) / length
+    let step_y = (m.c * dx + m.d * dy) / length
+    let start = ((m.e - ends[0]) * dx + (m.f - ends[1]) * dy) / length
+    let i: u64 = 0
+    for y in area.y0..area.y1 {
+        let row = start + step_y * (y.to_f64() + 0.5)
+        for x in area.x0..area.x1 {
+            let t = row + step_x * (x.to_f64() + 0.5)
+            if (t >= 0.0 || along.before) && (t <= 1.0 || along.after) { pixels[i] = s.shades[shade_at(t)] }
+            i += 1
+        }
+    }
+}
+
+/// A place has the color of the last circle that goes through it.
+fn Shading.draw_circles(s: Shading, ends: [f64; 6], along: Along, from_page: Matrix, area: Box, mut pixels: [u32]) {
+    let (x0, y0, r0) = (ends[0], ends[1], ends[2].max(0.0))
+    let (dx, dy, dr) = (ends[3] - x0, ends[4] - y0, ends[5].max(0.0) - r0)
+    if dx == 0.0 && dy == 0.0 && dr == 0.0 { return }
+    let m = from_page
+    let a = dx * dx + dy * dy - dr * dr
+    let level = a.abs() < 1.0e-9 * (dx * dx + dy * dy + dr * dr)
+    let i: u64 = 0
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let (u, v) = (m.a * px + m.c * py + m.e - x0, m.b * px + m.d * py + m.f - y0)
+            let b = u * dx + v * dy + r0 * dr
+            let c = u * u + v * v - r0 * r0
+            let roots = (0.0f64, 0.0f64)
+            let real = true
+            if level {
+                real = b != 0.0
+                roots = (c / (2.0 * b), c / (2.0 * b))
+            } else {
+                let d = b * b - a * c
+                real = d >= 0.0
+                let root = d.max(0.0).sqrt()
+                roots = ((b + root) / a, (b - root) / a)
+            }
+            if real {
+                for t in [roots.0.max(roots.1), roots.0.min(roots.1)] {
+                    if (t >= 0.0 || along.before) && (t <= 1.0 || along.after) && r0 + t * dr >= 0.0 {
+                        pixels[i] = s.shades[shade_at(t)]
+                        break
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}

@@ -1,0 +1,80 @@
+namespace octavo
+
+/// A page with the layers `One` and `Two` as its objects 5 and 6, whose
+/// catalog has `plan` and whose marked content goes by the names in `names`.
+fn layered(plan: str, names: str, content: str, more: [str]) -> Vec<u8> {
+    let bodies: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << $plan >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 7 0 R >> /XObject << /X 8 0 R >> /Properties << /One 5 0 R /Two 6 0 R $names >> >> /Annots [9 0 R] >>",
+        stream_of("", content),
+        "<< /Type /OCG /Name (One) /Usage << /View << /ViewState /OFF >> >> >>",
+        "<< /Type /OCG /Name (Two) >>",
+        half_font(),
+    ]
+    for m in more { bodies.push(m.clone()) }
+    pdf_of(bodies)
+}
+
+/// Whether the content that goes by `/It` shows.
+fn shows_it(plan: str, it: str) -> bool fails { Unreadable } {
+    let d = Document.open(layered(plan, "/It $it", "1 0 0 rg /OC /It BDC 0 0 1 1 re f EMC", []))?
+    provide { SystemFonts.None } { d.render(0, 1.0) }.count(RED) == 1
+}
+
+test "a layer shows unless the file turns it off" {
+    assert shows_it("", "5 0 R")?
+    assert !shows_it("/OFF [5 0 R]", "5 0 R")? && shows_it("/OFF [5 0 R]", "6 0 R")?
+    assert !shows_it("/BaseState /OFF /ON [5 0 R]", "6 0 R")? && shows_it("/BaseState /OFF /ON [5 0 R]", "5 0 R")?
+    assert !shows_it("/AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >>]", "5 0 R")?
+    assert shows_it("/AS [<< /Event /Print /Category [/Print] /OCGs [5 0 R 6 0 R] >>]", "5 0 R")?
+}
+
+test "a rule about layers counts them" {
+    let off = "/OFF [5 0 R]"
+    for (policy, shown) in [("", true), ("/P /AnyOn", true), ("/P /AllOn", false), ("/P /AnyOff", true), ("/P /AllOff", false)] {
+        assert shows_it(off, "<< /Type /OCMD /OCGs [5 0 R 6 0 R] $policy >>")? == shown
+    }
+    assert !shows_it(off, "<< /Type /OCMD /OCGs 5 0 R >>")? && shows_it(off, "<< /Type /OCMD /OCGs [] >>")?
+    assert shows_it(off, "<< /Type /OCMD /VE [/And [/Not 5 0 R] 6 0 R] >>")?
+    assert !shows_it(off, "<< /Type /OCMD /VE [/Or 5 0 R [/Not 6 0 R]] >>")?
+}
+
+test "a rule that holds itself many times ends" {
+    assert shows_it("", "7 0 R")?
+    let bodies = layered("/OFF [5 0 R]", "/It << /Type /OCMD /VE 8 0 R >>", "1 0 0 rg /OC /It BDC 0 0 1 1 re f EMC", ["[/And ${"8 0 R ".repeat(20)}]"])
+    let d = Document.open(bodies)?
+    provide { SystemFonts.None } { assert d.render(0, 1.0).count(RED) == 1 }
+}
+
+test "a mask that is set in a hidden layer still holds after it" {
+    let mask = stream_of("/Type /XObject /Subtype /Form /BBox [0 0 200 100] /Group << /S /Transparency >>", "0 0 5 10 re f")
+    let gs = "<< /SMask << /S /Alpha /G 8 0 R >> >>"
+    let file = layered("/OFF [5 0 R]", ">> /ExtGState << /S 10 0 R", "/OC /One BDC /S gs EMC 1 0 0 rg 0 0 20 10 re f", [mask, "null", gs])
+    let d = Document.open(file)?
+    provide { SystemFonts.None } { assert d.render(0, 1.0).count(RED) == 50 }
+}
+
+test "a hidden layer hides all that is in it, and no more" {
+    let form = stream_of("/Type /XObject /Subtype /Form /BBox [0 0 200 100] /OC 5 0 R", "1 0 0 rg 0 0 50 50 re f")
+    let look = stream_of("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", "1 0 0 rg 0 0 9 9 re f")
+    let note = "<< /Type /Annot /Subtype /Stamp /Rect [100 50 109 59] /OC 5 0 R /AP << /N 10 0 R >> >>"
+    let content = "/X Do /OC /One BDC /Span BMC 1 0 0 rg 0 0 9 9 re f BT /F 10 Tf 50 50 Td (secret) Tj ET EMC 20 0 9 9 re f EMC EMC 40 0 2 2 re f BT 50 50 Td (open) Tj ET"
+    let hidden = Document.open(layered("/OFF [5 0 R]", "", content, [form.clone(), note.clone(), look.clone()]))?
+    let shown = Document.open(layered("", "", content, [form, note, look]))?
+    provide { SystemFonts.None } {
+        assert hidden.render(0, 1.0).count(RED) == 4 && hidden.read_text(0).all() == "open"
+        assert shown.render(0, 1.0).count(RED) > 2500 && shown.read_text(0).all().contains("secret")
+    }
+}
+
+test "text in a hidden layer is not changed" {
+    provide { SystemFonts.None } {
+        let form = stream_of("/Type /XObject /Subtype /Form /BBox [0 0 200 100] /OC 5 0 R /Resources << /Font << /F 7 0 R >> >>", "BT /F 10 Tf 20 20 Td (stamp) Tj ET")
+        let content = "/OC /One BDC BT /F 10 Tf 20 80 Td (secret) Tj ET EMC BT /F 10 Tf 20 50 Td (open) Tj ET /X Do"
+        let e = Editor.open(layered("/OFF [5 0 R]", "", content, [form, "null"]))?
+        let locks: Vec<str> = []
+        for b in e.text_blocks(0)? { locks.push("${b.text}: ${b.locked}") }
+        assert locks == ["secret: $IN_LAYER", "open: ", "stamp: $IN_LAYER"]
+    }
+}

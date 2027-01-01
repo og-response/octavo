@@ -144,6 +144,14 @@ pub fn ColorSpace.cost(c: ColorSpace) -> u64 {
     steps
 }
 
+/// How many numbers it keeps, about.
+fn ColorSpace.weight(c: ColorSpace) -> u64 {
+    let .Inks { base, mix, .. } = c else { return 256 }
+    let all = base.view().weight()
+    for f in mix { all += f.weight() }
+    all
+}
+
 fn nth(v: [f64], i: u64) -> f64 { if i < v.len() { v[i] } else { 0.0 } }
 
 /// A color as a pixel. Missing numbers count as 0.

@@ -110,7 +110,7 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
     let t = p.state.text
     let to_px = p.text.then(p.state.ctm)
     let em = Matrix { a: t.size * t.stretch, b: 0.0, c: 0.0, d: t.size, e: 0.0, f: t.rise }.then(to_px)
-    let kept = !p.reader.on && t.mode == 0 && em.determinant().abs().sqrt() <= MAX_CACHED_SIZE
+    let kept = !p.reader.on && t.mode == 0 && p.state.fill_pattern is .None && em.determinant().abs().sqrt() <= MAX_CACHED_SIZE
     let strike = if kept { p.glyphs.strike(Strike { font: t.font, a: em.a, b: em.b, c: em.c, d: em.d }) } else { 0 }
     let pen: f64 = 0.0
     let at: u64 = 0
@@ -124,14 +124,16 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
         let place = em
         place.e += pen * to_px.a
         place.f += pen * to_px.b
-        if place.e.abs() < FAR_AWAY && place.f.abs() < FAR_AWAY {
+        if p.hidden > 0 {
+            if t.mode >= 4 && !p.reader.on { p.add_glyph(c, place, true) }
+        } else if place.e.abs() < FAR_AWAY && place.f.abs() < FAR_AWAY {
             if p.reader.on {
                 p.fonts[t.font].read(mut p.font_files, mut file, c.code, mut p.reader.meant)
                 p.reader.add(place, c.width)
             } else if p.fonts[t.font].procs is .Some(procs) {
                 p.draw_procedure(mut file, resources, procs, c, place)
             } else if !kept || !p.stamp_glyph(c, strike, place) {
-                p.draw_outline(c, place)
+                p.draw_outline(mut file, c, place)
             }
         }
         pen += (c.width * t.size + t.char_space + (if c.space { t.word_space } else { 0.0 })) * t.stretch
@@ -141,7 +143,7 @@ fn Painter.show(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, st
 
 /// Draw a glyph from the kept ones. False when it is too large for them.
 fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> bool {
-    if c.glyph == NO_GLYPH { return true }
+    if c.glyph == NO_GLYPH || p.area_now().is_empty() { return true }
     let x = (place.e * STEPS).round() / STEPS
     let y = (place.f * STEPS).round() / STEPS
     let step_x = (x - x.floor()) * STEPS
@@ -162,21 +164,18 @@ fn Painter.stamp_glyph(mut p: Painter, c: Char, strike: u64, place: Matrix) -> b
         p.path.clear()
         made
     }
-    p.canvas.color = p.state.fill
-    p.canvas.alpha = p.state.fill_alpha
-    p.canvas.mask = p.state.clip.mask
-    p.canvas.multiply = p.state.multiply
-    p.canvas.stamp(p.glyphs.cover.view_of()[g.at..], g.area, x.floor().to_i32(), y.floor().to_i32(), p.state.clip.area)
+    p.use_color(p.state.fill, p.state.fill_alpha)
+    p.canvas.stamp(p.glyphs.cover.view_of()[g.at..], g.area, x.floor().to_i32(), y.floor().to_i32(), p.area_now())
     true
 }
 
 /// Fill, stroke or keep for the clip the shape of a glyph.
-fn Painter.draw_outline(mut p: Painter, c: Char, place: Matrix) {
+fn Painter.draw_outline(mut p: Painter, mut file: File, c: Char, place: Matrix) needs { SystemFonts } {
     let mode = p.state.text.mode
     if mode & 3 != 3 {
         p.path.clear()
         p.add_glyph(c, place, false)
-        p.paint(if mode & 3 == 1 { .None } else { .Some(.NonZero) }, mode & 3 != 0)
+        p.paint(mut file, if mode & 3 == 1 { .None } else { .Some(.NonZero) }, mode & 3 != 0)
     }
     if mode >= 4 { p.add_glyph(c, place, true) }
 }
@@ -212,7 +211,10 @@ fn Painter.draw_procedure(mut p: Painter, mut file: File, resources: Option<pdf.
     let (text, line) = (p.text, p.line)
     if p.enter(proc) {
         p.state.ctm = to_em.then(place)
+        let base = p.base
+        p.base = p.state.ctm
         if file.stream(proc) is .Some(content) { p.run(mut file, if own is .Some(_) { own } else { resources }, content) }
+        p.base = base
         p.leave()
     }
     p.text = text

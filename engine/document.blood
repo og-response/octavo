@@ -142,9 +142,13 @@ pub fn Document.render_part(mut d: Document, index: u64, scale: f64, part: Crop)
     let to_px = d.to_picture(index, scale)
     let shown = Matrix { e: to_px.e - part.x.to_f64(), f: to_px.f - part.y.to_f64(), ..to_px }
     d.painter.start(part.width, part.height, shown)
-    d.run_page(index)
     let num = d.pages[index].obj_num
-    if (try pdf.get_obj(d.file.data, mut d.file.doc, num)) is .Ok(page) { d.painter.draw_annotations(mut d.file, page, shown) }
+    let page = (try pdf.get_obj(d.file.data, mut d.file.doc, num)).ok()
+    let resources = d.page_resources(index)
+    let apart = if page is .Some(id) { d.painter.open_page(mut d.file, id, resources) } else { false }
+    d.run_page(index)
+    if apart { d.painter.close_page() }
+    if page is .Some(id) { d.painter.draw_annotations(mut d.file, id, shown) }
     d.painter.finish()
 }
 
@@ -184,8 +188,7 @@ fn Document.make_room(mut d: Document) {
 fn Document.run_page(mut d: Document, index: u64) needs { SystemFonts } {
     d.file.unpacked = 0
     let content = d.content(index)
-    let resources = d.pages[index].inh_resources
-    if resources is .Some(id) { resources = d.file.resolve(id) }
+    let resources = d.page_resources(index)
     d.painter.run(mut d.file, resources, content)
 }
 
