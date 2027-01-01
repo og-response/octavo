@@ -22,7 +22,9 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
-Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but has been used by hand only on Windows. There is no release to download yet, so build it from the source.
+Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but has been used by hand only on Windows.
+
+**Download** it for Windows, macOS or Linux from [the releases](https://github.com/og-response/octavo/releases). Unpack the file and run `octavo-app`; `octavo` is the command line. The programs are not signed, so the system may warn before it runs them.
 
 ## A look around
 
