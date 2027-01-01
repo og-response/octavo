@@ -167,6 +167,7 @@ fn org_nodes(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> OrgNodes {
 fn Reader.organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if !r.has_pages() { return }
     if r.organizing { return r.leave_organize(mut host, .None) }
+    if r.n.tools.open == .Some(.Export) { r.show_tool(mut host, .None) }
     r.end_writing(mut host, true)
     r.close_find(mut host)
     r.field_at = .None
@@ -186,7 +187,11 @@ fn Reader.organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 
 /// Back to reading, at `page` or where one was.
 fn Reader.leave_organize(mut r: Reader, mut host: ovel.host.HeadlessHost, page: Option<u64>) {
-    if !r.organizing { return }
+    // What leaves one screen for the pages leaves the other too.
+    if !r.organizing {
+        if r.export_shows() { r.show_tool(mut host, .None) }
+        return
+    }
     r.drop_thumbs(mut host)
     r.organizing = false
     r.org_drag = .None

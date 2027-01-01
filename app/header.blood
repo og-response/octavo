@@ -48,8 +48,8 @@ const HEAD_NODES: u64 = 240
 const DROP_NODES: u64 = 140
 
 /// A pen whose nodes are made now, so that they keep this place among the others.
-fn ready_pen(mut t: ovel.core.Tree, nodes: u64) -> ovel.pen.Pen<Head> {
-    let p = ovel.pen.Pen.new<Head>()
+fn ready_pen<A: std.Eq + std.Clone>(mut t: ovel.core.Tree, nodes: u64) -> ovel.pen.Pen<A> {
+    let p = ovel.pen.Pen.new<A>()
     p.begin()
     for _ in 0..nodes { p.fill(mut t, ovel.pen.rect(0.0, 0.0, 0.0, 0.0), .{}) }
     let _ = p.end(mut t)
@@ -97,7 +97,7 @@ fn calm_look(dark: bool) -> ovel.calm.Look {
 }
 
 /// A ring 2 units wide round `r`, for what the keyboard is on.
-fn head_ring(mut p: ovel.pen.Pen<Head>, mut t: ovel.core.Tree, r: ovel.layout.Rect, radius: f32, color: u32) {
+fn head_ring<A>(mut p: ovel.pen.Pen<A>, mut t: ovel.core.Tree, r: ovel.layout.Rect, radius: f32, color: u32) {
     for by in [3.0f32, 2.0] {
         p.fill(mut t, ovel.pen.inset(r, -by), .{ edge: color, radius: radius + by })
     }
@@ -120,7 +120,7 @@ fn head_key(mut p: ovel.pen.Pen<Head>, mut t: ovel.core.Tree, k: ovel.calm.Look,
 fn window_key(mut p: ovel.pen.Pen<Head>, mut t: ovel.core.Tree, k: ovel.calm.Look, mut d: Drawn, x: f32, mid: f32, icon: str, act: Head, name: str) {
     let r = ovel.pen.rect(x, mid - ROUND / 2.0, ROUND, ROUND)
     if p.is_hot(act) { p.fill(mut t, r, .{ color: k.hover, radius: ROUND / 2.0 }) }
-    if p.is_ringed(act) { head_ring(mut p, mut t, ovel.pen.inset(r, 3.0), ROUND / 2.0, k.accent) }
+    if p.is_ringed(act) { head_ring<Head>(mut p, mut t, ovel.pen.inset(r, 3.0), ROUND / 2.0, k.accent) }
     p.icon(mut t, ovel.pen.inset(r, 10.5), icon, 24.0, 2.0, k.ink)
     p.spot(r, act, name)
     d.add(r, act, name, true)
@@ -152,7 +152,7 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
 
     let logo = ovel.pen.rect(16.0, mid - ROUND / 2.0, ROUND, ROUND)
     if r.n.head.is_hot(.Logo) || r.menu is .Some(_) { r.n.head.fill(mut host.tree, logo, .{ color: k.hover, radius: 10.0 }) }
-    if r.n.head.is_ringed(.Logo) { head_ring(mut r.n.head, mut host.tree, ovel.pen.inset(logo, 2.0), 10.0, k.accent) }
+    if r.n.head.is_ringed(.Logo) { head_ring<Head>(mut r.n.head, mut host.tree, ovel.pen.inset(logo, 2.0), 10.0, k.accent) }
     let sign = ovel.pen.rect(20.0, mid - 13.0, 26.0, 26.0)
     r.n.head.icon(mut host.tree, sign, LOGO_BODY, 26.0, 0.0, k.ink)
     r.n.head.icon(mut host.tree, sign, LOGO_EAR, 26.0, 0.0, k.accent)
@@ -308,6 +308,7 @@ fn Reader.blur_head(mut r: Reader) {
 
 /// Tab goes through the header and then through the rest of the window.
 fn Reader.walk(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
+    if r.export_shows() && !r.head_keys { return r.walk_export(mut host, back) }
     if r.head_keys {
         let edge: Option<Head> = .None
         for s in r.head.spots {
@@ -318,6 +319,7 @@ fn Reader.walk(mut r: Reader, mut host: ovel.host.HeadlessHost, back: bool) {
         if edge is .Some(last) && !r.n.head.is_focused(last) { return r.n.head.tab(back) }
         r.blur_head()
         host.input.focus(NONE)
+        if r.export_shows() { return r.walk_export(mut host, back) }
         if host.input.tab_focus(host.tree, back) == NONE { r.enter_head(back) }
         return
     }

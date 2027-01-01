@@ -143,7 +143,7 @@ test "an export that ends while a save is on its way does not close the window" 
     let h = small_window()
     let r = reading(mut h, 3)
     r.hear(mut h, .Changed(after_change(2)))
-    r.export_to("out.txt", .Plain, 0)
+    r.export_to("out.txt", .Plain, .None)
     r.on_event(mut h, .CloseRequest)
     r.answer_confirm(mut h, 0)
     r.wishes.clear()
@@ -238,9 +238,9 @@ test "pages changed while all are exported do not shift the pictures" {
         assert w.take(.Open("a.pdf")) is .Some(.Opened { .. })
         let job = ExportJob { path: "p.png", format: .Png, from: 0, to: 3, numbered: true, fresh: false, source: "a.pdf" }
         assert w.take(.Export(job)) is .None
-        assert w.go_on() is .Some(.Exporting { .. })
+        assert w.one_step() is .Some(.Exporting { .. })
         assert w.take(.Change(.Delete([1]))) is .Some(.Changed(_))
-        for _ in 0..5 { if w.exporting is .Some(_) { let _ = w.export() } }
+        for _ in 0..5 { if w.exporting is .Some(_) { let _ = w.export({ _, _, _ => true }) } }
         let (a, b, c) = (picture_width("p-1.png"), picture_width("p-2.png"), picture_width("p-3.png"))
         assert a > 0 && b > a && c > b
     }
@@ -288,7 +288,7 @@ test "a change made after Don't save, while an export runs, is asked about again
     let h = small_window()
     let r = reading(mut h, 3)
     r.hear(mut h, .Changed(after_change(3)))
-    r.export_to("out.txt", .Plain, 0)
+    r.export_to("out.txt", .Plain, .None)
     r.on_event(mut h, .CloseRequest)
     r.answer_confirm(mut h, 1)
     r.rotate_pages(true)
@@ -304,7 +304,7 @@ test "a text typed after Don't save is not thrown away when the export ends" {
     let h = small_window()
     let r = reading(mut h, 3)
     r.hear(mut h, .Changed(after_change(3)))
-    r.export_to("out.txt", .Plain, 0)
+    r.export_to("out.txt", .Plain, .None)
     r.on_event(mut h, .CloseRequest)
     r.answer_confirm(mut h, 1)
     r.start_writing(mut h, Writing { page: 0, x: 10.0, y: 10.0, id: 0, field: "" }, "late")

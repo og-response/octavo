@@ -18,7 +18,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Edit** the text that a page already has, add text, pictures, links, watermarks, headers and footers.
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
-- **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text.
+- **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text: all pages, the one you read, or the ones you pick, with progress, Cancel, and Open when it is done.
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
@@ -87,9 +87,9 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 ## The tools
 
-Editing, signing and exporting open their tools beside the rail:
+Editing and signing open their tools beside the rail; exporting has a screen of its own:
 
-- **Export PDF** writes Word, PowerPoint, PNG (one page or all), HTML, RTF or plain text.
+- **Export PDF** opens a screen of its own: the formats at the left (Word, PowerPoint, PNG pictures, HTML, RTF, plain text), the pages at the right. Take all pages, this one, or click the ones you want (Shift for a range). The same screen shows how far it is, lets you cancel, and then opens the file or its folder.
 - **Fill and sign** puts text, check marks, crosses, dots, lines, the date, a signature or initials on a page. A signature is drawn, typed or taken from a picture, and is kept for the next time in the user's data folder. Clicking a box of the file's form fills it.
 - **Edit PDF** has a row of buttons that rotate, insert, extract and delete pages, moves pages, and adds text and pictures. **Edit text** puts a box around each block of text of a page: click one, then type over it, drag it or press Del; a double click or Enter opens it, and Ctrl+Enter closes a block of several lines. **Links** shows the links, adds one on a dragged rectangle and removes the picked one. It also adds and removes a watermark, a header and a footer, and inserts pages from another file. While reading, a click follows a web, mail or page link.
 - **Organize pages**, also in the View menu, shows all pages at once: pick them with a click, Ctrl or Shift, drag one to another place or move it with Alt and the arrows, rotate or delete them. A double click or Enter opens a page.

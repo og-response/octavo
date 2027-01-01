@@ -9,6 +9,29 @@ fn two_pages() -> Vec<u8> {
     ])
 }
 
+/// One step of the work, with no one to stop it.
+fn Worker.one_step(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } { w.go_on({ _, _, _ => true }) }
+
+fn Desks.one_step(mut d: Desks) -> Option<Answer> needs { octavo.SystemFonts, std.sys.Fs } { d.go_on({ _, _, _, _ => true }) }
+
+/// Click the words `what` where they show.
+fn Reader.press_text(mut r: Reader, mut h: ovel.host.HeadlessHost, what: str) -> bool {
+    for i in 0..h.tree.len() {
+        let id = i.to_u32()
+        if h.tree.shown(id) && h.tree.kinds[i] == ovel.core.KIND_TEXT && std.text.from_utf8_lossy(h.tree.text(id)).eq(what) {
+            r.click_on(mut h, id)
+            return true
+        }
+    }
+    false
+}
+
+/// What the screen says large.
+fn Reader.big_words(r: Reader) -> str {
+    let (big, _, _) = r.export_words()
+    big.clone()
+}
+
 /// The export that it asked the worker for last.
 fn Reader.export_asked(mut r: Reader) -> Option<ExportJob> {
     let job: Option<ExportJob> = .None
@@ -16,27 +39,89 @@ fn Reader.export_asked(mut r: Reader) -> Option<ExportJob> {
     job
 }
 
-test "a row of the export asks where to save and writes there" {
+test "the button of the export asks where to save and writes there" {
     let h = small_window()
     let r = reading(mut h, 2)
     r.show_tool(mut h, .Some(.Export))
     r.settle(mut h)
     r.wishes.clear()
-    assert r.pick_row(mut h, "Word")
+    assert r.press_text(mut h, "Word") && r.press_text(mut h, "Export…")
     assert r.wishes == [.AskSave { title: "Export", name: "bread.docx", kind: "docx" }]
     r.wishes.clear()
     r.on_event(mut h, .SavePath("C:\\out\\bread.docx"))
     let Option.Some(job) = r.export_asked() else { assert false; return }
     assert job.path.eq("C:\\out\\bread.docx") && job.format == .Docx && !job.fresh && job.to == 2
-    assert r.exporting && h.tree.shown(r.n.notice.back)
+    // The screen says how far it is, and no notice does.
+    r.settle(mut h)
+    assert r.exporting && r.big_words() == "Exporting…" && !h.tree.shown(r.n.notice.back)
     // Nothing else starts until this is done.
-    assert !r.n.tools.entries[0].enabled
+    r.wishes.clear()
+    r.start_export(h, .Plain)
+    assert r.wishes.is_empty()
     r.hear(mut h, .Exported(.Ok(Exported { path: "C:\\out\\bread.docx", files: 1, left_out: false })))
-    assert !r.exporting && h.tree.shown(r.n.notice.show)
-    r.click_on(mut h, r.n.notice.show)
+    r.settle(mut h)
+    assert !r.exporting && r.exported && r.big_words() == "Ready in Word" && !h.tree.shown(r.n.notice.back)
+    assert r.press_text(mut h, "Show in folder")
     assert r.wishes == [.Reveal("C:\\out")]
-    r.click_on(mut h, r.n.notice.shut.node)
-    assert !h.tree.shown(r.n.notice.back)
+    r.wishes.clear()
+    assert r.press_text(mut h, "Open")
+    assert r.wishes == [.OpenFile("C:\\out\\bread.docx")]
+    // Another format, and what was said is done with.
+    assert r.press_text(mut h, "Web page")
+    assert !r.exported && r.big_words() == "Export as a web page"
+}
+
+test "every format takes all pages, this one, or the chosen ones" {
+    let h = small_window()
+    let r = reading(mut h, 30)
+    let kinds: [Export; 6] = [.Word, .Slides, .Pages, .Web, .Rich, .Plain]
+    for i in 0..6u64 {
+        r.show_tool(mut h, .Some(.Export))
+        r.export_act(mut h, .Format(i), 0)
+        for pick in 0..3u64 {
+            r.export_act(mut h, .Which(pick), 0)
+            if pick == 2 {
+                r.export_act(mut h, .Page(4), 0)
+                r.export_act(mut h, .Page(7), ovel.input.MOD_SHIFT)
+                r.export_act(mut h, .Page(5), 0)
+            }
+            r.export_chosen()
+            r.on_event(mut h, .SavePath("out"))
+            let Option.Some(job) = r.export_asked() else { assert false; return }
+            assert job.format == export_format(kinds[i])
+            let pages: Vec<u64> = match pick {
+                0 => [p for p in 0..30u64]
+                1 => [0]
+                _ => [0, 4, 6, 7]
+            }
+            assert job.list() == pages
+            // One chosen page as a picture is one file, named after it.
+            assert job.numbered == (i == PICTURES && pick != 1)
+            r.hear(mut h, .Exported(.Err(octavo_export.STOPPED.clone())))
+            assert !r.exporting && r.notice is .None
+        }
+        r.ex.picked.clear()
+    }
+    // Nothing picked, nothing to write.
+    r.export_act(mut h, .Which(2), 0)
+    r.export_act(mut h, .Page(0), 0)
+    assert r.export_count() == 0
+    r.settle(mut h)
+    assert shows_text(h, "Pick a page at the right")
+    r.export_chosen()
+    assert r.export_asked() is .None && !r.exporting
+}
+
+test "only the pictures of the pages that show are asked for" {
+    let h = small_window()
+    let r = reading(mut h, 1000)
+    r.show_tool(mut h, .Some(.Export))
+    r.settle(mut h)
+    assert !r.thumbs_asked.is_empty() && r.thumbs_asked.len() <= 16 && r.thumbs_asked[0].page == 0
+    r.on_event(mut h, .Wheel { x: 500.0, y: 500.0, dx: 0.0, dy: 100000.0, mods: 0 })
+    assert r.thumbs_asked[r.thumbs_asked.len() - 1].page == 999 && r.thumbs_asked.len() <= 16
+    r.show_tool(mut h, .None)
+    assert r.thumbs_asked.is_empty() && r.thumbs.is_empty()
 }
 
 test "a path without the ending gets one, and may then not replace a file" {
@@ -68,16 +153,77 @@ test "pictures of all pages are written one at a time, and over nothing" {
     std.sys.Fs.write_atomic(file, two_pages()) catch { _ => assert false }
     let w = Worker.new()
     let job = ExportJob { path: out.clone(), format: .Png, from: 0, to: 2, numbered: true, fresh: false, source: file.clone() }
-        assert w.take(.Open(file)) is .Some(.Opened { .. })
+        assert w.take(.Open(file.clone())) is .Some(.Opened { .. })
         assert w.take(.Export(job.clone())) is .None && !w.is_idle()
-        let Option.Some(.Exporting { done, total }) = w.go_on() else { assert false; return }
+        let Option.Some(.Exporting { done, total }) = w.one_step() else { assert false; return }
         assert done == 1 && total == 2
-        let Option.Some(.Exported(.Ok(x))) = w.go_on() else { assert false; return }
+        let Option.Some(.Exported(.Ok(x))) = w.one_step() else { assert false; return }
         assert x == Exported { path: numbered(out, 1, 2), files: 2, left_out: false }
         assert w.is_idle() && exists(numbered(out, 0, 2)) && exists(numbered(out, 1, 2))
         assert w.take(.Export(job.clone())) is .None
-        let Option.Some(.Exported(.Err(reason))) = w.go_on() else { assert false; return }
+        let Option.Some(.Exported(.Err(reason))) = w.one_step() else { assert false; return }
         assert reason.ends_with("Choose another name.")
         dir.close()?
     }
+}
+
+test "a running export is called off between two pages, and leaves nothing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, octavo.SystemFonts.None } {
+    let dir = std.r#test.TempDir.with_prefix("octavo")?
+    let file = "${dir.path()}/two.pdf"
+    let out = "${dir.path()}/page.png"
+    std.sys.Fs.write_atomic(file, two_pages()) catch { _ => assert false }
+    let w = Worker.new()
+    assert w.take(.Open(file.clone())) is .Some(.Opened { .. })
+    let job = ExportJob { path: out.clone(), format: .Png, from: 0, to: 2, numbered: true, fresh: false, source: file.clone(), number: 3 }
+    assert w.take(.Export(job.clone())) is .None
+    assert w.one_step() is .Some(.Exporting { .. }) && exists(numbered(out, 0, 2))
+    // Another export's number stops nothing.
+    assert w.take(.StopExport(2)) is .None
+    let Option.Some(.Exported(.Err(reason))) = w.take(.StopExport(3)) else { assert false; return }
+    assert reason == octavo_export.STOPPED && w.is_idle() && !exists(numbered(out, 0, 2))
+    // Called off while a page is written.
+    assert w.take(.Export(job.clone())) is .None
+    assert w.one_step() is .Some(.Exporting { .. })
+    assert w.go_on({ _, _, _ => false }) is .Some(.Exported(.Err(_)))
+    assert !exists(numbered(out, 0, 2)) && !exists(numbered(out, 1, 2))
+    // A document that is closed takes its half of an export along.
+    assert w.take(.Export(job.clone())) is .None
+    assert w.one_step() is .Some(.Exporting { .. })
+    w.forget()
+    assert !exists(numbered(out, 0, 2))
+    dir.close()?
+    }
+}
+
+test "the keys go through the screen, pick pages and leave" {
+    let h = small_window()
+    let r = reading(mut h, 30)
+    r.show_tool(mut h, .Some(.Export))
+    r.settle(mut h)
+    for _ in 0..40 {
+        if r.n.out.is_focused(.Grid) { break }
+        r.on_event(mut h, .KeyDown { key: ovel.input.KEY_TAB, mods: 0, repeat: false })
+    }
+    assert r.n.out.is_focused(.Grid)
+    r.on_event(mut h, .KeyDown { key: ovel.input.KEY_SPACE, mods: 0, repeat: false })
+    assert r.ex.pick == .Chosen && r.ex.picked == [0]
+    r.on_event(mut h, .KeyDown { key: ovel.input.KEY_END, mods: ovel.input.MOD_SHIFT, repeat: false })
+    assert r.export_count() == 30 && r.ex.at == 29 && r.thumbs_asked[r.thumbs_asked.len() - 1].page == 29
+    // Delete is for the pages behind, which are not touched from here.
+    r.wishes.clear()
+    r.on_event(mut h, .KeyDown { key: ovel.input.KEY_DELETE, mods: 0, repeat: false })
+    assert r.sheets.sizes.len() == 30 && !r.exporting
+    r.on_event(mut h, .KeyDown { key: ovel.input.KEY_ESCAPE, mods: 0, repeat: false })
+    assert !r.export_shows() && r.n.tools.open is .None
+}
+
+test "a command of the menu shows the screen and asks where to save" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.export_command(mut h, .Page)
+    assert r.export_shows() && r.ex.format == PICTURES && r.ex.pick == .This
+    assert r.wishes.contains(.AskSave { title: "Export", name: "bread-page-1.png", kind: "png" })
+    r.organize(mut h)
+    assert r.organizing && !r.export_shows()
 }

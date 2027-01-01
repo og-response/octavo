@@ -32,6 +32,9 @@ pub struct Options {
     pub from: u64 = 0
     /// The page after the last one. A number past the document means all.
     pub to: u64 = std.u64.MAX
+    /// When not empty, these pages and no others, counted from 0 and in
+    /// rising order. `from` and `to` are not looked at then.
+    pub pages: Vec<u64> = []
     /// Dots to the inch of the pictures of `Format.Png`.
     pub dpi: f64 = 150.0
     /// The file that the document was read from, which is never written over.
@@ -66,39 +69,68 @@ const MAX_ALL_LETTERS: u64 = 20_000_000
 const MIN_DPI: f64 = 4.0
 const MAX_DPI: f64 = 2400.0
 
+/// Why an export that `export_while` was told to stop gives back nothing.
+pub const STOPPED: str = "the export was stopped"
+
 /// Write pages of `doc` to `path`. Several pages as PNG get their number
 /// before the ending: `page.png` gives `page-1.png`, `page-2.png` and so on,
 /// and none of these may be there already.
 pub fn export(mut doc: octavo.Document, format: Format, path: str, options: Options) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
-    let to = std.num.min(options.to, doc.page_count())
-    let from = options.from
-    if from >= to { fail Failed { reason: "the document has no such pages: it has ${doc.page_count()}" } }
+    export_while(mut doc, format, path, options, { _ => true })?
+}
+
+/// `export` that asks before each page, and before the file takes its place,
+/// whether to go on. `go` gets the number of pages that are done. Once it says
+/// no, the export fails with `STOPPED` and leaves no file of its own.
+pub fn export_while(mut doc: octavo.Document, format: Format, path: str, options: Options, go: u64 -> bool) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let list = pages_of(options, doc.page_count())?
+    let count = list.len()
     let most = if format == .Pptx { MAX_SLIDES } else { MAX_PAGES }
-    if to - from > most { fail Failed { reason: "${to - from} pages are too many at once, the most is $most" } }
-    if format == .Png { return export_pictures(mut doc, path, from, to, options)? }
+    if count > most { fail Failed { reason: "$count pages are too many at once, the most is $most" } }
+    if format == .Png { return export_pictures(mut doc, path, list, options, go)? }
     keep_source(path, options.source)?
     keep_read_only(path)?
     let file = std.sys.AtomicFile.create(path, 0o644)?
     // Only a whole file takes the place of `path`.
-    let pages = Pages.new(mut doc, from, to)
-    let left_out = write_as(file, format, mut doc, move pages) catch {
+    let pages = Pages.new(mut doc, move list)
+    let left_out = write_as(file, format, mut doc, move pages, go) catch {
         e => {
             std.sys.AtomicFile.abort(move file)
             fail e
         }
     }
+    if !go(count) {
+        std.sys.AtomicFile.abort(move file)
+        fail Failed { reason: STOPPED }
+    }
     std.sys.AtomicFile.commit(move file)?
-    Written { files: [path.clone()], pages: to - from, pictures_left_out: left_out }
+    Written { files: [path.clone()], pages: count, pictures_left_out: left_out }
+}
+
+/// The pages that `options` asks for, of a document of `count` pages.
+fn pages_of(options: Options, count: u64) -> Vec<u64> fails { Failed } {
+    let none = Failed { reason: "the document has no such pages: it has $count" }
+    if options.pages.is_empty() {
+        let to = std.num.min(options.to, count)
+        if options.from >= to { fail none }
+        return [i for i in options.from..to]
+    }
+    let list = options.pages.clone()
+    for i in 0..list.len() {
+        if list[i] >= count { fail none }
+        if i > 0 && list[i] <= list[i - 1] { fail Failed { reason: "pages are given once each, in rising order" } }
+    }
+    list
 }
 
 /// Fill `file`, and say whether pictures were left out.
-fn write_as(file: std.sys.AtomicFile, format: Format, mut doc: octavo.Document, move pages: Pages) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn write_as(file: std.sys.AtomicFile, format: Format, mut doc: octavo.Document, move pages: Pages, go: u64 -> bool) -> bool needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     match format {
-        .Text => write_text(file, mut doc, move pages)?
-        .Html => write_html(file, mut doc, move pages)?
-        .Rtf => write_rtf(file, mut doc, move pages)?
-        .Docx => write_docx(file, mut doc, move pages)?
-        .Pptx => write_pptx(file, mut doc, move pages)?
+        .Text => write_text(file, mut doc, move pages, go)?
+        .Html => write_html(file, mut doc, move pages, go)?
+        .Rtf => write_rtf(file, mut doc, move pages, go)?
+        .Docx => write_docx(file, mut doc, move pages, go)?
+        .Pptx => write_pptx(file, mut doc, move pages, go)?
         .Png => false
     }
 }
@@ -137,14 +169,14 @@ fn keep_source(path: str, source: str) needs { std.sys.Fs } fails { std.sys.IoEr
     if same { fail Failed { reason: "$path is the document itself, choose another name" } }
 }
 
-fn export_pictures(mut doc: octavo.Document, path: str, from: u64, to: u64, options: Options) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
+fn export_pictures(mut doc: octavo.Document, path: str, list: Vec<u64>, options: Options, go: u64 -> bool) -> Written needs { octavo.SystemFonts, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let dpi = options.dpi
     if !(dpi >= MIN_DPI && dpi <= MAX_DPI) { fail Failed { reason: "the resolution goes from $MIN_DPI to $MAX_DPI dots to the inch" } }
     let (stem, ending) = split_ending(path)
-    let digits = "$to".len()
+    let digits = "${list[list.len() - 1] + 1}".len()
     let files: Vec<str> = []
-    for i in from..to {
-        if to - from == 1 {
+    for i in list {
+        if list.len() == 1 {
             keep_source(path, options.source)?
             keep_read_only(path)?
             files.push(path.clone())
@@ -158,14 +190,20 @@ fn export_pictures(mut doc: octavo.Document, path: str, from: u64, to: u64, opti
         if std.sys.Fs.exists(name)? { fail Failed { reason: "$name is there already, choose another name" } }
         files.push(name)
     }
-    for i in from..to {
+    for k in 0..list.len() {
+        if !go(k) {
+            // None of several was there before, so all that are written go.
+            if list.len() > 1 { for done in 0..k { std.sys.Fs.remove(files[done])? } }
+            fail Failed { reason: STOPPED }
+        }
+        let i = list[k]
         let size = doc.page_size(i)
         let bitmap = doc.render(i, dpi / 72.0)
         // Large pages come out coarser than asked for, and the file says so.
         let bytes = png(bitmap, bitmap.width.to_f64() / size.width * 72.0)
-        std.sys.Fs.write_atomic(files[i - from], bytes)?
+        std.sys.Fs.write_atomic(files[k], bytes)?
     }
-    Written { files, pages: to - from, pictures_left_out: false }
+    Written { files, pages: list.len(), pictures_left_out: false }
 }
 
 /// A path before its ending, and the ending with its dot.

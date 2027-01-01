@@ -65,6 +65,12 @@ fn Reader.place_notice(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
         return
     }
+    // The Export screen tells how far it is itself.
+    if said.mood == .Busy && r.export_shows() && r.ex.out is .Running(_) {
+        n.frame.hide(mut host.tree)
+        for id in [n.mark, n.text, n.shut.node, n.shut.icon, n.show] { host.tree.set_visible(id, false) }
+        return
+    }
     let folder = said.folder is .Some(_)
     host.tree.set_visible(n.show, folder)
     let (start, end) = (r.view_start(host), r.view_end(host))

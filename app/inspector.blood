@@ -81,7 +81,7 @@ fn InspNodes.hide(n: InspNodes, mut t: ovel.core.Tree) {
 
 /// What there is to say at the foot, if anything.
 fn Reader.foot(r: Reader) -> Option<Foot> {
-    if !r.has_pages() || r.organizing { return .None }
+    if !r.has_pages() || r.covered() { return .None }
     if r.writing is .Some(w) {
         if !w.field.is_empty() {
             return .Some(Foot { title: "Form field", hint: w.field.clone(), lines: ["Tab goes to the next one.", "Esc leaves it as it was."], pair: .Some((.Keep, .Drop)) })
@@ -239,7 +239,7 @@ fn Reader.place_foot(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// the picked block.
 fn Reader.block_row(r: Reader, host: ovel.host.HeadlessHost) -> bool {
     let (w, _) = host.size()
-    if w >= SMALL || r.side_shows() || r.organizing || r.writing is .Some(_) || r.mode != .Text { return false }
+    if w >= SMALL || r.side_shows() || r.covered() || r.writing is .Some(_) || r.mode != .Text { return false }
     let .Some(part) = r.chosen_part else { return false }
     !(r.block(part) is .Some((_, locked, _)) && !locked.is_empty())
 }

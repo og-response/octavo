@@ -124,7 +124,7 @@ fn Reader.hear_links(mut r: Reader, page: u64, stamp: u64, move list: Vec<octavo
 /// The pages that show.
 fn Reader.shown_pages(r: Reader, host: ovel.host.HeadlessHost) -> Vec<u64> {
     let out: Vec<u64> = []
-    if !r.has_pages() || r.organizing { return out }
+    if !r.has_pages() || r.covered() { return out }
     let (_, h) = r.view_size(host)
     let page = r.sheets.page_at(r.y)
     while page < r.sheets.sizes.len() && r.sheets.top(page) < r.y + h && out.len() < SLOTS {
@@ -476,7 +476,7 @@ fn Reader.hover_link(mut r: Reader, host: ovel.host.HeadlessHost, over: u32, x: 
 
 /// The address at the bottom left of the view.
 fn Reader.place_address(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let on = !r.over_link.is_empty() && !r.organizing
+    let on = !r.over_link.is_empty() && !r.covered()
     host.tree.set_visible(r.n.address_back, on)
     host.tree.set_visible(r.n.address, on)
     if !on { return }

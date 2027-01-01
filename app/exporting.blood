@@ -1,4 +1,5 @@
-/// The export tool: it asks where to save and has the worker write there.
+/// What the Export screen knows and does: the format, the pages, the asking
+/// where to save, and what became of it.
 namespace octavo_app
 
 @derive(Copy, Eq, Show)
@@ -34,26 +35,99 @@ fn export_ending(x: Export) -> str {
     }
 }
 
-fn kind(deed: Deed, sign: Sign, label: str, ending: str) -> Entry { keyed(deed, sign, label, ending, true) }
+/// The formats as the screen lists them.
+const FORMATS: u64 = 6
+const FORMAT_NAMES: [str; 6] = ["Word", "PowerPoint", "Pictures", "Web page", "Rich text", "Plain text"]
+const PICTURES: u64 = 2
 
-fn export_rows(busy: bool) -> Vec<Entry> {
-    let rows = [
-        head("Office"),
-        kind(.Export(.Word), .Document, "Word", ".docx"),
-        kind(.Export(.Slides), .Slides, "PowerPoint", ".pptx"),
-        gap(),
-        head("Pictures"),
-        kind(.Export(.Page), .Picture, "PNG of this page", ".png"),
-        kind(.Export(.Pages), .Pictures, "All pages as PNG", ".png"),
-        gap(),
-        head("Text and web"),
-        kind(.Export(.Web), .Web, "HTML", ".html"),
-        kind(.Export(.Rich), .Lines, "RTF", ".rtf"),
-        kind(.Export(.Plain), .Lines, "Plain text", ".txt"),
-    ]
-    if busy { for i in 0..rows.len() { rows[i].enabled = false } }
-    rows
+fn format_kind(i: u64) -> Export {
+    match i {
+        0 => .Word
+        1 => .Slides
+        2 => .Pages
+        3 => .Web
+        4 => .Rich
+        _ => .Plain
+    }
 }
+
+fn format_of(x: Export) -> u64 {
+    match x {
+        .Word => 0
+        .Slides => 1
+        .Page | .Pages => PICTURES
+        .Web => 3
+        .Rich => 4
+        .Plain => 5
+    }
+}
+
+/// Which pages are written.
+@derive(Copy, Eq, Show)
+enum Pick {
+    All
+    /// The one that was being read.
+    This
+    /// The ones that were clicked.
+    Chosen
+}
+
+/// An export that the worker is at.
+struct Running {
+    number: u64
+    /// Called off, and not answered yet.
+    stopping: bool
+    done: u64
+    total: u64
+    /// The file to open once it is written: the first of several.
+    first: str
+    format: u64
+}
+
+struct Written {
+    first: str
+    files: u64
+    pages: u64
+    left_out: bool
+    format: u64
+}
+
+enum Outcome {
+    Idle
+    Running(Running)
+    Ready(Written)
+    Failed(str)
+}
+
+struct ExportView {
+    format: u64
+    pick: Pick
+    /// The chosen pages, in rising order, and the one that a range starts at.
+    picked: Vec<u64>
+    anchor: u64
+    /// The page that the keys are on.
+    at: u64
+    /// How far the pages are scrolled, or in a small window the whole screen.
+    scroll: f32
+    /// How many exports were asked for, to tell them apart.
+    number: u64
+    out: Outcome
+    /// The pictures on the faces of the tiles, from the first time they show.
+    faces: Vec<u32>
+    /// What Tab goes through, with the top and the foot of each where all of
+    /// it is scrolled to the start.
+    stops: Vec<(Ex, f32, f32)>
+    /// The keys were held at the press on a page.
+    mods: u8
+    /// How the grid stood when it was drawn: pages in a row, the top of its
+    /// first row, and the top and foot of what is seen of it.
+    cols: u64 = 1
+    grid_top: f32 = 0.0
+    view_top: f32 = 0.0
+    view_foot: f32 = 0.0
+}
+
+fn ExportView.new() -> ExportView { ExportView { format: 0, pick: .All, picked: [], anchor: 0, at: 0, scroll: 0.0, number: 0, out: .Idle, faces: [], stops: [], mods: 0 } }
 
 /// A name without its ending.
 fn stem_of(name: str) -> str {
@@ -84,23 +158,178 @@ fn with_ending(path: str, ending: str) -> (str, bool) {
     if std.text.lower(path).ends_with(".$ending") { (path.clone(), false) } else { ("$path.$ending", true) }
 }
 
-fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
-    if !r.has_pages() || r.exporting { return }
-    let stem = stem_of(r.name)
-    let page = r.page(host)
-    let name = match x {
-        .Page => "$stem-page-${page + 1}.png"
-        _ => "$stem.${export_ending(x)}"
-    }
-    r.ask_save(.Export { kind: x, page }, "Export", name, export_ending(x))
+/// Whether the Export screen has the window.
+fn Reader.export_shows(r: Reader) -> bool { r.has_pages() && !r.organizing && r.n.tools.open == .Some(.Export) }
+
+/// Whether a screen of its own lies over the pages.
+fn Reader.covered(r: Reader) -> bool { r.organizing || r.export_shows() }
+
+/// Make the screen ready as it comes to show.
+fn Reader.enter_export(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.close_find(mut host)
+    r.field_at = .None
+    r.choosing = .None
+    r.placing = .None
+    r.hand = false
+    r.picked = 0
+    r.drop_thumbs(mut host)
+    r.ex.at = r.at
+    r.ex.scroll = 0.0
+    r.blur_export()
+    host.input.focus(NONE)
 }
 
-fn Reader.export_to(mut r: Reader, path: str, x: Export, page: u64) {
+fn Reader.leave_export(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.drop_thumbs(mut host)
+    r.blur_export()
+}
+
+/// The pages that the screen has chosen; `.None` for all of them.
+fn Reader.chosen_pages(r: Reader) -> Option<Vec<u64>> {
+    let count = r.sheets.sizes.len()
+    match r.ex.pick {
+        .All => .None
+        .This => .Some([std.num.min(r.at, count - 1)])
+        .Chosen => .Some([p for p in r.ex.picked if p < count])
+    }
+}
+
+/// How many pages are to be written.
+fn Reader.export_count(r: Reader) -> u64 { if r.chosen_pages() is .Some(list) { list.len() } else { r.sheets.sizes.len() } }
+
+/// Ask where to save `x`: the page that one reads for `.Page`, else all.
+fn Reader.start_export(mut r: Reader, host: ovel.host.HeadlessHost, x: Export) {
+    if !r.has_pages() || r.exporting { return }
+    let pages: Option<Vec<u64>> = if x == .Page { .Some([r.page(host)]) } else { .None }
+    r.ask_export(x, pages)
+}
+
+/// A command of a menu: show the screen with its format, and ask where to save.
+fn Reader.export_command(mut r: Reader, mut host: ovel.host.HeadlessHost, x: Export) {
+    if !r.has_pages() || r.exporting { return }
+    r.leave_organize(mut host, .None)
+    r.show_tool(mut host, .Some(.Export))
+    r.choose_export(format_of(x), if x == .Page { .This } else { .All })
+    r.start_export(host, x)
+}
+
+/// The button of the screen: ask where to save what is chosen.
+fn Reader.export_chosen(mut r: Reader) {
+    if !r.has_pages() || r.exporting || r.export_count() == 0 { return }
+    let pages = r.chosen_pages()
+    let x = format_kind(r.ex.format)
+    let x: Export = if x == .Pages && r.ex.pick != .All && r.export_count() == 1 { .Page } else { x }
+    r.ask_export(x, pages)
+}
+
+fn Reader.ask_export(mut r: Reader, x: Export, move pages: Option<Vec<u64>>) {
+    let stem = stem_of(r.name)
+    let name = match x {
+        .Page => {
+            let page = if pages is .Some(list) { list[0] } else { r.at }
+            "$stem-page-${page + 1}.png"
+        }
+        _ => "$stem.${export_ending(x)}"
+    }
+    r.ask_save(.Export { kind: x, pages }, "Export", name, export_ending(x))
+}
+
+/// Another format or other pages: what the last export said is done with.
+fn Reader.choose_export(mut r: Reader, format: u64, pick: Pick) {
+    r.ex.format = format
+    r.ex.pick = pick
+    r.ex_renew()
+}
+
+fn Reader.ex_renew(mut r: Reader) {
+    if r.ex.out is .Running(_) { return }
+    r.ex.out = .Idle
+    r.exported = false
+}
+
+/// Write `x` to `path`: the pages of `pages`, or all of them.
+fn Reader.export_to(mut r: Reader, path: str, x: Export, move pages: Option<Vec<u64>>) {
     let (target, added) = with_ending(path, export_ending(x))
+    let count = r.sheets.sizes.len()
+    let list: Vec<u64> = if pages is .Some(chosen) { [p for p in chosen if p < count] } else { [p for p in 0..count] }
+    if list.is_empty() { return }
+    let all = pages is .None
+    r.ex.number += 1
+    r.ex.format = format_of(x)
+    let numbers = x == .Pages
+    let first = if numbers { numbered(target, list[0], list[list.len() - 1] + 1) } else { target.clone() }
+    r.ex.out = .Running(Running { number: r.ex.number, stopping: false, done: 0, total: list.len(), first, format: r.ex.format })
     r.exporting = true
     r.exported = false
     r.say(.Busy, "Exporting…", .None)
-    let from = if x == .Page { page } else { 0u64 }
-    let to = if x == .Page { page + 1 } else { r.sheets.sizes.len() }
-    r.ask_worker(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: x == .Pages, fresh: added, source: r.path.clone() }))
+    let (from, to) = (list[0], list[list.len() - 1] + 1)
+    let some: Vec<u64> = if all || x == .Page { [] } else { list }
+    r.ask_worker(.Export(ExportJob { path: target, format: export_format(x), from, to, numbered: numbers, fresh: added, source: r.path.clone(), pages: some, number: r.ex.number }))
+}
+
+/// Call the running export off.
+fn Reader.cancel_export(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let number = match r.ex.out {
+        .Running(at) => at.number
+        _ => return
+    }
+    // One that still waits for its turn never starts.
+    let kept = [w.clone() for w in r.queue if !(w is .Export(_))]
+    if kept.len() < r.queue.len() {
+        r.queue = kept
+        r.hear_export(.Err(octavo_export.STOPPED.clone()))
+        r.exporting = false
+        r.proceed(mut host)
+        return
+    }
+    r.ex.out = match std.mem.replace(mut r.ex.out, .Idle) {
+        .Running(at) => .Running(Running { stopping: true, ..at })
+        other => other
+    }
+    r.wishes.push(.StopExport(number))
+}
+
+fn Reader.hear_progress(mut r: Reader, done: u64, total: u64) {
+    r.ex.out = match std.mem.replace(mut r.ex.out, .Idle) {
+        .Running(at) => .Running(Running { done, total, ..at })
+        other => other
+    }
+    r.say(.Busy, "Exporting page ${std.num.min(done + 1, total)} of $total…", .None)
+    r.done_eighths = done * 8 / std.num.max(total, 1)
+}
+
+/// The answer of an export, or of an extract, which shows as a notice.
+fn Reader.hear_export(mut r: Reader, result: Result<Exported, str>) {
+    let was = std.mem.replace(mut r.ex.out, .Idle)
+    let mine: Option<Running> = match was {
+        .Running(at) => .Some(at)
+        other => {
+            r.ex.out = other
+            .None
+        }
+    }
+    let here = mine is .Some(_) && r.export_shows()
+    match result {
+        .Err(reason) => {
+            if reason == octavo_export.STOPPED {
+                r.notice = .None
+                return
+            }
+            if mine is .Some(_) { r.ex.out = .Failed(reason.clone()) }
+            if here { r.notice = .None } else { r.say(.Bad, reason, .None) }
+        }
+        .Ok(x) => {
+            r.exported = true
+            if mine is .Some(at) {
+                let first = if x.files > 1 { at.first.clone() } else { x.path.clone() }
+                r.ex.out = .Ready(Written { first, files: x.files, pages: at.total, left_out: x.left_out, format: at.format })
+            }
+            if here {
+                r.notice = .None
+                return
+            }
+            let what = if x.files > 1 { "Exported ${x.files} pictures" } else { "Wrote ${name_of(x.path)}" }
+            r.say(.Done, if x.left_out { "$what, without some pictures" } else { what }, folder_of(x.path))
+        }
+    }
 }
