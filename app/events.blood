@@ -13,7 +13,11 @@ const KEEP: f64 = 32.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
     r.shape(host)
-    if e is .CloseRequest { r.ask_close(mut host) }
+    if e is .CloseRequest {
+        // The question about what is not saved stands over everything.
+        r.files = .None
+        r.ask_close(mut host)
+    }
     if r.asks_now() && is_input(e) {
         r.confirm_event(mut host, e)
         return r.settle(mut host)
@@ -47,6 +51,8 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         r.menu_event(mut host, e)
         return r.settle(mut host)
     }
+    // The rows of the list are counted from the height of the window.
+    if e is .Resize { .. } { r.files = .None }
     if r.files is .Some(_) && is_input(e) {
         r.files_event(mut host, e)
         return r.settle(mut host)

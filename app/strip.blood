@@ -176,6 +176,7 @@ fn Reader.leave_screen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.rest = 0.0
     r.n.tip.hide(mut host.tree)
     r.close_menus(mut host)
+    r.files = .None
     r.blur_head()
     let _ = r.n.head.point(.None)
     r.head_hot = .None

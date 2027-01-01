@@ -285,9 +285,9 @@ fn Reader.org_bar(r: Reader, host: ovel.host.HeadlessHost) -> Option<(ovel.layou
     for i in 0..ORG_DEEDS.len() {
         wide += 2.0 * ACT_PAD + ICON + 8.0 + text_box(host.tree, r.n.org.keys[i].word, r.act_words(ORG_DEEDS[i])).0
     }
-    let words = wide <= w - 2.0 * EDGE_TIGHT
+    let words = wide <= w - r.rail - 2.0 * EDGE_TIGHT
     if !words { wide = 2.0 * BAR_PAD + DOCK_LINE + ORG_DEEDS.len().to_f32() * (ACT_H + 4.0) }
-    let x = kit_floor((w - wide) / 2.0).max(0.0)
+    let x = r.rail + kit_floor((w - r.rail - wide) / 2.0).max(0.0)
     .Some((ovel.layout.Rect { x, y: h - edge_of(w) - PILL_H, w: wide, h: PILL_H }, words))
 }
 
@@ -338,7 +338,8 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let short = w < SMALL
     let says = if short { "Insert…" } else { "Insert from a file…" }
     let pill = text_box(host.tree, r.n.org.insert.word, says).0 + ICON + 8.0 + 36.0
-    let pill_x = w - pad - pill
+    let right = edge_of(w) + 4.0
+    let pill_x = w - right - pill
     place_act(mut host, r.n.org.insert, ovel.layout.Rect { x: pill_x, y: r.bar + 20.0, w: pill, h: 38.0 }, says, theme.text, !r.changing, 18.0)
 
     let left_of = pill_x
@@ -353,7 +354,7 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     }
     let title = if r.marks.is_empty() { if count == 1 { "1 page" } else { "$count pages" } } else { "${r.marks.len()} of $count picked" }
     let _ = write_at(mut host.tree, r.n.org.title, title, pad, r.bar + 30.0, (left_of - pad - 8.0).max(1.0))
-    let _ = write_at(mut host.tree, r.n.org.hint, "Drag to move. Ctrl or Shift picks more. A double click opens a page.", pad, r.bar + 58.0, (w - pad - edge_of(w) - 4.0).max(1.0))
+    let _ = write_at(mut host.tree, r.n.org.hint, "Drag to move. Ctrl or Shift picks more. A double click opens a page.", pad, r.bar + 58.0, (w - pad - right).max(1.0))
     let _ = host.tree.set_rect(r.n.org.view, r.rail, r.bar + ORG_HEAD, (w - r.rail).max(1.0), s.high)
 
     let most = r.org_most(host)

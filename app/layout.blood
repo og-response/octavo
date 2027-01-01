@@ -32,6 +32,8 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_page_marks(mut host)
     r.place_frame(mut host)
     r.place_content(mut host)
+    // A question or a dialog that comes by itself takes the place of the list.
+    if r.dialog is .Some(_) || r.asks_now() { r.files = .None }
     r.draw_files(mut host)
     r.place_form(mut host)
     r.place_writer(mut host)
@@ -251,20 +253,23 @@ fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if why.is_empty() { return }
     let (w, h) = host.size()
     let middle = r.bar + (h - r.bar) / 2.0
-    let room = (w - 32.0).max(1.0)
+    // The words stand in the middle of what the modes at the side leave.
+    let free = (w - r.rail).max(1.0)
+    let mid = r.rail + free / 2.0
+    let room = (free - 32.0).max(1.0)
     if r.state is .Opening {
-        r.n.motif.place_paper(mut host.tree, kit_floor((w - 640.0) / 2.0), r.bar + 24.0)
-        let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle, room)
+        r.n.motif.place_paper(mut host.tree, kit_floor(r.rail + (free - 640.0).max(0.0) / 2.0), r.bar + 24.0)
+        let _ = write_mid(mut host.tree, r.n.why, why, mid, middle, room)
         return
     }
     // The sheet needs room over the words.
     let sheet = h - r.bar >= 500.0 && w >= 320.0
-    if sheet { r.n.motif.place(mut host.tree, kit_floor((w - 4.0 * LEAF_W) / 2.0), middle - 236.0, r.state is .Failed(_)) }
-    let _ = write_mid(mut host.tree, r.n.say, say, w / 2.0, middle + 16.0, room)
-    let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle + 48.0, room)
+    if sheet { r.n.motif.place(mut host.tree, kit_floor(mid - 2.0 * LEAF_W), middle - 236.0, r.state is .Failed(_)) }
+    let _ = write_mid(mut host.tree, r.n.say, say, mid, middle + 16.0, room)
+    let _ = write_mid(mut host.tree, r.n.why, why, mid, middle + 48.0, room)
     host.tree.set_text(r.n.choose, button)
     let wide = text_box(host.tree, r.n.choose, button).0 + 48.0
-    let _ = host.tree.set_rect(r.n.choose, kit_floor((w - wide) / 2.0), middle + 76.0, wide, 38.0)
+    let _ = host.tree.set_rect(r.n.choose, kit_floor(mid - wide / 2.0), middle + 76.0, wide, 38.0)
 }
 
 fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {

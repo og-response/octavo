@@ -78,19 +78,22 @@ fn Reader.export_plan(r: Reader, host: ovel.host.HeadlessHost) -> ExportPlan {
     let w = full - r.rail
     let names: [str] = r.which_names()
     let switch_w = ovel.calm.segments_width_as(host.tree, names, SWITCH)
-    if w >= ONE_COLUMN_W && h >= ONE_COLUMN_H {
-        let high = h >= 700.0
-        let top: f32 = if h >= 740.0 { 290.0 } else if high { 272.0 } else { 236.0 }
+    // A header with two rows takes its second one from the height.
+    let lift = r.bar - BAR
+    let tall = h - lift
+    if w >= ONE_COLUMN_W && tall >= ONE_COLUMN_H {
+        let high = tall >= 700.0
+        let top: f32 = lift + if tall >= 740.0 { 290.0 } else if high { 272.0 } else { 236.0 }
         let left = (w * 0.36).min(400.0).floor()
         let formats = ovel.pen.rect(r.rail + 24.0, top, left, h - top - 20.0)
         let pages = ovel.pen.rect(r.rail + 24.0 + left + 16.0, top, w - left - 64.0, h - top - 20.0)
         let low_switch = pages.w < switch_w + 190.0
         return ExportPlan {
             one_column: false
-            above: if high { 91.0 } else { 82.0 }
-            big: if high { 131.0 } else { 116.0 }
-            line: if high { 173.0 } else { 152.0 }
-            buttons: if high { 218.0 } else { 194.0 }
+            above: lift + if high { 91.0 } else { 82.0 }
+            big: lift + if high { 131.0 } else { 116.0 }
+            line: lift + if high { 173.0 } else { 152.0 }
+            buttons: lift + if high { 218.0 } else { 194.0 }
             big_size: if high { HERO_PX } else { 40.0 }
             formats, pages, low_switch, tall: h - r.bar
         }
@@ -224,8 +227,8 @@ fn Reader.export_words(r: Reader) -> (str, str, str) {
 }
 
 fn Reader.draw_export_head(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, plan: ExportPlan, w: f32) {
-    let room = (w - 32.0).max(1.0)
-    let cx = w / 2.0
+    let room = (w - r.rail - 32.0).max(1.0)
+    let cx = r.rail + (w - r.rail) / 2.0
     let _ = r.n.out.text(mut host.tree, cx, plan.above, ovel.calm.one_line(r.name), .{ color: k.quiet, side: .Center, room })
     let count = r.export_count()
     let (big, first, rest) = r.export_words()

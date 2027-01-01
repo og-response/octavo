@@ -260,3 +260,49 @@ test "on Home and Export the modes at the side stay uncovered" {
     assert r.click_head(mut h, .Home)
     assert r.home_plan(h, true).recent.x >= r.rail && r.head_has(.Mode(0))
 }
+
+fn picture_of(mut h: ovel.host.HeadlessHost) -> Vec<u32> {
+    let _ = h.step_frame(0.0)
+    h.fb.pixels.clone()
+}
+
+test "a list of files that was closed leaves nothing on the screen" {
+    let h = small_window()
+    let r = many(mut h, UNDER_TABS, 1120, 740)
+    let before = picture_of(mut h)
+    r.open_files(mut h)
+    r.settle(mut h)
+    assert !(picture_of(mut h) == before)
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.files is .None && picture_of(mut h) == before
+    r.open_files(mut h)
+    r.settle(mut h)
+    r.leave_screen(mut h)
+    r.settle(mut h)
+    assert r.files is .None && picture_of(mut h) == before
+}
+
+test "beside the modes, the words, the buttons and the list of files keep their places" {
+    let h = small_window()
+    let r = many(mut h, AT_SIDE_WIDE, 1120, 740)
+    assert r.click_head(mut h, .Mode(3))
+    let (bar, _) = r.org_bar(h) ?? (ovel.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false)
+    assert bar.x >= r.rail
+    assert r.click_head(mut h, .Mode(0))
+    r.open_files(mut h)
+    r.settle(mut h)
+    r.on_event(mut h, .Text(" "))
+    assert r.files_found().len() == 20
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    assert r.files is .None
+}
+
+test "the words over Export stand under a header of two rows" {
+    for high in [600u32, 700, 740, 860] {
+        let h = small_window()
+        let r = many(mut h, UNDER_TABS, 1120, high)
+        assert r.click_head(mut h, .Mode(4))
+        let plan = r.export_plan(h)
+        assert plan.one_column || plan.above - 12.0 >= r.bar
+    }
+}

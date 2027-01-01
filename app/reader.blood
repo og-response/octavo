@@ -677,6 +677,8 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             // A wide window shows the small pages beside the document.
             if !r.side_off && window_w >= WIDE { r.side = true }
             if title is .Some(s) && !s.trim().is_empty() { r.wishes.push(.Title("$s - Octavo")) }
+            // The modes at the side take their room before the page is fitted.
+            r.shape(host)
             r.refit(host)
             // The middle of the document in the middle of the view, though a
             // wide page further down makes the document wider than that.

@@ -105,12 +105,13 @@ fn Reader.files_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.h
             r.files = .Some(FileList { query: typed, row, first })
         }
         .Text(s) => {
+            // The Space that opened the list from its key is not looked for.
+            if typed.is_empty() && s.trim().is_empty() { return }
             r.files = .Some(FileList { query: "$typed$s", row: 0, first: 0 })
         }
         .ImeCommit(s) => {
             r.files = .Some(FileList { query: "$typed$s", row: 0, first: 0 })
         }
-        .Resize { .. } => r.files = .None
         .KeyDown { key, mods, .. } => {
             let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_ALT)) != 0
             if ctrl {
@@ -135,7 +136,15 @@ fn Reader.files_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.h
 
 /// Drawn with the pen of the menus: the two are never open together.
 fn Reader.draw_files(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let .Some(f) = r.files else { return }
+    // A list that was closed is taken off the screen. With a menu open the
+    // pen has the menu, which draws itself.
+    let .Some(f) = r.files else {
+        if r.menu is .None {
+            r.n.drop.begin()
+            let _ = r.n.drop.end(mut host.tree)
+        }
+        return
+    }
     let k = calm_look(r.dark)
     let (card, rows) = r.files_place(host)
     let found = r.files_found()

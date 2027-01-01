@@ -359,7 +359,10 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .Mode(i) => r.pick_mode(mut host, i)
         .Home => r.go_home(mut host)
         .ClearRecent => r.clear_recent()
-        .Layout(to) => r.put_modes(mut host, to)
+        .Layout(to) => {
+            // The side with its names is the side too: they stay.
+            if !(to == AT_SIDE && r.modes_at == AT_SIDE_WIDE) { r.put_modes(mut host, to) }
+        }
     }
 }
 
