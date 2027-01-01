@@ -14,6 +14,10 @@ enum Head {
     Mode(u64)
     /// The one button that a narrow window has for Home and the modes.
     Modes
+    /// The number of the tabs that do not show: it lists every file.
+    More
+    /// Names beside the modes at the side, or their pictures only.
+    Rail
     Undo
     Redo
     Save
@@ -45,7 +49,7 @@ fn Drawn.add(mut d: Drawn, place: ovel.layout.Rect, act: Head, name: str, on: bo
 }
 
 /// Nodes that the header and the menu take, made before what must lie over them.
-const HEAD_NODES: u64 = 240
+const HEAD_NODES: u64 = 340
 const DROP_NODES: u64 = 140
 
 /// A pen whose nodes are made now, so that they keep this place among the others.
@@ -127,13 +131,63 @@ fn window_key(mut p: ovel.pen.Pen<Head>, mut t: ovel.core.Tree, k: ovel.calm.Loo
     d.add(r, act, name, true)
 }
 
+/// How high the header is and what the modes take at the side: it depends on
+/// the window and on what the user chose. A narrow window has one row and one
+/// button for the modes, whatever was chosen.
+fn Reader.shape(mut r: Reader, host: ovel.host.HeadlessHost) {
+    let (w, _) = host.size()
+    let wide = w >= SMALL
+    r.bar = if wide && r.modes_at == UNDER_TABS { TWO_BAR } else { BAR }
+    let modes_on = r.has_pages() || !r.recent.is_empty()
+    r.rail = if !wide || r.modes_at == UNDER_TABS || !modes_on { 0.0 } else if r.modes_at == AT_SIDE || w < NAMED_FROM { RAIL_W } else { RAIL_WIDE }
+}
+
+/// The modes at the side, with a key that gives or takes their names.
+fn Reader.draw_rail(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, mut d: Drawn, at: u64) {
+    let (w, h) = host.size()
+    let named = r.rail == RAIL_WIDE
+    // A window too narrow for the names has no key that asks for them.
+    let keys: u64 = if w >= NAMED_FROM { 7 } else { 6 }
+    let x = 10.0
+    let wide = r.rail - 16.0
+    let top = r.bar + 12.0
+    let step = ((h - top - 20.0 - 10.0) / keys.to_f32()).floor().min(44.0)
+    let high = step - 4.0
+    r.n.head.fill(mut host.tree, ovel.pen.rect(x, top, wide, keys.to_f32() * step + 8.0), .{ color: k.card, radius: 22.0 })
+    let acts: [Head] = [.Home, .Mode(0), .Mode(1), .Mode(2), .Mode(3), .Mode(4), .Rail]
+    for i in 0..keys {
+        let act = acts[i]
+        let place = ovel.pen.rect(x + 5.0, top + 5.0 + i.to_f32() * step, wide - 10.0, high)
+        let lit = i == at
+        if lit {
+            r.n.head.fill(mut host.tree, place, .{ color: chosen_tint(theme_of(r.dark)), radius: high / 2.0 })
+        } else if r.n.head.is_hot(act) {
+            r.n.head.fill(mut host.tree, place, .{ color: k.hover, radius: high / 2.0 })
+        }
+        if r.n.head.is_ringed(act) { head_ring<Head>(mut r.n.head, mut host.tree, place, high / 2.0, k.accent) }
+        let ink = if lit { k.accent } else { k.quiet }
+        let mid = place.y + high / 2.0
+        let sign = ovel.pen.rect(x + wide / 2.0 - 8.0, mid - 8.0, 16.0, 16.0)
+        let sign = if named { ovel.pen.rect(place.x + 12.0, mid - 8.0, 16.0, 16.0) } else { sign }
+        let (picture, name) = if i == 6 {
+            (if named { I_LEFT } else { I_RIGHT }, if named { "Hide the names" } else { "Show the names" })
+        } else {
+            (HEAD_ICONS[i], HEAD_TIPS[i])
+        }
+        r.n.head.icon(mut host.tree, sign, picture, 24.0, 2.0, ink)
+        if named { let _ = r.n.head.text(mut host.tree, place.x + 38.0, mid, if i == 6 { "Hide" } else { HEAD_NAMES[i] }, .{ size: TEXT, color: if lit { k.accent } else { k.ink }, face: if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI }, room: place.w - 44.0 }) }
+        r.n.head.spot(place, act, name)
+        d.add(place, act, name, true)
+    }
+}
+
 /// The header and, under it, where the views of the pages are.
 fn Reader.place_head(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, _) = host.size()
     let start = r.view_start(host)
     // The pages go on under the bar that floats at their foot.
     let (_, h) = host.size()
-    let _ = host.tree.set_rect(r.n.view, start, BAR, (r.view_end(host) - start).max(1.0), (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.view, start, r.bar, (r.view_end(host) - start).max(1.0), (h - r.bar).max(1.0))
     r.draw_head(mut host, w)
     // What lies under the pointer may be another thing now.
     if r.head_moved { r.draw_head(mut host, w) }
@@ -141,7 +195,10 @@ fn Reader.place_head(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 
 fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
     let k = calm_look(r.dark)
-    let mid = BAR / 2.0
+    // With two rows the tabs and the window are above, and the rest is below.
+    let two = r.bar > BAR
+    let top_mid = if two { TOP_MID } else { BAR / 2.0 }
+    let mid = top_mid
     let d = Drawn { spots: [], names: [] }
     let small = w < SMALL
     let home = r.on_home()
@@ -173,17 +230,18 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
     // The smallest window keeps its room for the name of the file: undo is
     // in the menu there, as redo is.
     let undo_w = if edits && !small { ROUND + 4.0 } else { 0.0 }
-    let right = window_w + theme_w + search_w + save_w + undo_w
+    let right = if two { 0.0 } else { window_w } + theme_w + search_w + save_w + undo_w
     // Room that the tabs and the button for another one keep.
     let least_tabs: f32 = if small { 150.0 } else { 200.0 }
     let names: [str] = HEAD_NAMES
     let full = ovel.calm.segments_width_as(host.tree, names, SEGMENTS)
     let least = ovel.calm.segments_width_as(host.tree, names, .{ pad: 7.0, ..SEGMENTS })
-    let space = w - from - least_tabs - 24.0 - right
+    let space = w - if two { 32.0 } else { from + least_tabs + 24.0 } - right
     // Redo goes first, then the names of the modes. The menu has both.
     let redo = edits && !small && space - undo_w >= least
     let space = space - if redo { undo_w } else { 0.0 }
-    let named = modes_on && space >= least
+    let side = r.rail > 0.0
+    let named = modes_on && !side && space >= least
     let how = if space >= full { SEGMENTS } else { ovel.calm.SegmentsLook { room: space, ..SEGMENTS } }
     let seg_w = if named { ovel.calm.segments_width_as(host.tree, names, how) } else { 0.0 }
 
@@ -194,6 +252,10 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
         window_key(mut r.n.head, mut host.tree, k, mut d, x + 2.0 * ROUND, mid, I_CLOSE, .Close, "Close")
         x -= gap
     }
+    // Where the window keys end, and where the tools of the row below begin.
+    let top_end = x - 8.0
+    let mid = if two { LOW_MID } else { mid }
+    if two { x = w - 16.0 }
     if !small {
         x -= ROUND
         head_key(mut r.n.head, mut host.tree, k, mut d, x, mid, if r.dark { I_SUN } else { I_MOON }, .Light, "Light or dark", true)
@@ -232,8 +294,8 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
     // The modes stand in the middle of the window, as far as both ends let them.
     let end = x - 8.0
     if named {
-        let sx = kit_floor((w - seg_w) / 2.0).min(end - seg_w).max(from + least_tabs)
-        r.draw_left(mut host, k, mut d, from, sx - 12.0)
+        let sx = kit_floor((w - seg_w) / 2.0).min(end - seg_w).max(if two { 16.0 } else { from + least_tabs })
+        r.draw_left(mut host, k, mut d, from, if two { top_end } else { sx - 12.0 })
         let acts: [Head] = [.Home, .Mode(0), .Mode(1), .Mode(2), .Mode(3), .Mode(4)]
         let _ = ovel.calm.segments_as(mut r.n.head, mut host.tree, k, sx, mid, names, .Some(at), acts, how)
         // The places of the names, as the part lays them out: each has its
@@ -248,27 +310,29 @@ fn Reader.draw_head(mut r: Reader, mut host: ovel.host.HeadlessHost, w: f32) {
             d.add(ovel.pen.rect(item, mid - 15.0, one, 30.0), acts[i], HEAD_TIPS[i], true)
             item += one + 2.0
         }
-    } else if modes_on {
+    } else if modes_on && !side {
         let bx = end - ROUND
         r.draw_left(mut host, k, mut d, from, bx - 8.0)
         head_key(mut r.n.head, mut host.tree, k, mut d, bx, mid, HEAD_ICONS[at], .Modes, "Mode: ${HEAD_NAMES[at]}", true)
     } else {
-        r.draw_left(mut host, k, mut d, from, end)
+        r.draw_left(mut host, k, mut d, from, if two { top_end } else { end })
     }
+    if side { r.draw_rail(mut host, k, mut d, at) }
     r.head_moved = r.n.head.end(mut host.tree)
     r.head = d
 }
 
 /// The name of the program on Home, and elsewhere the tabs.
 fn Reader.draw_left(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, mut d: Drawn, from: f32, to: f32) {
+    let top_mid = if r.bar > BAR { TOP_MID } else { BAR / 2.0 }
     if !r.on_home() { return r.draw_tabs(mut host, k, mut d, from, to) }
     let how: ovel.pen.Type = .{ face: ovel.core.FONT_STRONG, size: 16.0, color: k.ink }
-    if to - from >= 60.0 { let _ = r.n.head.text(mut host.tree, from - 3.0, BAR / 2.0, "Octavo", ovel.pen.Type { room: to - from + 4.0, ..how }) }
+    if to - from >= 60.0 { let _ = r.n.head.text(mut host.tree, from - 3.0, top_mid, "Octavo", ovel.pen.Type { room: to - from + 4.0, ..how }) }
     // A blank window still has the button that asks for a file.
     if r.state is .Empty && !r.home && !r.home_shows() {
         let x = (from + ovel.pen.width(host.tree, "Octavo", how) + 8.0).min(to - ROUND)
-        ovel.calm.round(mut r.n.head, mut host.tree, k, x, BAR / 2.0, ROUND, I_PLUS, "", .Add, "Open another file (Ctrl+O)", .Link)
-        d.add(ovel.pen.rect(x, BAR / 2.0 - ROUND / 2.0, ROUND, ROUND), .Add, "Open another file (Ctrl+O)", true)
+        ovel.calm.round(mut r.n.head, mut host.tree, k, x, top_mid, ROUND, I_PLUS, "", .Add, "Open another file (Ctrl+O)", .Link)
+        d.add(ovel.pen.rect(x, top_mid - ROUND / 2.0, ROUND, ROUND), .Add, "Open another file (Ctrl+O)", true)
     }
 }
 
@@ -293,6 +357,8 @@ fn Reader.head_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Head) {
             return
         }
         .Modes => return r.open_menu(mut host, MODES_MENU)
+        .More => return r.open_files(mut host)
+        .Rail => return r.put_modes(mut host, if r.modes_at == AT_SIDE { AT_SIDE_WIDE } else { AT_SIDE })
         _ => {}
     }
     r.end_writing(mut host, true)

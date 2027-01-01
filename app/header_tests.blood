@@ -72,7 +72,7 @@ test "at every width the parts of the header are inside it and apart" {
             let spots = r.head.spots
             for i in 0..spots.len() {
                 let a = spots[i].place
-                assert a.x >= 0.0 && a.x + a.w <= w.to_f32() && a.y >= 0.0 && a.y + a.h <= BAR
+                assert a.x >= 0.0 && a.x + a.w <= w.to_f32() && a.y >= 0.0 && a.y + a.h <= r.bar
                 for j in i + 1..spots.len() {
                     // The cross of a tab is on the tab.
                     if spots[i].act is .Tab(_) && spots[j].act is .Shut(_) { continue }
@@ -178,5 +178,131 @@ test "Alt with the first letter of a menu opens it" {
         r.press_key(mut h, key, ovel.input.MOD_ALT)
         assert r.open_menu_at() == .Some(which)
         r.close_menus(mut h)
+    }
+}
+
+fn many(mut h: ovel.host.HeadlessHost, modes_at: u64, wide: u32, high: u32) -> Reader {
+    let r = framed(mut h, 3)
+    r.modes_at = modes_at
+    r.labels = [TabLabel { name: "file $i.pdf", dirty: false } for i in 0..20u64]
+    h.resize(wide, high)
+    r.on_event(mut h, .Resize { width: wide.to_f32(), height: high.to_f32() })
+    r.settle(mut h)
+    r
+}
+
+test "the modes have a row under the tabs, and one row when the window is narrow" {
+    let h = small_window()
+    let r = many(mut h, UNDER_TABS, 1120, 740)
+    assert r.bar == TWO_BAR && r.rail == 0.0
+    for s in r.head.spots { if s.act is .Mode(_) { assert s.place.y > TOP_MID + 17.0 } else if s.act is .Tab(_) { assert s.place.y + s.place.h < LOW_MID - 16.0 } }
+    h.resize(480, 420)
+    r.on_event(mut h, .Resize { width: 480.0, height: 420.0 })
+    r.settle(mut h)
+    assert r.bar == BAR && r.head_has(.Modes)
+}
+
+test "the modes at the side take room from the pages, with names or without, and say so once" {
+    let h = small_window()
+    let r = many(mut h, UNDER_TABS, 1120, 740)
+    r.wishes.clear()
+    r.put_modes(mut h, AT_SIDE)
+    r.settle(mut h)
+    assert r.bar == BAR && r.rail == RAIL_W && r.view_start(h) == RAIL_W
+    assert r.wishes.contains(.ModesAt(AT_SIDE))
+    assert r.click_head(mut h, .Mode(1)) && r.mode_at() == 1 && r.view_start(h) > RAIL_W
+    assert r.click_head(mut h, .Rail) && r.modes_at == AT_SIDE_WIDE && r.rail == RAIL_WIDE
+    assert r.click_head(mut h, .Rail) && r.modes_at == AT_SIDE
+    for s in r.head.spots { if s.act is .Mode(_) { assert s.place.x + s.place.w <= r.rail && s.place.y >= r.bar } }
+}
+
+test "at every size the modes at the side stay in the window" {
+    for at in [AT_SIDE, AT_SIDE_WIDE] {
+        let h = small_window()
+        let r = many(mut h, at, 600, 420)
+        for s in r.head.spots { assert s.place.x + s.place.w <= 600.0 && s.place.y + s.place.h <= 420.0 }
+        assert r.rail == RAIL_W && !r.head_has(.Rail) && r.head_has(.Mode(4))
+    }
+}
+
+test "the number of the other tabs lists every file, narrows by name and opens one" {
+    let h = small_window()
+    let r = many(mut h, UNDER_TABS, 1120, 740)
+    assert r.click_head(mut h, .More) && r.files is .Some(_) && r.files_found().len() == 20
+    r.on_event(mut h, .Text("FILE 1"))
+    assert r.files_found().len() == 11
+    r.on_event(mut h, .Text("7"))
+    assert r.files_found() == [17]
+    r.wishes.clear()
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.files is .None && r.wishes.contains(.PickTab(17))
+    assert r.click_head(mut h, .More)
+    r.on_event(mut h, .Text("zzz"))
+    assert r.files_found().is_empty()
+    r.press_key(mut h, ovel.input.KEY_ENTER, 0)
+    assert r.files is .None
+    assert r.click_head(mut h, .More)
+    for _ in 0..19 { r.press_key(mut h, ovel.input.KEY_DOWN, 0) }
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.files is .None
+}
+
+test "where the modes are is kept as a word, and an unknown one means under the tabs" {
+    for i in 0..3u64 { assert modes_of(std.bytes.of_str(MODES_WORDS[i])) == i }
+    assert modes_of(std.bytes.of_str("elsewhere")) == UNDER_TABS
+}
+
+test "on Home and Export the modes at the side stay uncovered" {
+    let h = small_window()
+    let r = many(mut h, AT_SIDE, 1120, 740)
+    assert r.click_head(mut h, .Mode(4))
+    assert r.export_plan(h).formats.x >= r.rail
+    assert r.click_head(mut h, .Home)
+    assert r.home_plan(h, true).recent.x >= r.rail && r.head_has(.Mode(0))
+}
+
+fn picture_of(mut h: ovel.host.HeadlessHost) -> Vec<u32> {
+    let _ = h.step_frame(0.0)
+    h.fb.pixels.clone()
+}
+
+test "a list of files that was closed leaves nothing on the screen" {
+    let h = small_window()
+    let r = many(mut h, UNDER_TABS, 1120, 740)
+    let before = picture_of(mut h)
+    r.open_files(mut h)
+    r.settle(mut h)
+    assert !(picture_of(mut h) == before)
+    r.press_key(mut h, ovel.input.KEY_ESCAPE, 0)
+    assert r.files is .None && picture_of(mut h) == before
+    r.open_files(mut h)
+    r.settle(mut h)
+    r.leave_screen(mut h)
+    r.settle(mut h)
+    assert r.files is .None && picture_of(mut h) == before
+}
+
+test "beside the modes, the words, the buttons and the list of files keep their places" {
+    let h = small_window()
+    let r = many(mut h, AT_SIDE_WIDE, 1120, 740)
+    assert r.click_head(mut h, .Mode(3))
+    let (bar, _) = r.org_bar(h) ?? (ovel.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false)
+    assert bar.x >= r.rail
+    assert r.click_head(mut h, .Mode(0))
+    r.open_files(mut h)
+    r.settle(mut h)
+    r.on_event(mut h, .Text(" "))
+    assert r.files_found().len() == 20
+    r.on_event(mut h, .Resize { width: 1120.0, height: 740.0 })
+    assert r.files is .None
+}
+
+test "the words over Export stand under a header of two rows" {
+    for high in [600u32, 700, 740, 860] {
+        let h = small_window()
+        let r = many(mut h, UNDER_TABS, 1120, high)
+        assert r.click_head(mut h, .Mode(4))
+        let plan = r.export_plan(h)
+        assert plan.one_column || plan.above - 12.0 >= r.bar
     }
 }

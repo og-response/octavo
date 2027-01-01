@@ -142,7 +142,7 @@ fn Reader.foot_tall(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let .Some(f) = r.foot() else { return 0.0 }
     let (_, h) = host.size()
     let tall = foot_high(f)
-    if h - BELOW - tall - EDGE < INSP_ROOM || r.side_card_w(host) < SIDE_CARD - 32.0 { 0.0 } else { tall }
+    if h - r.below_tabs() - tall - EDGE < INSP_ROOM || r.side_card_w(host) < SIDE_CARD - 32.0 { 0.0 } else { tall }
 }
 
 /// Whether `node` is the foot of the column or something in it.

@@ -64,10 +64,10 @@ fn Reader.words(r: Reader, page: u64) -> Option<u64> {
 /// The page under a point of the window, and the point on it.
 fn Reader.point_on_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> (u64, f64, f64) {
     let px = host.tree.zoom.to_f64()
-    let page = r.sheets.page_at(r.y + (y - BAR).to_f64())
+    let page = r.sheets.page_at(r.y + (y - r.bar).to_f64())
     let (left, top) = r.corner(host, page)
     let scale = r.sheets.scale() * px
-    (page, ((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - BAR).to_f64() * px - top) / scale)
+    (page, ((x - r.view_start(host)).to_f64() * px - left) / scale, ((y - r.bar).to_f64() * px - top) / scale)
 }
 
 /// The text of `unit` at a point of the window. `.None` until the page is read.
@@ -121,11 +121,11 @@ fn Reader.pull(mut r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) {
 fn Reader.pull_on(mut r: Reader, mut host: ovel.host.HeadlessHost, dt: f32) -> bool {
     let .Some(g) = r.grasp else { return false }
     let (_, h) = host.size()
-    let past = (g.y - h).max(0.0) - (BAR - g.y).max(0.0)
+    let past = (g.y - h).max(0.0) - (r.bar - g.y).max(0.0)
     if past == 0.0 { return false }
     r.scroll_to(host, r.x, r.y + (past * dt).to_f64() * 12.0)
     // The point stays at the edge, where a page shows.
-    let edge = g.y.max(BAR + 2.0).min(h - 2.0)
+    let edge = g.y.max(r.bar + 2.0).min(h - 2.0)
     r.pull(host, g.x, edge)
     r.grasp = .Some(g)
     r.settle(mut host)
@@ -184,9 +184,9 @@ fn Reader.mark(r: Reader, mut host: ovel.host.HeadlessHost, t: PageWords, run: o
     let scale = r.sheets.scale()
     for b in t.text.boxes(run) {
         if used == MARKS { return }
-        let y = BAR + (top / px + b.y0 * scale).to_f32()
+        let y = r.bar + (top / px + b.y0 * scale).to_f32()
         let height = ((b.y1 - b.y0) * scale).to_f32()
-        if y + height < BAR || y > h { continue }
+        if y + height < r.bar || y > h { continue }
         let id = r.n.marks[used]
         let _ = host.tree.set_rect(id, r.view_start(host) + (left / px + b.x0 * scale).to_f32(), y, ((b.x1 - b.x0) * scale).to_f32(), height)
         host.tree.set_bg(id, color)

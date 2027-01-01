@@ -9,7 +9,7 @@ const SIDE_CARD: f32 = 220.0
 const SIDE: f32 = SIDE_CARD + EDGE
 const LEAST_VIEW: f32 = 224.0
 /// Where the pictures and the entries begin, under the two halves of the switch.
-const BELOW: f32 = CARD_TOP + 58.0
+fn Reader.below_tabs(r: Reader) -> f32 { r.card_top() + 58.0 }
 /// Units: more than a window is high on any screen.
 const TALLEST: f32 = 2200.0
 
@@ -44,7 +44,7 @@ fn Reader.side_shows(r: Reader) -> bool { r.side && r.has_pages() }
 fn Reader.side_w(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     if !r.side_shows() { return 0.0 }
     let (w, _) = host.size()
-    (SIDE_CARD + edge_of(w)).min(w - r.tools_w(host) - LEAST_VIEW).max(2.0)
+    (SIDE_CARD + edge_of(w)).min(w - r.rail - r.tools_w(host) - LEAST_VIEW).max(2.0)
 }
 
 /// How wide the card in it is.
@@ -57,7 +57,7 @@ fn Reader.view_end(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
 }
 
 /// Where the view of the pages begins: after the tools.
-fn Reader.view_start(r: Reader, host: ovel.host.HeadlessHost) -> f32 { r.tools_w(host) }
+fn Reader.view_start(r: Reader, host: ovel.host.HeadlessHost) -> f32 { r.rail + r.tools_w(host) }
 
 /// Open the panel with `tab`, or close it when that is what it shows.
 fn Reader.pick_tab(mut r: Reader, mut host: ovel.host.HeadlessHost, tab: u64) {
@@ -125,8 +125,8 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let (x, wide) = (r.view_end(host), r.side_card_w(host))
     let bottom = h - edge_of(w)
-    let tall = (bottom - 8.0 - BELOW - r.foot_tall(host)).max(1.0)
-    r.n.side_card.place(mut host.tree, x, CARD_TOP, wide, (bottom - CARD_TOP).max(1.0))
+    let tall = (bottom - 8.0 - r.below_tabs() - r.foot_tall(host)).max(1.0)
+    r.n.side_card.place(mut host.tree, x, r.card_top(), wide, (bottom - r.card_top()).max(1.0))
     if pages {
         r.size_grid(mut host)
         if !r.side_ready { r.ready_grid(mut host) }
@@ -146,11 +146,11 @@ fn Reader.place_side(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.outline_asked = true
         r.wishes.push(.Outline)
     }
-    r.n.toc.set_rect(mut host.tree, x + 4.0, BELOW, wide - 8.0, tall)
+    r.n.toc.set_rect(mut host.tree, x + 4.0, r.below_tabs(), wide - 8.0, tall)
     r.follow_outline(mut host)
     if !note.is_empty() {
         let width = write_note(mut host.tree, r.n.toc_note, note, 0.0, 0.0, wide - 24.0)
-        host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, BELOW + 24.0)
+        host.tree.move_to(r.n.toc_note, x + (wide - width) / 2.0, r.below_tabs() + 24.0)
     }
 }
 
@@ -169,7 +169,7 @@ fn Reader.place_switch(mut r: Reader, mut host: ovel.host.HeadlessHost, on: bool
     let (x, wide) = (r.view_end(host), r.side_card_w(host))
     let room = (wide - 24.0).max(8.0)
     let half = (room - 6.0) / 2.0
-    let top = CARD_TOP + 12.0
+    let top = r.card_top() + 12.0
     let _ = host.tree.set_rect(r.n.seg, x + 12.0, top, room, 34.0)
     let lit = if r.tab == PAGES_TAB { 0.0f32 } else { 1.0 }
     let _ = host.tree.set_rect(r.n.seg_pill, x + 15.0 + r.pill_at(lit) * half, top + 3.0, half, 28.0)
@@ -191,7 +191,7 @@ fn Reader.place_groups(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if page >= count || page % GROUP != 0 || used >= GROUPS { continue }
         let i = r.n.grid.cells[k].to_u64()
         let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy + 12.0
-        if y < BELOW + 8.0 || y > h - 8.0 { continue }
+        if y < r.below_tabs() + 8.0 || y > h - 8.0 { continue }
         let (label, rule) = r.n.groups[used]
         used += 1
         for id in [label, rule] { host.tree.set_visible(id, true) }
@@ -236,7 +236,7 @@ fn Reader.outline_has_entries(r: Reader) -> bool {
 fn Reader.size_grid(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let (x, wide) = (r.view_end(host), r.side_card_w(host))
-    r.n.grid.set_rect(mut host.tree, x + 4.0, BELOW, (wide - 8.0).max(1.0), (h - edge_of(w) - 8.0 - BELOW - r.foot_tall(host)).max(1.0))
+    r.n.grid.set_rect(mut host.tree, x + 4.0, r.below_tabs(), (wide - 8.0).max(1.0), (h - edge_of(w) - 8.0 - r.below_tabs() - r.foot_tall(host)).max(1.0))
 }
 
 /// A cell for each page, as high as its shape asks.
@@ -291,7 +291,7 @@ fn Reader.fill_thumbs(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if [t.want for t in r.thumbs].contains(want) { continue }
         let y = host.tree.y[i] - host.tree.layer_view(host.tree.layer_ids[i]).dy
         let bottom = y + host.tree.h[i]
-        if y < h && bottom > BELOW { seen.push(want) } else if y < 2.0 * h - BELOW && bottom > 2.0 * BELOW - h { unseen.push(want) }
+        if y < h && bottom > r.below_tabs() { seen.push(want) } else if y < 2.0 * h - r.below_tabs() && bottom > 2.0 * r.below_tabs() - h { unseen.push(want) }
     }
     seen.sort_by(by_page)
     unseen.sort_by(by_page)

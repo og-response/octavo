@@ -14,6 +14,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         r.drop_thumbs(mut host)
         r.side = false
     }
+    r.shape(host)
     r.place_head(mut host)
     r.place_glow(mut host)
     r.place_dock(mut host)
@@ -31,6 +32,9 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_page_marks(mut host)
     r.place_frame(mut host)
     r.place_content(mut host)
+    // A question or a dialog that comes by itself takes the place of the list.
+    if r.dialog is .Some(_) || r.asks_now() { r.files = .None }
+    r.draw_files(mut host)
     r.place_form(mut host)
     r.place_writer(mut host)
     r.place_stroke(mut host)
@@ -59,7 +63,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// floats on the pages.
 fn Reader.view_bottom(r: Reader, host: ovel.host.HeadlessHost) -> f32 {
     let (_, h) = host.size()
-    if r.has_pages() { (h - FOOT).max(BAR + 2.0) } else { h }
+    if r.has_pages() { (h - FOOT).max(r.bar + 2.0) } else { h }
 }
 
 /// With the column closed, the bar under the pages has its two buttons.
@@ -248,27 +252,30 @@ fn Reader.place_message(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.n.motif.hide(mut host.tree)
     if why.is_empty() { return }
     let (w, h) = host.size()
-    let middle = BAR + (h - BAR) / 2.0
-    let room = (w - 32.0).max(1.0)
+    let middle = r.bar + (h - r.bar) / 2.0
+    // The words stand in the middle of what the modes at the side leave.
+    let free = (w - r.rail).max(1.0)
+    let mid = r.rail + free / 2.0
+    let room = (free - 32.0).max(1.0)
     if r.state is .Opening {
-        r.n.motif.place_paper(mut host.tree, kit_floor((w - 640.0) / 2.0), BAR + 24.0)
-        let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle, room)
+        r.n.motif.place_paper(mut host.tree, kit_floor(r.rail + (free - 640.0).max(0.0) / 2.0), r.bar + 24.0)
+        let _ = write_mid(mut host.tree, r.n.why, why, mid, middle, room)
         return
     }
     // The sheet needs room over the words.
-    let sheet = h - BAR >= 500.0 && w >= 320.0
-    if sheet { r.n.motif.place(mut host.tree, kit_floor((w - 4.0 * LEAF_W) / 2.0), middle - 236.0, r.state is .Failed(_)) }
-    let _ = write_mid(mut host.tree, r.n.say, say, w / 2.0, middle + 16.0, room)
-    let _ = write_mid(mut host.tree, r.n.why, why, w / 2.0, middle + 48.0, room)
+    let sheet = h - r.bar >= 500.0 && w >= 320.0
+    if sheet { r.n.motif.place(mut host.tree, kit_floor(mid - 2.0 * LEAF_W), middle - 236.0, r.state is .Failed(_)) }
+    let _ = write_mid(mut host.tree, r.n.say, say, mid, middle + 16.0, room)
+    let _ = write_mid(mut host.tree, r.n.why, why, mid, middle + 48.0, room)
     host.tree.set_text(r.n.choose, button)
     let wide = text_box(host.tree, r.n.choose, button).0 + 48.0
-    let _ = host.tree.set_rect(r.n.choose, kit_floor((w - wide) / 2.0), middle + 76.0, wide, 38.0)
+    let _ = host.tree.set_rect(r.n.choose, kit_floor(mid - wide / 2.0), middle + 76.0, wide, 38.0)
 }
 
 fn Reader.place_pages(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, _) = r.view_size(host)
     // Also what shows under the floating bar.
-    let h = (host.size().1 - BAR).max(1.0).to_f64()
+    let h = (host.size().1 - r.bar).max(1.0).to_f64()
     let pages = r.sheets.sizes.len()
     let first = r.sheets.page_at(r.y)
     let (_, most) = r.most(host)
@@ -313,7 +320,7 @@ fn Reader.place_page(mut r: Reader, mut host: ovel.host.HeadlessHost, page: u64,
     let whole = r.sheets.sizes[page].whole(scale)
     let (width, height) = (whole.width.to_f64(), whole.height.to_f64())
     let (left, top) = r.corner(host, page)
-    let bar = BAR.to_f64()
+    let bar = r.bar.to_f64()
     let shown = top < h * px && top + height > 0.0
     let left = left + r.view_start(host).to_f64() * px
     for id in [s.shade, s.paper, s.sheet] { host.tree.set_visible(id, shown) }
@@ -394,7 +401,7 @@ fn Reader.place_thumb(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.thumb, r.has_pages() && most > 0.0)
     if !r.has_pages() || most <= 0.0 { return }
     let height = r.thumb_height(h)
-    let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 10.0, (BAR.to_f64() + r.y / most * (h - height)).to_f32(), 6.0, height.to_f32())
+    let _ = host.tree.set_rect(r.n.thumb, r.view_end(host) - 10.0, (r.bar.to_f64() + r.y / most * (h - height)).to_f32(), 6.0, height.to_f32())
 }
 
 /// Where the light from above ends.

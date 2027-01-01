@@ -74,29 +74,33 @@ fn grid_drop(low_switch: bool) -> f32 { if low_switch { 118.0 } else { 70.0 } }
 fn grid_cols(w: f32) -> u64 { std.num.min(std.num.max((w / 128.0).floor().to_u64(), 2), 8) }
 
 fn Reader.export_plan(r: Reader, host: ovel.host.HeadlessHost) -> ExportPlan {
-    let (w, h) = host.size()
+    let (full, h) = host.size()
+    let w = full - r.rail
     let names: [str] = r.which_names()
     let switch_w = ovel.calm.segments_width_as(host.tree, names, SWITCH)
-    if w >= ONE_COLUMN_W && h >= ONE_COLUMN_H {
-        let high = h >= 700.0
-        let top: f32 = if h >= 740.0 { 290.0 } else if high { 272.0 } else { 236.0 }
+    // A header with two rows takes its second one from the height.
+    let lift = r.bar - BAR
+    let tall = h - lift
+    if w >= ONE_COLUMN_W && tall >= ONE_COLUMN_H {
+        let high = tall >= 700.0
+        let top: f32 = lift + if tall >= 740.0 { 290.0 } else if high { 272.0 } else { 236.0 }
         let left = (w * 0.36).min(400.0).floor()
-        let formats = ovel.pen.rect(24.0, top, left, h - top - 20.0)
-        let pages = ovel.pen.rect(24.0 + left + 16.0, top, w - left - 64.0, h - top - 20.0)
+        let formats = ovel.pen.rect(r.rail + 24.0, top, left, h - top - 20.0)
+        let pages = ovel.pen.rect(r.rail + 24.0 + left + 16.0, top, w - left - 64.0, h - top - 20.0)
         let low_switch = pages.w < switch_w + 190.0
         return ExportPlan {
             one_column: false
-            above: if high { 91.0 } else { 82.0 }
-            big: if high { 131.0 } else { 116.0 }
-            line: if high { 173.0 } else { 152.0 }
-            buttons: if high { 218.0 } else { 194.0 }
+            above: lift + if high { 91.0 } else { 82.0 }
+            big: lift + if high { 131.0 } else { 116.0 }
+            line: lift + if high { 173.0 } else { 152.0 }
+            buttons: lift + if high { 218.0 } else { 194.0 }
             big_size: if high { HERO_PX } else { 40.0 }
-            formats, pages, low_switch, tall: h - BAR
+            formats, pages, low_switch, tall: h - r.bar
         }
     }
     // One column, which scrolls as a whole.
-    let top = BAR - r.ex.scroll
-    let formats = ovel.pen.rect(12.0, top + 172.0, w - 24.0, 62.0 + FORMATS.to_f32() * 52.0)
+    let top = r.bar - r.ex.scroll
+    let formats = ovel.pen.rect(r.rail + 12.0, top + 172.0, w - 24.0, 62.0 + FORMATS.to_f32() * 52.0)
     let low_switch = formats.w < switch_w + 190.0
     let cols = grid_cols(formats.w - 32.0)
     let rows = (r.sheets.sizes.len() + cols - 1) / cols
@@ -139,7 +143,7 @@ fn Reader.draw_export(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     }
     let (w, h) = host.size()
     let plan = r.export_plan(host)
-    let most = (plan.tall - (h - BAR)).max(0.0)
+    let most = (plan.tall - (h - r.bar)).max(0.0)
     if plan.one_column && r.ex.scroll > most {
         r.ex.scroll = most
         return r.draw_export(mut host)
@@ -148,7 +152,7 @@ fn Reader.draw_export(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     let light = r.light(mut host)
     r.ex.stops.clear()
     r.n.out.begin()
-    let below = ovel.pen.rect(0.0, BAR, w.max(1.0), (h - BAR).max(1.0))
+    let below = ovel.pen.rect(r.rail, r.bar, (w - r.rail).max(1.0), (h - r.bar).max(1.0))
     r.n.out.clip_to(mut host.tree, below)
     r.n.out.fill(mut host.tree, below, .{ color: k.ground })
     r.n.out.picture(mut host.tree, ovel.pen.rect(0.0, 0.0, w, GLOW_H), light, 0.0)
@@ -156,9 +160,9 @@ fn Reader.draw_export(mut r: Reader, mut host: ovel.host.HeadlessHost) -> bool {
     r.draw_formats(mut host, k, plan.formats)
     r.draw_pages(mut host, k, plan)
     if plan.one_column && most > 0.0 {
-        let high = h - BAR
+        let high = h - r.bar
         let thumb = (high * high / plan.tall).max(32.0)
-        r.n.out.fill(mut host.tree, ovel.pen.rect(w - 8.0, BAR + r.ex.scroll / most * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
+        r.n.out.fill(mut host.tree, ovel.pen.rect(w - 8.0, r.bar + r.ex.scroll / most * (high - thumb), 5.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 2.5 })
     }
     r.n.out.unclip()
     r.n.out.end(mut host.tree)
@@ -223,8 +227,8 @@ fn Reader.export_words(r: Reader) -> (str, str, str) {
 }
 
 fn Reader.draw_export_head(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.calm.Look, plan: ExportPlan, w: f32) {
-    let room = (w - 32.0).max(1.0)
-    let cx = w / 2.0
+    let room = (w - r.rail - 32.0).max(1.0)
+    let cx = r.rail + (w - r.rail) / 2.0
     let _ = r.n.out.text(mut host.tree, cx, plan.above, ovel.calm.one_line(r.name), .{ color: k.quiet, side: .Center, room })
     let count = r.export_count()
     let (big, first, rest) = r.export_words()
@@ -350,11 +354,11 @@ fn Reader.draw_pages(mut r: Reader, mut host: ovel.host.HeadlessHost, k: ovel.ca
     if !plan.one_column { r.ex.scroll = scroll }
     r.ex.cols = cols
     r.ex.grid_top = area.y - scroll
-    r.ex.view_top = if plan.one_column { BAR } else { area.y }
+    r.ex.view_top = if plan.one_column { r.bar } else { area.y }
     r.ex.view_foot = if plan.one_column { h } else { area.y + area.h }
 
     // The part of the grid that is seen has its pictures.
-    let seen_top = area.y.max(BAR)
+    let seen_top = area.y.max(r.bar)
     let seen_foot = (area.y + area.h).min(h)
     let first = std.num.min(((seen_top - area.y + scroll) / PAGE_PITCH).max(0.0).floor().to_u64() * cols, count)
     let last = if seen_foot <= seen_top { first } else { std.num.min(count, ((seen_foot - area.y + scroll) / PAGE_PITCH).ceil().to_u64() * cols) }
@@ -459,7 +463,7 @@ fn Reader.walk_export(mut r: Reader, mut host: ovel.host.HeadlessHost, back: boo
     if r.export_plan(host).one_column {
         let (_, h) = host.size()
         let (_, top, foot) = r.ex.stops[to]
-        if foot > h - 12.0 { r.ex.scroll += foot - h + 12.0 } else if top < BAR + 8.0 { r.ex.scroll = (r.ex.scroll - (BAR + 8.0 - top)).max(0.0) }
+        if foot > h - 12.0 { r.ex.scroll += foot - h + 12.0 } else if top < r.bar + 8.0 { r.ex.scroll = (r.ex.scroll - (r.bar + 8.0 - top)).max(0.0) }
         r.settle(mut host)
     }
     r.n.out.tab(back)
@@ -550,7 +554,7 @@ fn Reader.export_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
     if r.open_menu_at() is .Some(_) || r.n.menu.is_open() { return false }
     match e {
         .PointerMove { x, y } => {
-            if y < BAR || r.on_notice(host, x, y) {
+            if y < r.bar || r.on_notice(host, x, y) {
                 let _ = r.n.out.point(.None)
                 return false
             }
@@ -565,7 +569,7 @@ fn Reader.export_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
             false
         }
         .PointerDown { x, y, button, mods, .. } => {
-            if y < BAR || r.on_notice(host, x, y) { return false }
+            if y < r.bar || r.on_notice(host, x, y) { return false }
             r.by_key = false
             if button != .Left { return true }
             host.input.focus(NONE)
@@ -575,14 +579,14 @@ fn Reader.export_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.
             true
         }
         .PointerUp { x, y, button, .. } => {
-            if y < BAR || r.on_notice(host, x, y) { return false }
+            if y < r.bar || r.on_notice(host, x, y) { return false }
             if button != .Left { return true }
             let _ = r.n.out.point(.Some((x, y)))
             if r.n.out.release() is .Some(act) { r.export_act(mut host, act, r.ex.mods) }
             true
         }
         .Wheel { y, dy, .. } => {
-            if y < BAR { return false }
+            if y < r.bar { return false }
             r.ex.scroll = (r.ex.scroll + dy).max(0.0)
             true
         }
@@ -639,8 +643,8 @@ fn Reader.export_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
     let step: f32 = match key {
         ovel.input.KEY_UP => -48.0
         ovel.input.KEY_DOWN => 48.0
-        ovel.input.KEY_PAGE_UP => -(h - BAR - 80.0)
-        ovel.input.KEY_PAGE_DOWN => h - BAR - 80.0
+        ovel.input.KEY_PAGE_UP => -(h - r.bar - 80.0)
+        ovel.input.KEY_PAGE_DOWN => h - r.bar - 80.0
         ovel.input.KEY_HOME => -1.0e9
         ovel.input.KEY_END => 1.0e9
         _ => 0.0

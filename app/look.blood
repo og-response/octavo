@@ -12,6 +12,20 @@ const TITLE_PX: f32 = 22.0
 
 /// The header of the window.
 const BAR: f32 = 64.0
+/// The header when the modes have a row of their own under the tabs, and the
+/// middles of its two rows.
+const TWO_BAR: f32 = 92.0
+const TOP_MID: f32 = 24.0
+const LOW_MID: f32 = 66.0
+/// The room of the modes at the side: their pictures, or with their names.
+const RAIL_W: f32 = 64.0
+const RAIL_WIDE: f32 = 172.0
+/// The narrowest window that has room for the names at the side.
+const NAMED_FROM: f32 = 900.0
+/// Where the modes are: under the tabs, or at the side, narrow or wide.
+const UNDER_TABS: u64 = 0
+const AT_SIDE: u64 = 1
+const AT_SIDE_WIDE: u64 = 2
 const BUTTON: f32 = 32.0
 const ICON: f32 = 16.0
 /// A window narrower than this has fewer keys in its header.

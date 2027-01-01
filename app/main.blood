@@ -75,6 +75,7 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
         tabs.signature = kept_signature(folder, false)
         tabs.initials = kept_signature(folder, true)
         tabs.recent = load_recent(folder)
+        tabs.modes_at = kept_modes(folder)
         tabs.told += 1
     }
     tabs.furnish()
@@ -171,6 +172,9 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Clip(s) => { let _ = window.set_clipboard(s) }
                 .Paste => { if window.clipboard() is .Some(s) { tabs.on_event(mut window.host, .Text(s)) } }
                 .Title(s) => window.set_title(s)
+                .ModesAt(to) => {
+                    if data_folder() is .Some(folder) { let _ = keep_modes(folder, to) }
+                }
                 .OwnTheme { dark } => window.set_theme(if dark { .Dark } else { .Light })
                 .SystemTheme => window.set_theme(.System)
             }

@@ -214,13 +214,14 @@ struct GridShape {
 }
 
 fn Reader.org_shape(r: Reader, host: ovel.host.HeadlessHost) -> GridShape {
-    let (w, h) = host.size()
-    let spot = if w >= SMALL { SPOT } else { SPOT_SMALL }
+    let (full, h) = host.size()
+    let w = full - r.rail
+    let spot = if full >= SMALL { SPOT } else { SPOT_SMALL }
     let room = (w - 2.0 * spot.pad).max(spot.wide)
     let cols = std.num.min(std.num.max((room / spot.least).floor().to_u64(), 1), MOST_ACROSS)
     let apart = (room / cols.to_f32()).floor().min(spot.wide + MOST_APART)
-    let left = kit_floor((w - cols.to_f32() * apart) / 2.0).max(0.0)
-    GridShape { spot, cols, left, apart, high: (h - BAR - ORG_HEAD).max(1.0) }
+    let left = r.rail + kit_floor((w - cols.to_f32() * apart) / 2.0).max(0.0)
+    GridShape { spot, cols, left, apart, high: (h - r.bar - ORG_HEAD).max(1.0) }
 }
 
 /// How far the rows can be scrolled: the last one comes out from under the bar.
@@ -241,9 +242,9 @@ fn Reader.org_reveal(mut r: Reader, host: ovel.host.HeadlessHost, page: u64) {
 /// or its number.
 fn Reader.org_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<u64> {
     let s = r.org_shape(host)
-    if y < BAR + ORG_HEAD || x < s.left || x >= s.left + s.cols.to_f32() * s.apart { return .None }
+    if y < r.bar + ORG_HEAD || x < s.left || x >= s.left + s.cols.to_f32() * s.apart { return .None }
     if r.on_org_bar(host, x, y) { return .None }
-    let down = y - BAR - ORG_HEAD + r.org_scroll
+    let down = y - r.bar - ORG_HEAD + r.org_scroll
     let row = (down / s.spot.row).floor()
     if row < 0.0 { return .None }
     let col = ((x - s.left) / s.apart).floor()
@@ -257,7 +258,7 @@ fn Reader.org_page(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> O
 /// The place before which a dragged page would go.
 fn Reader.org_before(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> u64 {
     let s = r.org_shape(host)
-    let row = ((y - BAR - ORG_HEAD + r.org_scroll) / s.spot.row).floor().max(0.0).to_u64()
+    let row = ((y - r.bar - ORG_HEAD + r.org_scroll) / s.spot.row).floor().max(0.0).to_u64()
     let col = ((x - s.left) / s.apart + 0.5).floor().max(0.0).min(s.cols.to_f32()).to_u64()
     std.num.min(row * s.cols + col, r.sheets.sizes.len())
 }
@@ -284,9 +285,9 @@ fn Reader.org_bar(r: Reader, host: ovel.host.HeadlessHost) -> Option<(ovel.layou
     for i in 0..ORG_DEEDS.len() {
         wide += 2.0 * ACT_PAD + ICON + 8.0 + text_box(host.tree, r.n.org.keys[i].word, r.act_words(ORG_DEEDS[i])).0
     }
-    let words = wide <= w - 2.0 * EDGE_TIGHT
+    let words = wide <= w - r.rail - 2.0 * EDGE_TIGHT
     if !words { wide = 2.0 * BAR_PAD + DOCK_LINE + ORG_DEEDS.len().to_f32() * (ACT_H + 4.0) }
-    let x = kit_floor((w - wide) / 2.0).max(0.0)
+    let x = r.rail + kit_floor((w - r.rail - wide) / 2.0).max(0.0)
     .Some((ovel.layout.Rect { x, y: h - edge_of(w) - PILL_H, w: wide, h: PILL_H }, words))
 }
 
@@ -329,16 +330,17 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     let (w, h) = host.size()
     let s = r.org_shape(host)
     let count = r.sheets.sizes.len()
-    let _ = host.tree.set_rect(r.n.org.back, 0.0, BAR, w.max(1.0), (h - BAR).max(1.0))
+    let _ = host.tree.set_rect(r.n.org.back, r.rail, r.bar, (w - r.rail).max(1.0), (h - r.bar).max(1.0))
     // The light ends over the pages: they are drawn anew at every step of a scroll.
-    r.place_light(mut host, r.n.org.glow, BAR + ORG_HEAD)
+    r.place_light(mut host, r.n.org.glow, r.bar + ORG_HEAD)
 
-    let pad = edge_of(w) + 4.0
+    let pad = r.rail + edge_of(w) + 4.0
     let short = w < SMALL
     let says = if short { "Insert…" } else { "Insert from a file…" }
     let pill = text_box(host.tree, r.n.org.insert.word, says).0 + ICON + 8.0 + 36.0
-    let pill_x = w - pad - pill
-    place_act(mut host, r.n.org.insert, ovel.layout.Rect { x: pill_x, y: BAR + 20.0, w: pill, h: 38.0 }, says, theme.text, !r.changing, 18.0)
+    let right = edge_of(w) + 4.0
+    let pill_x = w - right - pill
+    place_act(mut host, r.n.org.insert, ovel.layout.Rect { x: pill_x, y: r.bar + 20.0, w: pill, h: 38.0 }, says, theme.text, !r.changing, 18.0)
 
     let left_of = pill_x
     for i in 0..ORG_STEPS.len() {
@@ -348,12 +350,12 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         }
         let x = pill_x - (ORG_STEPS.len() - i).to_f32() * (ACT_H + 4.0)
         left_of = left_of.min(x)
-        place_act(mut host, r.n.org.steps[i], ovel.layout.Rect { x, y: BAR + 22.0, w: ACT_H, h: ACT_H }, "", theme.text, r.deed_can(ORG_STEPS[i]), 0.0)
+        place_act(mut host, r.n.org.steps[i], ovel.layout.Rect { x, y: r.bar + 22.0, w: ACT_H, h: ACT_H }, "", theme.text, r.deed_can(ORG_STEPS[i]), 0.0)
     }
     let title = if r.marks.is_empty() { if count == 1 { "1 page" } else { "$count pages" } } else { "${r.marks.len()} of $count picked" }
-    let _ = write_at(mut host.tree, r.n.org.title, title, pad, BAR + 30.0, (left_of - pad - 8.0).max(1.0))
-    let _ = write_at(mut host.tree, r.n.org.hint, "Drag to move. Ctrl or Shift picks more. A double click opens a page.", pad, BAR + 58.0, (w - 2.0 * pad).max(1.0))
-    let _ = host.tree.set_rect(r.n.org.view, 0.0, BAR + ORG_HEAD, w.max(1.0), s.high)
+    let _ = write_at(mut host.tree, r.n.org.title, title, pad, r.bar + 30.0, (left_of - pad - 8.0).max(1.0))
+    let _ = write_at(mut host.tree, r.n.org.hint, "Drag to move. Ctrl or Shift picks more. A double click opens a page.", pad, r.bar + 58.0, (w - pad - right).max(1.0))
+    let _ = host.tree.set_rect(r.n.org.view, r.rail, r.bar + ORG_HEAD, (w - r.rail).max(1.0), s.high)
 
     let most = r.org_most(host)
     r.org_scroll = r.org_scroll.max(0.0).min(most)
@@ -378,7 +380,7 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if !on { continue }
         let page = first + k
         let mid = s.left + (page % s.cols).to_f32() * s.apart + s.apart / 2.0
-        let top = BAR + ORG_HEAD + (page / s.cols).to_f32() * s.spot.row + PAPER_TOP - r.org_scroll
+        let top = r.bar + ORG_HEAD + (page / s.cols).to_f32() * s.spot.row + PAPER_TOP - r.org_scroll
         let size = r.sheets.sizes[page]
         let fit = (s.spot.wide.to_f64() / size.width).min(s.spot.tall.to_f64() / size.height)
         let (pw, ph) = ((size.width * fit).to_f32().max(2.0), (size.height * fit).to_f32().max(2.0))
@@ -420,7 +422,7 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     host.tree.set_visible(r.n.org.thumb, most > 0.0)
     if most > 0.0 {
         let tall = (s.high * s.high / (most + s.high)).max(24.0)
-        let _ = host.tree.set_rect(r.n.org.thumb, w - 10.0, BAR + ORG_HEAD + r.org_scroll / most * (s.high - tall), 6.0, tall)
+        let _ = host.tree.set_rect(r.n.org.thumb, w - 10.0, r.bar + ORG_HEAD + r.org_scroll / most * (s.high - tall), 6.0, tall)
     }
     let before: Option<u64> = if r.org_drag is .Some(d) { d.before } else { .None }
     host.tree.set_visible(r.n.org.line, before is .Some(_))
@@ -431,7 +433,7 @@ fn Reader.place_organize(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         let edge = s.left + (cell % s.cols).to_f32() * s.apart + if after { s.apart } else { 0.0 }
         let inside = (s.apart - s.spot.wide) / 2.0
         let x = edge + if after { -inside / 2.0 } else { inside / 2.0 }
-        let top = BAR + ORG_HEAD + PAPER_TOP + (cell / s.cols).to_f32() * s.spot.row - r.org_scroll
+        let top = r.bar + ORG_HEAD + PAPER_TOP + (cell / s.cols).to_f32() * s.spot.row - r.org_scroll
         let _ = host.tree.set_rect(r.n.org.line, x - 2.0, top, 4.0, s.spot.tall)
     }
     r.place_org_bar(mut host)
@@ -517,7 +519,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
     if r.open_menu_at() is .Some(_) || r.n.menu.is_open() { return false }
     match e {
         .PointerMove { x, y } => {
-            if r.org_drag is .None && (y < BAR || x < r.view_start(host)) { return false }
+            if r.org_drag is .None && (y < r.bar || x < r.view_start(host)) { return false }
             let dragged = match host.input.pointer_move(host.tree, x, y) {
                 .DragStart(_) | .Drag(_) => true
                 _ => false
@@ -526,7 +528,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
                 let (_, h) = host.size()
                 // Near an edge the rows move on.
                 if y > h - FOOT - 24.0 { r.org_scroll += 16.0 }
-                if y < BAR + ORG_HEAD + 20.0 { r.org_scroll -= 16.0 }
+                if y < r.bar + ORG_HEAD + 20.0 { r.org_scroll -= 16.0 }
                 r.org_drag = .Some(PageDrag { from: d.from, before: .Some(r.org_before(host, x, y)) })
             }
             let over = host.input.hovered
@@ -535,7 +537,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .PointerDown { x, y, button, mods, time } => {
-            if y < BAR || x < r.view_start(host) { return false }
+            if y < r.bar || x < r.view_start(host) { return false }
             let hit = host.input.pointer_down(host.tree, x, y, button, mods, time)
             if button is .Left && r.org_page(host, x, y) is .Some(page) {
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_SHIFT)) != 0 {
@@ -554,7 +556,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .PointerUp { x, y, button, .. } => {
-            if r.org_drag is .None && (y < BAR || x < r.view_start(host)) { return false }
+            if r.org_drag is .None && (y < r.bar || x < r.view_start(host)) { return false }
             let click = host.input.pointer_up(host.tree, x, y, button)
             if std.mem.replace(mut r.org_drag, .None) is .Some(d) {
                 if d.before is .Some(before) {
@@ -575,7 +577,7 @@ fn Reader.organize_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ove
             true
         }
         .Wheel { x, y, dy, .. } => {
-            if y < BAR || x < r.view_start(host) { return false }
+            if y < r.bar || x < r.view_start(host) { return false }
             r.org_scroll += dy
             true
         }

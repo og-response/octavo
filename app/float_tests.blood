@@ -82,7 +82,7 @@ test "the cards and the bar under the pages do not lie on one another" {
         let left = r.n.tools.card.back
         if h.tree.shown(left) {
             let (a, b, c, d) = edges(h.tree, left)
-            assert a >= 0.0 && b >= BAR && c <= r.view_start(h) && d <= hh.to_f32() && !crosses(h.tree, left, pill)
+            assert a >= 0.0 && b >= r.bar && c <= r.view_start(h) && d <= hh.to_f32() && !crosses(h.tree, left, pill)
         }
         if r.side_shows() {
             let (a, _, c, d) = edges(h.tree, r.n.side_back)

@@ -48,7 +48,7 @@ fn Reader.place_page_marks(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.tinted = tinted
     let line: Option<(f32, f32, f32)> = if shows && r.page_drag is .Some(d) && d.before is .Some(at) { r.line_at(host.tree, at) } else { .None }
     host.tree.set_visible(r.n.drop_line, line is .Some(_))
-    if line is .Some((x, y, tall)) { let _ = host.tree.set_rect(r.n.drop_line, x, y.max(BELOW), 4.0, tall.min(h - y.max(BELOW))) }
+    if line is .Some((x, y, tall)) { let _ = host.tree.set_rect(r.n.drop_line, x, y.max(r.below_tabs()), 4.0, tall.min(h - y.max(r.below_tabs()))) }
 }
 
 /// Where the line stands that says "before page `at`".

@@ -49,3 +49,33 @@ fn kept_signature(folder: str, initials: bool) -> Option<Signature> needs { std.
         std.sys.IoError { .. } => .None
     }
 }
+
+/// The word that the file of the place of the modes has for each.
+const MODES_WORDS: [str; 3] = ["tabs", "side", "side-wide"]
+
+fn modes_of(bytes: [u8]) -> u64 {
+    for i in 1..3u64 { if std.text.from_utf8_lossy(bytes).eq(MODES_WORDS[i]) { return i } }
+    UNDER_TABS
+}
+
+/// Keep where the user wants the modes. False when the folder can't be written.
+fn keep_modes(folder: str, at: u64) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/modes", std.bytes.of_str(MODES_WORDS[std.num.min(at, 2)]))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Where the modes were, or under the tabs.
+fn kept_modes(folder: str) -> u64 needs { std.sys.Fs } {
+    try {
+        let path = "$folder/modes"
+        if !std.sys.Fs.exists(path)? { return UNDER_TABS }
+        modes_of(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => UNDER_TABS
+    }
+}

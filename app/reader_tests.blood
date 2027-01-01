@@ -151,7 +151,7 @@ test "the wheel zooms with Ctrl, and the spot under the pointer stays" {
     let r = reading(mut h, 9)
     r.scroll_to(h, 0.0, 1400.0)
     let before = r.sheets.spot(r.y + 300.0)
-    r.on_event(mut h, .Wheel { x: 400.0, y: BAR + 300.0, dx: 0.0, dy: -120.0, mods: ovel.input.MOD_CTRL })
+    r.on_event(mut h, .Wheel { x: 400.0, y: r.bar + 300.0, dx: 0.0, dy: -120.0, mods: ovel.input.MOD_CTRL })
     let after = r.sheets.spot(r.y + 300.0)
     assert r.sheets.zoom > 1.0 && after.page == before.page
     assert (after.points - before.points).abs() < 0.001

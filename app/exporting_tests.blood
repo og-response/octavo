@@ -114,6 +114,8 @@ test "every format takes all pages, this one, or the chosen ones" {
 
 test "only the pictures of the pages that show are asked for" {
     let h = small_window()
+    // High enough for the two columns under a header of two rows.
+    h.resize(800, 640)
     let r = reading(mut h, 1000)
     r.show_tool(mut h, .Some(.Export))
     r.settle(mut h)

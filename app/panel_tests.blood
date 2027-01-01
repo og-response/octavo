@@ -302,7 +302,7 @@ test "letters are selected beside the panel as without it" {
     let h = small_window()
     let r = beside(mut h, 3)
     let (left, top) = r.corner(h, 0)
-    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / ZOOM.to_f64()).to_f32() + 20.0, BAR + (top / ZOOM.to_f64()).to_f32() + 10.0)
+    let (page, across, down) = r.point_on_page(h, r.view_start(h) + (left / ZOOM.to_f64()).to_f32() + 20.0, r.bar + (top / ZOOM.to_f64()).to_f32() + 10.0)
     assert page == 0 && (across * r.sheets.scale() * ZOOM.to_f64() - 20.0).abs() < 1.0 && (down * r.sheets.scale() * ZOOM.to_f64() - 10.0).abs() < 1.0
 }
 

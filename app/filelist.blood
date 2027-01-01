@@ -1,0 +1,187 @@
+/// The list of every open file, under the number of the tabs that do not show,
+/// with a field that narrows it by name.
+namespace octavo_app
+
+/// Rows that show at once at most.
+const FILE_ROWS: u64 = 10
+const FILE_ROW: f32 = 32.0
+const FILES_W: f32 = 320.0
+/// The room of the field over the rows, and under them.
+const FILES_HEAD: f32 = 52.0
+
+struct FileList {
+    query: str
+    /// The row under the keys, and the first that shows, both among those found.
+    row: u64
+    first: u64
+}
+
+/// The tabs whose names hold what was typed.
+fn Reader.files_found(r: Reader) -> Vec<u64> {
+    let .Some(f) = r.files else { return [] }
+    let labels = r.tab_labels()
+    let want = std.text.lower(f.query)
+    [i for i in 0..labels.len() if want.is_empty() || std.text.lower(labels[i].name).contains(want)]
+}
+
+fn Reader.open_files(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.end_writing(mut host, true)
+    r.close_menus(mut host)
+    r.n.tip.hide(mut host.tree)
+    r.blur_head()
+    host.input.focus(NONE)
+    let rows = file_rows(host)
+    r.files = .Some(FileList { query: "", row: r.tab_at, first: r.tab_at.saturating_sub(rows - 1) })
+}
+
+fn file_rows(host: ovel.host.HeadlessHost) -> u64 {
+    let (_, h) = host.size()
+    std.num.max(std.num.min(((h - TWO_BAR - FILES_HEAD) / FILE_ROW).floor().max(1.0).to_u64(), FILE_ROWS), 1)
+}
+
+/// Where the list is, and how many rows it has room for.
+fn Reader.files_place(r: Reader, host: ovel.host.HeadlessHost) -> (ovel.layout.Rect, u64) {
+    let (w, _) = host.size()
+    let found = r.files_found().len()
+    let rows = std.num.max(std.num.min(found, file_rows(host)), 1)
+    let wide = FILES_W.min(w - 16.0)
+    let under = if index_of_act(r.head.spots, .More) is .Some(i) { r.head.spots[i].place.x } else { 58.0 }
+    let top = if r.bar > BAR { TOP_MID + 22.0 } else { BAR - 6.0 }
+    (ovel.pen.rect(under.min(w - wide - 8.0).max(8.0), top, wide, FILES_HEAD + rows.to_f32() * FILE_ROW + 8.0), rows)
+}
+
+/// Keep the row under the keys among those that show.
+fn Reader.files_reveal(mut r: Reader, host: ovel.host.HeadlessHost, row: u64) {
+    let found = r.files_found().len()
+    let (_, rows) = r.files_place(host)
+    let .Some(f) = r.files else { return }
+    let to = std.num.min(row, found.saturating_sub(1))
+    let first = std.num.min(f.first, found.saturating_sub(rows))
+    let first = if to < first { to } else if to >= first + rows { to + 1 - rows } else { first }
+    r.files = .Some(FileList { query: f.query.clone(), row: to, first })
+}
+
+/// The row of the list at a point, counted among those found.
+fn Reader.file_at(r: Reader, host: ovel.host.HeadlessHost, x: f32, y: f32) -> Option<u64> {
+    let .Some(f) = r.files else { return .None }
+    let (card, rows) = r.files_place(host)
+    let down = y - card.y - FILES_HEAD
+    if x < card.x || x >= card.x + card.w || down < 0.0 { return .None }
+    let row = (down / FILE_ROW).floor().to_u64()
+    let found = r.files_found().len()
+    if row >= rows || f.first + row >= found { return .None }
+    .Some(f.first + row)
+}
+
+fn Reader.take_file(mut r: Reader, row: u64) {
+    let found = r.files_found()
+    r.files = .None
+    if row < found.len() && found[row] != r.tab_at { r.wishes.push(.PickTab(found[row])) }
+}
+
+/// An event while the list is open: it has the pointer and the keys.
+fn Reader.files_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
+    let .Some(f) = r.files else { return }
+    let typed = f.query.clone()
+    match e {
+        .PointerMove { x, y } => {
+            let _ = host.input.pointer_move(host.tree, x, y)
+            let at = r.file_at(host, x, y)
+            host.cursor = if at is .Some(_) { .Pointer } else { .Default }
+            if at is .Some(row) { r.files_reveal(host, row) }
+        }
+        .PointerUp { x, y, button, .. } => {
+            if button is .Left {
+                if r.file_at(host, x, y) is .Some(row) { return r.take_file(row) }
+                let (card, _) = r.files_place(host)
+                if !ovel.pen.holds(card, x, y) { r.files = .None }
+            }
+        }
+        .Wheel { dy, .. } => {
+            let (_, rows) = r.files_place(host)
+            let most = r.files_found().len().saturating_sub(rows)
+            let first = if dy > 0.0 { std.num.min(f.first + 3, most) } else if dy < 0.0 { f.first.saturating_sub(3) } else { f.first }
+            let row = std.num.min(std.num.max(f.row, first), first + rows - 1)
+            r.files = .Some(FileList { query: typed, row, first })
+        }
+        .Text(s) => {
+            // The Space that opened the list from its key is not looked for.
+            if typed.is_empty() && s.trim().is_empty() { return }
+            r.files = .Some(FileList { query: "$typed$s", row: 0, first: 0 })
+        }
+        .ImeCommit(s) => {
+            r.files = .Some(FileList { query: "$typed$s", row: 0, first: 0 })
+        }
+        .KeyDown { key, mods, .. } => {
+            let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META | ovel.input.MOD_ALT)) != 0
+            if ctrl {
+                r.files = .None
+                r.on_key(mut host, key, mods)
+            } else if key == ovel.input.KEY_ESCAPE || key == ovel.input.KEY_TAB {
+                r.files = .None
+            } else if key == ovel.input.KEY_ENTER {
+                r.take_file(f.row)
+            } else if key == ovel.input.KEY_DOWN {
+                r.files_reveal(host, f.row + 1)
+            } else if key == ovel.input.KEY_UP {
+                r.files_reveal(host, f.row.saturating_sub(1))
+            } else if key == ovel.input.KEY_BACKSPACE && !typed.is_empty() {
+                let end = typed.floor_char_boundary(typed.len() - 1)
+                r.files = .Some(FileList { query: typed[0..end].clone(), row: 0, first: 0 })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Drawn with the pen of the menus: the two are never open together.
+fn Reader.draw_files(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    // A list that was closed is taken off the screen. With a menu open the
+    // pen has the menu, which draws itself.
+    let .Some(f) = r.files else {
+        if r.menu is .None {
+            r.n.drop.begin()
+            let _ = r.n.drop.end(mut host.tree)
+        }
+        return
+    }
+    let k = calm_look(r.dark)
+    let (card, rows) = r.files_place(host)
+    let found = r.files_found()
+    let labels = r.tab_labels()
+    r.n.drop.begin()
+    if !r.dark { r.n.drop.soft(mut host.tree, ovel.pen.rect(card.x - 36.0, card.y - 14.0, card.w + 72.0, card.h + 72.0), 0x14122838, 72.0) }
+    r.n.drop.fill(mut host.tree, card, .{ color: k.card, radius: 18.0, edge: if r.dark { k.line } else { 0u32 } })
+    let field = ovel.pen.rect(card.x + 8.0, card.y + 8.0, card.w - 16.0, 36.0)
+    r.n.drop.fill(mut host.tree, field, .{ color: k.tray, radius: 12.0 })
+    r.n.drop.icon(mut host.tree, ovel.pen.rect(field.x + 11.0, field.y + 10.0, 16.0, 16.0), I_SEARCH, 24.0, 2.0, k.quiet)
+    let says = if f.query.is_empty() { "Find among ${labels.len()} open files" } else { f.query.clone() }
+    let _ = r.n.drop.text(mut host.tree, field.x + 36.0, field.y + 18.0, says, .{ size: TEXT, color: if f.query.is_empty() { k.quiet } else { k.ink }, room: field.w - 48.0 })
+    if found.is_empty() {
+        let _ = r.n.drop.text(mut host.tree, card.x + 20.0, card.y + FILES_HEAD + FILE_ROW / 2.0, "No open file has that name", .{ size: TEXT, color: k.quiet, room: card.w - 40.0 })
+    }
+    let shown = std.num.min(rows, found.len().saturating_sub(f.first))
+    for i in 0..shown {
+        let n = f.first + i
+        let tab = found[n]
+        let place = ovel.pen.rect(card.x + 8.0, card.y + FILES_HEAD + i.to_f32() * FILE_ROW, card.w - 16.0, FILE_ROW - 2.0)
+        let lit = tab == r.tab_at
+        if lit {
+            r.n.drop.fill(mut host.tree, place, .{ color: chosen_tint(theme_of(r.dark)), radius: 10.0 })
+        } else if n == f.row {
+            r.n.drop.fill(mut host.tree, place, .{ color: k.tray, radius: 10.0 })
+        }
+        let mid = place.y + place.h / 2.0
+        r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + 10.0, mid - 7.0, 14.0, 14.0), I_FILE, 24.0, 2.0, if lit { k.accent } else { k.quiet })
+        let how: ovel.pen.Type = .{ face: if lit { ovel.core.FONT_STRONG } else { ovel.core.FONT_UI }, size: TEXT, color: if lit { k.accent } else { k.ink } }
+        let cut = cut_name(host.tree, tab_name(labels[tab]), how, place.w - 48.0)
+        let _ = r.n.drop.text(mut host.tree, place.x + 34.0, mid, cut, how)
+    }
+    if found.len() > rows {
+        let high = rows.to_f32() * FILE_ROW
+        let thumb = (high * rows.to_f32() / found.len().to_f32()).max(24.0)
+        let down = f.first.to_f32() / (found.len() - rows).to_f32() * (high - thumb)
+        r.n.drop.fill(mut host.tree, ovel.pen.rect(card.x + card.w - 6.0, card.y + FILES_HEAD + down, 3.0, thumb), .{ color: faded(k.ink, 0x4C), radius: 1.5 })
+    }
+    let _ = r.n.drop.end(mut host.tree)
+}

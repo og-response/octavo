@@ -7,7 +7,7 @@ namespace octavo_app
 const EDGE: f32 = 20.0
 const EDGE_TIGHT: f32 = 8.0
 /// Where the cards begin, under the header.
-const CARD_TOP: f32 = BAR + 12.0
+fn Reader.card_top(r: Reader) -> f32 { r.bar + 12.0 }
 const CARD_ROUND: f32 = 20.0
 
 /// The bar of pages and zoom, and the room that the end of a document keeps

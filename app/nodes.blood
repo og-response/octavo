@@ -148,7 +148,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     if theme.bg != 0x000000FF { t.set_edge(seg_pill, 0x14122814) }
     // Both make their rows now, for as high a window as there may be and with
     // the lowest cells: rows made later would lie over the menu and the search.
-    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BELOW, SIDE - 6.0, TALLEST, 2, 160.0, 0)
+    let grid = ovel.surfaces.virtual_grid(mut t, NONE, 0, theme, 0.0, BAR + 70.0, SIDE - 6.0, TALLEST, 2, 160.0, 0)
     let groups: Vec<(u32, u32)> = []
     for _ in 0..GROUPS {
         let label = words_node(mut t, NONE, 0, theme.text_muted, ovel.core.FONT_UI, TINY)

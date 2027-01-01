@@ -43,9 +43,9 @@ A dark theme is one press away:
 
 ## The window
 
-The top row has the logo, which opens the menu, the tabs of the open files, the modes (Home, Read, Edit, Sign, Pages, Export), and the buttons for search and the theme. Undo, Redo and Save appear there once there are changes. The bar with the page and the zoom floats over the pages, and the panel at the right shows small pages or bookmarks.
+The top row has the logo, which opens the menu, and the tabs of the open files. Under it are the modes (Home, Read, Edit, Sign, Pages, Export) and the buttons for search and the theme; Undo, Redo and Save appear there once there are changes. In the menu, under View, the modes can be moved to the side instead, as pictures only or with their names. Tabs without room are counted, and the count opens the list of all open files, which narrows as you type. The bar with the page and the zoom floats over the pages, and the panel at the right shows small pages or bookmarks.
 
-In a narrow window the modes become one button, and tabs without room are counted; the window goes down to 480 by 420. On Windows the top row is the title bar: drag it to move the window. Where the system keeps its own frame, as on Linux and macOS, the row stands under it.
+In a narrow window the modes become one button, and the window goes down to 480 by 420. On Windows the top row is the title bar: drag it to move the window. Where the system keeps its own frame, as on Linux and macOS, the row stands under it.
 
 ## Build
 

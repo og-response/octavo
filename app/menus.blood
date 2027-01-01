@@ -45,6 +45,8 @@ enum Act {
     Mode(u64)
     Home
     ClearRecent
+    /// Where the modes are.
+    Layout(u64)
 }
 
 struct Item3 {
@@ -115,6 +117,9 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.FitPage, "Fit page", "Ctrl+0"),
             rule(),
             cmd(.Light, "Light or dark", ""),
+            rule(),
+            cmd(.Layout(UNDER_TABS), "Modes under the tabs", ""),
+            cmd(.Layout(AT_SIDE), "Modes at the side", ""),
         ]
         3 => [
             cmd(.Put(.Signature), "Signature", ""),
@@ -247,7 +252,7 @@ fn Reader.can(r: Reader, act: Act) -> bool {
         .Home => pages || !r.recent.is_empty()
         .Mode(_) => pages || !r.recent.is_empty()
         .ClearRecent => !r.recent.is_empty()
-        .Open | .Exit | .Light | .Shortcuts | .About | .Submenu(_) => true
+        .Open | .Exit | .Light | .Shortcuts | .About | .Submenu(_) | .Layout(_) => true
         .CloseTab => !r.is_blank() || r.labels.len() > 1
         .Undo => pages && (r.can_undo || r.changing)
         .Redo => pages && (r.can_redo || r.changing)
@@ -312,7 +317,7 @@ fn Reader.next_row(r: Reader, which: u64, at: u64, back: bool) -> u64 {
 fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
     if !r.can(act) { return }
     // What a command does to the document is seen.
-    if !(act is .Open | .Exit | .Light | .Shortcuts | .About | .Submenu(_) | .Mode(_) | .Home | .ClearRecent | .Save | .CloseTab) { r.leave_home(mut host) }
+    if !(act is .Open | .Exit | .Light | .Shortcuts | .About | .Submenu(_) | .Mode(_) | .Home | .ClearRecent | .Save | .CloseTab | .Layout(_)) { r.leave_home(mut host) }
     match act {
         .Gap => {}
         .Hold(moves) => r.take_tool(mut host, if moves { .Hand } else { .Select })
@@ -354,6 +359,10 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .Mode(i) => r.pick_mode(mut host, i)
         .Home => r.go_home(mut host)
         .ClearRecent => r.clear_recent()
+        .Layout(to) => {
+            // The side with its names is the side too: they stay.
+            if !(to == AT_SIDE && r.modes_at == AT_SIDE_WIDE) { r.put_modes(mut host, to) }
+        }
     }
 }
 
@@ -483,6 +492,7 @@ fn drop_row_h(rows: u64, rules: u64, room: f32) -> f32 {
 }
 
 fn Reader.draw_menu(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if r.menu is .None && r.files is .Some(_) { return }
     r.drop_rows.clear()
     r.drop_panels.clear()
     r.n.drop.begin()
@@ -552,6 +562,7 @@ fn Reader.draw_list_of(mut r: Reader, mut host: ovel.host.HeadlessHost, items: [
         if c.act is .Submenu(_) { r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + place.w - 24.0, mid - 6.5, 13.0, 13.0), I_RIGHT, 24.0, 2.0, k.quiet) }
         // The mode that one is in has its tick.
         if c.act is .Mode(mode) && !r.on_home() && mode == r.mode_at() || c.act == .Home && m_home { r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + place.w - 26.0, mid - 7.0, 14.0, 14.0), I_CHECK, 24.0, 2.0, k.accent) }
+        if c.act is .Layout(to) && (to == UNDER_TABS) == (r.modes_at == UNDER_TABS) { r.n.drop.icon(mut host.tree, ovel.pen.rect(place.x + place.w - 26.0, mid - 7.0, 14.0, 14.0), I_CHECK, 24.0, 2.0, k.accent) }
         cy += row_h
     }
     found

@@ -12,7 +12,12 @@ const LINE: f64 = 48.0
 const KEEP: f64 = 32.0
 
 fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host.Event) {
-    if e is .CloseRequest { r.ask_close(mut host) }
+    r.shape(host)
+    if e is .CloseRequest {
+        // The question about what is not saved stands over everything.
+        r.files = .None
+        r.ask_close(mut host)
+    }
     if r.asks_now() && is_input(e) {
         r.confirm_event(mut host, e)
         return r.settle(mut host)
@@ -44,6 +49,12 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
     }
     if r.menu is .Some(_) && is_input(e) {
         r.menu_event(mut host, e)
+        return r.settle(mut host)
+    }
+    // The rows of the list are counted from the height of the window.
+    if e is .Resize { .. } { r.files = .None }
+    if r.files is .Some(_) && is_input(e) {
+        r.files_event(mut host, e)
         return r.settle(mut host)
     }
     if is_input(e) && r.header_event(mut host, e) { return r.settle(mut host) }
@@ -103,13 +114,13 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
             if r.button_of(host.tree, host.input.focused) != NONE || r.in_side(host.input.focused) { host.input.focus(NONE) }
         }
         .Wheel { x, y, dx, dy, mods } => {
-            if x < r.view_start(host) && y >= BAR {
+            if x < r.view_start(host) && y >= r.bar {
                 r.n.tools.scroll += dy
-            } else if x >= r.view_end(host) && y >= BAR {
+            } else if x >= r.view_end(host) && y >= r.bar {
                 if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) == 0 { r.wheel_side(mut host, x, y, dy) }
             } else if (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0 {
                 r.fit = .Free
-                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.0025), (x - r.view_start(host)).to_f64(), (y - BAR).to_f64())
+                r.zoom_to(host, r.sheets.zoom * std.f64.exp(-dy.to_f64() * 0.0025), (x - r.view_start(host)).to_f64(), (y - r.bar).to_f64())
             } else if (mods & ovel.input.MOD_SHIFT) != 0 && dx == 0.0 {
                 r.scroll_to(host, r.x + dy.to_f64(), r.y)
             } else {
@@ -340,7 +351,7 @@ fn Reader.drag(mut r: Reader, mut host: ovel.host.HeadlessHost, d: ovel.input.Dr
         let (_, h) = r.view_size(host)
         let (_, most) = r.most(host)
         let room = h - r.thumb_height(h)
-        if room > 0.0 { r.scroll_to(host, r.x, (d.y - r.grip - BAR).to_f64() / room * most) }
+        if room > 0.0 { r.scroll_to(host, r.x, (d.y - r.grip - r.bar).to_f64() / room * most) }
     }
 }
 
