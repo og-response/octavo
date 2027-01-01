@@ -1,0 +1,91 @@
+namespace octavo
+
+const RED_TO_BLUE: str = "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>"
+
+/// The page with the shading `dict`, drawn over all of it.
+fn shaded(dict: str, more: [str]) -> Bitmap fails { Unreadable } {
+    drawn("/Resources << /Shading << /S << /ColorSpace /DeviceRGB $dict >> >> >>", "/S sh", more)?
+}
+
+/// A mesh whose numbers are bytes: a place is in points, a channel 0 to 255.
+fn meshed(kind: str, hex: str) -> Bitmap fails { Unreadable } {
+    let decode = "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1 0 1 0 1]"
+    let mesh = stream_of("/ColorSpace /DeviceRGB $kind $decode /Filter /ASCIIHexDecode", "$hex>")
+    drawn("/Resources << /Shading << /S 5 0 R >> >>", "/S sh", [mesh])?
+}
+
+fn red(px: u32) -> u32 { px >> 24 }
+
+test "a shading goes along its line, and past the ends where it says so" {
+    let b = shaded("/ShadingType 2 /Coords [5 0 15 0] /Extend [true false] /Function $RED_TO_BLUE", [])?
+    assert b.at(0, 5) == RED && b.at(4, 0) == RED
+    assert red(b.at(5, 5)) > red(b.at(9, 5)) && red(b.at(9, 5)) > red(b.at(14, 5))
+    assert red(b.at(9, 5)) > 0x80 && red(b.at(10, 5)) < 0x80
+    assert b.at(15, 5) == WHITE && b.at(19, 9) == WHITE
+}
+
+test "a shading between circles shows the later circle on top" {
+    let b = shaded("/ShadingType 3 /Coords [10 5 0 10 5 4] /Function $RED_TO_BLUE", [])?
+    assert red(b.at(10, 5)) > 0xC0 && red(b.at(13, 5)) < 0x50
+    assert b.at(15, 5) == WHITE && b.at(0, 0) == WHITE
+    let whole = shaded("/ShadingType 3 /Coords [10 5 0 10 5 4] /Extend [false true] /Function $RED_TO_BLUE", [])?
+    assert whole.at(0, 0) == BLUE && whole.at(19, 9) == BLUE
+}
+
+test "a shading by place asks its function for each pixel" {
+    let program = stream_of("/FunctionType 4 /Domain [0 20 0 10] /Range [0 1 0 1 0 1]", "{ 5 gt { pop 1 0 0 } { 10 gt { 0 1 0 } { 0 0 1 } ifelse } ifelse }")
+    let b = shaded("/ShadingType 1 /Domain [0 20 0 10] /Function 5 0 R", [program])?
+    assert b.at(2, 2) == RED && b.at(18, 2) == RED
+    assert b.at(2, 8) == BLUE && b.at(18, 8) == 0x00FF_00FF
+}
+
+test "a shading stays in its box, and only a pattern paints its background" {
+    let dict = "/ColorSpace /DeviceRGB /ShadingType 2 /Coords [0 0 1 0] /Extend [true true] /BBox [5 0 10 10] /Background [0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >>"
+    let b = shaded(dict, [])?
+    assert b.at(7, 5) == RED && b.at(2, 5) == WHITE && b.count(RED) == 50
+    let p = drawn("/Resources << /Pattern << /P << /PatternType 2 /Shading << $dict >> >> >> >>", "/Pattern cs /P scn 0 0 15 10 re f", [])?
+    assert p.count(RED) == 50 && p.count(0x00FF_00FF) == 100 && p.at(17, 5) == WHITE
+}
+
+test "a shading mixes as many inks as a color space has" {
+    let inks = "/A /B /C /D /E /F /G /H /I"
+    let tint = stream_of("/FunctionType 4 /Domain [${"0 1 ".repeat(9)}] /Range [0 1 0 1 0 1]", "{ pop pop pop pop pop pop pop pop 0 0 }")
+    let all = stream_of("/FunctionType 4 /Domain [0 1] /Range [${"0 1 ".repeat(9)}]", "{ pop 1 dup dup dup dup dup dup dup dup }")
+    let b = drawn("/Resources << /Shading << /S << /ShadingType 2 /Coords [0 0 20 0] /ColorSpace [/DeviceN [$inks] /DeviceRGB 5 0 R] /Function 6 0 R >> >> >>", "/S sh", [tint, all])?
+    assert b.count(RED) == 200
+}
+
+test "a mesh of triangles has the colors of its corners" {
+    // Each corner is a flag, a place and a color.
+    let b = meshed("/ShadingType 4", "00 00 00 FF0000 00 14 00 FF0000 00 00 0A FF0000 01 14 0A FF0000")?
+    assert b.count(RED) == 200
+    let mixed = meshed("/ShadingType 4", "00 00 00 FF0000 00 14 00 0000FF 00 00 0A FF0000")?
+    assert red(mixed.at(1, 8)) > red(mixed.at(10, 8)) && red(mixed.at(10, 8)) > red(mixed.at(17, 9))
+    assert mixed.at(19, 0) == WHITE
+}
+
+test "a mesh in rows needs no flags" {
+    let b = meshed("/ShadingType 5 /VerticesPerRow 2", "00 00 FF0000 14 00 FF0000 00 0A 0000FF 14 0A 0000FF")?
+    assert red(b.at(3, 9)) > 0xE0 && red(b.at(16, 0)) < 0x20 && b.count(WHITE) == 0
+}
+
+test "patches of curves fill their edge" {
+    // Around the edge from the lower left corner up, each side in thirds.
+    let edge = "0000 0003 0007 000A 070A 0D0A 140A 1407 1403 1400 0D00 0700"
+    let coons = meshed("/ShadingType 6", "00 $edge FF0000 FF0000 FF0000 FF0000")?
+    assert coons.count(RED) == 200
+    let tensor = meshed("/ShadingType 7", "00 $edge 0703 0707 0D07 0D03 FF0000 0000FF 0000FF FF0000")?
+    assert red(tensor.at(10, 9)) > 0xE0 && red(tensor.at(10, 0)) < 0x20 && tensor.count(WHITE) == 0
+}
+
+test "broken shadings paint nothing and end" {
+    let whole = drawn("", "", [])?.count(WHITE)
+    for dict in ["/ShadingType 2 /Coords [0 0 0 0] /Extend [true true] /Function $RED_TO_BLUE", "/ShadingType 2", "/ShadingType 9", "/ShadingType 3 /Coords [1 1 1 1 1 1] /Function $RED_TO_BLUE", "/ShadingType 4 /BitsPerCoordinate 99"] {
+        assert shaded(dict, [])?.count(WHITE) == whole
+    }
+    for hex in ["", "00", "00 00 00 FF0000 00 14 00", "02 00 00 FF0000 01 00 00 FF0000"] {
+        assert meshed("/ShadingType 4", hex)?.count(WHITE) == whole
+        assert meshed("/ShadingType 5 /VerticesPerRow 1", hex)?.count(WHITE) == whole
+        assert meshed("/ShadingType 7", hex)?.count(WHITE) == whole
+    }
+}

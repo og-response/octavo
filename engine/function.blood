@@ -31,7 +31,9 @@ const MAX_FUNCTION_DEPTH: u64 = 8
 const MAX_SAMPLES: u64 = 4_194_304
 /// The parts of one function, its own and the ones of its parts, a sample counts as one.
 const MAX_FUNCTION_WORK: u64 = 8_388_608
-const MAX_INPUTS: u64 = 8
+/// The most numbers that a function takes, and the ones that a table does.
+const MAX_INPUTS: u64 = 32
+const MAX_TABLE_INPUTS: u64 = 8
 /// The most numbers that a function gives.
 pub const MAX_OUTPUTS: u64 = 32
 
@@ -118,7 +120,7 @@ fn function_stream(mut file: File, id: pdf.ObjId, mut left: u64) -> Option<Vec<u
 fn load_table(mut file: File, id: pdf.ObjId, inputs: u64, range: [f64], mut left: u64) -> Option<SampleTable> {
     let outputs = range.len() / 2
     let sizes = file.number_list(id, "Size")
-    if inputs > MAX_INPUTS || sizes.len() < inputs || outputs == 0 || outputs > MAX_OUTPUTS { return .None }
+    if inputs > MAX_TABLE_INPUTS || sizes.len() < inputs || outputs == 0 || outputs > MAX_OUTPUTS { return .None }
     let size: Vec<u64> = []
     let count = outputs
     for i in 0..inputs {
@@ -185,10 +187,24 @@ pub fn Function.cost(f: Function) -> u64 {
     }
 }
 
+/// How many numbers it keeps, about.
+pub fn Function.weight(f: Function) -> u64 {
+    match f.kind {
+        .Table(t) => t.samples.len() + 64
+        .Power { c0, .. } => c0.len() + 64
+        .Parts { functions, .. } => {
+            let all: u64 = 64
+            for part in functions { all += part.weight() }
+            all
+        }
+        .Program(steps) => steps.len() * 2 + 64
+    }
+}
+
 /// Run the function and tell how many numbers it gave.
 pub fn Function.run(f: Function, input: [f64], mut out: [f64]) -> u64 {
     let inputs = std.num.min(f.domain.len() / 2, MAX_INPUTS)
-    let v = [0.0f64; 8]
+    let v = [0.0f64; 32]
     for i in 0..inputs { v[i] = clamp(if i < input.len() { input[i] } else { 0.0 }, f.domain[i * 2], f.domain[i * 2 + 1]) }
     let n = match f.kind {
         .Table(t) => t.look_up(v[..inputs], f.domain, mut out)

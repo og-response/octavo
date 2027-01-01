@@ -55,7 +55,9 @@ fn Painter.draw_annotations(mut p: Painter, mut file: File, page: pdf.ObjId, to_
     let .Some(list) = file.get(page, "Annots") else { return }
     for i in 0..std.num.min(file.array_len(list), MAX_ANNOTATIONS) {
         let .Some(annot) = file.item(list, i) else { continue }
+        if file.is_off(annot) { continue }
         let .Some((form, to)) = file.appearance(annot) else { continue }
+        if file.is_off(form) { continue }
         p.draw_apart(mut file, form, to.then(to_picture))
     }
 }

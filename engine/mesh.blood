@@ -1,0 +1,330 @@
+/// Meshes of triangles and of curved patches whose corners have colors.
+namespace octavo
+
+/// A corner of a triangle: its place, and either red, green and blue of 0 to
+/// 255 or how far along the shades it is, 0 to 1.
+@derive(Copy)
+struct Corner {
+    x: f64
+    y: f64
+    color: [f32; 3]
+}
+
+/// A surface over four times four points, which bends like the curves of a
+/// path, with a color at each corner. Both go around its edge; the inner
+/// points come last.
+struct Patch {
+    points: [(f64, f64); 16]
+    colors: [[f32; 3]; 4]
+}
+
+struct Mesh {
+    corners: Vec<Corner>
+    /// Three places in `corners` each.
+    triangles: Vec<u32>
+    patches: Vec<Patch>
+    /// The numbers that the shades go between.
+    from: f64
+    to: f64
+}
+
+const MAX_CORNERS: u64 = 2_000_000
+const MAX_PATCHES: u64 = 200_000
+/// The most pieces of a patch along one side, and the pixels that one is for.
+const MAX_PIECES: u64 = 48
+const PIECE_PIXELS: f64 = 5.0
+/// Where a point of a patch stands in its rows and columns, in the order that
+/// a file has them.
+const PATCH_ORDER: [(u64, u64); 16] = [
+    (0, 0), (0, 1), (0, 2), (0, 3), (1, 3), (2, 3), (3, 3), (3, 2),
+    (3, 1), (3, 0), (2, 0), (1, 0), (1, 1), (1, 2), (2, 2), (2, 1),
+]
+
+/// Reads the numbers of a mesh, which are packed bit by bit.
+struct MeshReader {
+    data: Vec<u8>
+    at: u64
+    flag_bits: u64
+    place_bits: u64
+    color_bits: u64
+    decode: Vec<f64>
+    components: u64
+    /// The numbers go through a function.
+    mixed: bool
+    /// The most corners and patches that there is time for.
+    most: u64
+}
+
+fn MeshReader.number(mut r: MeshReader, bits: u64, low: f64, high: f64) -> f64 {
+    let raw = bits_at(r.data, r.at, bits).to_f64()
+    r.at += bits
+    low + raw * (high - low) / ((1u64 << bits) - 1).to_f64()
+}
+
+fn MeshReader.point(mut r: MeshReader) -> (f64, f64) {
+    let x = r.number(r.place_bits, r.decode[0], r.decode[1])
+    (x, r.number(r.place_bits, r.decode[2], r.decode[3]))
+}
+
+fn MeshReader.color(mut r: MeshReader, space: ColorSpace) -> [f32; 3] {
+    let v = [0.0f64; 32]
+    for k in 0..r.components { v[k] = r.number(r.color_bits, r.decode[4 + k * 2], r.decode[5 + k * 2]) }
+    if r.mixed {
+        let (from, to) = (r.decode[4], r.decode[5])
+        return [(if to == from { 0.0 } else { (v[0] - from) / (to - from) }).to_f32(), 0.0, 0.0]
+    }
+    let px = space.pixel(v[..r.components])
+    [(px >> 24).to_f32(), (px >> 16 & 0xFF).to_f32(), (px >> 8 & 0xFF).to_f32()]
+}
+
+fn MeshReader.corner(mut r: MeshReader, space: ColorSpace) -> Corner {
+    let (x, y) = r.point()
+    let color = r.color(space)
+    r.align()
+    Corner { x, y, color }
+}
+
+fn MeshReader.align(mut r: MeshReader) { r.at = (r.at + 7) & ~7u64 }
+
+/// Whether `bits` more are there.
+fn MeshReader.has(r: MeshReader, bits: u64) -> bool { r.at + bits <= r.data.len() * 8 }
+
+fn MeshReader.flag(mut r: MeshReader) -> u64 {
+    let v = bits_at(r.data, r.at, r.flag_bits)
+    r.at += r.flag_bits
+    v & 3
+}
+
+/// A count that a dictionary gives, 0 without it.
+fn File.count_of(mut f: File, dict: pdf.ObjId, key: [u8]) -> u64 { whole(f.get_number(dict, key) ?? 0.0) }
+
+fn Mesh.load(mut file: File, id: pdf.ObjId, kind: u64, space: ColorSpace, mixed: bool, mut steps: u64) -> Option<Mesh> {
+    if file.unpacked > MAX_UNPACKED { return .None }
+    let .Some(data) = file.stream(id) else { return .None }
+    let components = if mixed { 1 } else { space.components() }
+    let decode = file.number_list(id, "Decode")
+    if decode.len() < 4 + components * 2 { return .None }
+    let place_bits = file.count_of(id, "BitsPerCoordinate")
+    let color_bits = file.count_of(id, "BitsPerComponent")
+    let flag_bits = if kind == 5 { 0 } else { file.count_of(id, "BitsPerFlag") }
+    if place_bits < 1 || place_bits > 32 || color_bits < 1 || color_bits > 16 || flag_bits > 8 || components > MAX_OUTPUTS { return .None }
+    let (from, to) = (decode[4], decode[5])
+    let cost = 16 + (if mixed { 0 } else { space.cost() })
+    let most = MAX_COLOR_STEPS.saturating_sub(steps) / cost / 4
+    let r = MeshReader { data, at: 0, flag_bits, place_bits, color_bits, decode, components, mixed, most: std.num.min(most, MAX_CORNERS) }
+    let m = Mesh { corners: [], triangles: [], patches: [], from, to }
+    match kind {
+        4 => m.read_free(mut r, space)
+        5 => m.read_rows(mut r, space, file.count_of(id, "VerticesPerRow"))
+        _ => m.read_patches(mut r, space, kind == 7)
+    }
+    steps += (m.corners.len() + m.patches.len() * 4) * cost
+    .Some(m)
+}
+
+/// Triangles of which each may share a side with the one before.
+fn Mesh.read_free(mut m: Mesh, mut r: MeshReader, space: ColorSpace) {
+    let size = r.flag_bits + r.place_bits * 2 + r.color_bits * r.components
+    let last: [u32; 3] = [0, 0, 0]
+    while r.has(size) && m.corners.len() < r.most {
+        let flag = r.flag()
+        let n = m.corners.len().to_u32()
+        m.corners.push(r.corner(space))
+        if flag == 1 && n > 0 {
+            last = [last[1], last[2], n]
+        } else if flag == 2 && n > 0 {
+            last = [last[0], last[2], n]
+        } else {
+            for _ in 0..2u64 {
+                if !r.has(size) { return }
+                let _ = r.flag()
+                m.corners.push(r.corner(space))
+            }
+            last = [n, n + 1, n + 2]
+        }
+        for i in last { m.triangles.push(i) }
+    }
+}
+
+/// Corners in rows, with two triangles between each four of them.
+fn Mesh.read_rows(mut m: Mesh, mut r: MeshReader, space: ColorSpace, width: u64) {
+    if width < 2 || width > MAX_CORNERS { return }
+    let size = r.place_bits * 2 + r.color_bits * r.components
+    while r.has(size) && m.corners.len() < r.most { m.corners.push(r.corner(space)) }
+    for y in 1..m.corners.len() / width {
+        for x in 1..width {
+            let here = y * width + x
+            for i in [here - width - 1, here - width, here - 1, here - width, here - 1, here] { m.triangles.push(i.to_u32()) }
+        }
+    }
+}
+
+fn Mesh.read_patches(mut m: Mesh, mut r: MeshReader, space: ColorSpace, inner: bool) {
+    let all: u64 = if inner { 16 } else { 12 }
+    let empty: [f32; 3] = [0.0, 0.0, 0.0]
+    let p = Patch { points: [(0.0f64, 0.0f64); 16], colors: [empty; 4] }
+    while m.patches.len() < std.num.min(r.most, MAX_PATCHES) {
+        if !r.has(r.flag_bits) { return }
+        let flag = r.flag()
+        if m.patches.is_empty() { flag = 0 }
+        let (points, colors): (u64, u64) = if flag == 0 { (0, 0) } else { (4, 2) }
+        if !r.has((all - points) * r.place_bits * 2 + (4 - colors) * r.components * r.color_bits) { return }
+        if flag > 0 {
+            // A side of the patch before is the first one of this.
+            let (edge, ends) = (p.points, p.colors)
+            for k in 0..4u64 { p.points[k] = edge[(flag * 3 + k) % 12] }
+            for k in 0..2u64 { p.colors[k] = ends[(flag + k) % 4] }
+        }
+        for k in points..all { p.points[k] = r.point() }
+        for k in colors..4 { p.colors[k] = r.color(space) }
+        r.align()
+        if !inner { p.fill_inside() }
+        m.patches.push(Patch { points: p.points, colors: p.colors })
+    }
+}
+
+/// The inner points of a patch that has only its edge.
+fn Patch.fill_inside(mut p: Patch) {
+    // For each inner point: the corner beside it, the two next to that corner,
+    // the two corners beside it, the two across, and the far corner.
+    let around: [[u64; 8]; 4] = [[0, 1, 11, 3, 9, 8, 4, 6], [3, 2, 4, 0, 6, 7, 11, 9], [6, 7, 5, 9, 3, 2, 10, 0], [9, 8, 10, 6, 0, 1, 5, 3]]
+    for k in 0..4u64 {
+        let parts: [f64; 8] = [-4.0, 6.0, 6.0, -2.0, -2.0, 3.0, 3.0, -1.0]
+        let (x, y) = (0.0f64, 0.0f64)
+        for i in 0..8u64 {
+            let at = p.points[around[k][i]]
+            x += at.0 * parts[i] / 9.0
+            y += at.1 * parts[i] / 9.0
+        }
+        p.points[12 + k] = (x, y)
+    }
+}
+
+/// The weights of the four points of a curve at `t`.
+fn weights(t: f64) -> [f64; 4] {
+    let u = 1.0 - t
+    [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+}
+
+/// The corners of a grid of `n` by `n` pieces on the patch, already on the page.
+fn Patch.grid(p: Patch, to_page: Matrix, n: u64) -> Vec<Corner> {
+    let places = [[(0.0f64, 0.0f64); 4]; 4]
+    for k in 0..16u64 {
+        let (i, j) = PATCH_ORDER[k]
+        places[i][j] = p.points[k]
+    }
+    let out: Vec<Corner> = Vec.with_capacity((n + 1) * (n + 1))
+    for a in 0..n + 1 {
+        let u = a.to_f64() / n.to_f64()
+        let across = weights(u)
+        for b in 0..n + 1 {
+            let v = b.to_f64() / n.to_f64()
+            let down = weights(v)
+            let (x, y) = (0.0f64, 0.0f64)
+            for i in 0..4u64 {
+                for j in 0..4u64 {
+                    x += places[i][j].0 * across[i] * down[j]
+                    y += places[i][j].1 * across[i] * down[j]
+                }
+            }
+            let color: [f32; 3] = [0.0, 0.0, 0.0]
+            let (s, t) = (u.to_f32(), v.to_f32())
+            for k in 0..3u64 {
+                let near = p.colors[0][k] * (1.0 - t) + p.colors[1][k] * t
+                let far = p.colors[3][k] * (1.0 - t) + p.colors[2][k] * t
+                color[k] = near * (1.0 - s) + far * s
+            }
+            out.push(Corner { x, y, color }.on_page(to_page))
+        }
+    }
+    out
+}
+
+fn Corner.on_page(c: Corner, m: Matrix) -> Corner { Corner { x: m.a * c.x + m.c * c.y + m.e, y: m.b * c.x + m.d * c.y + m.f, color: c.color } }
+
+/// Draw the mesh. `shades` has the colors, unless the corners have their own.
+fn Mesh.draw(m: Mesh, to_page: Matrix, area: Box, shades: [u32], mut pixels: [u32], mut steps: u64) {
+    for i in 0..m.triangles.len() / 3 {
+        if steps > MAX_COLOR_STEPS { return }
+        let a = m.corners[m.triangles[i * 3].to_u64()].on_page(to_page)
+        let b = m.corners[m.triangles[i * 3 + 1].to_u64()].on_page(to_page)
+        let c = m.corners[m.triangles[i * 3 + 2].to_u64()].on_page(to_page)
+        fill_triangle(a, b, c, area, shades, mut pixels, mut steps)
+    }
+    for p in m.patches {
+        if steps > MAX_COLOR_STEPS { return }
+        let low = (1.0e30f64, 1.0e30f64)
+        let high = (-1.0e30f64, -1.0e30f64)
+        for (px, py) in p.points {
+            let (x, y) = (to_page.a * px + to_page.c * py + to_page.e, to_page.b * px + to_page.d * py + to_page.f)
+            low = (low.0.min(x), low.1.min(y))
+            high = (high.0.max(x), high.1.max(y))
+        }
+        steps += 64
+        if high.0 < area.x0.to_f64() || low.0 > area.x1.to_f64() || high.1 < area.y0.to_f64() || low.1 > area.y1.to_f64() { continue }
+        let size = (high.0 - low.0).max(high.1 - low.1)
+        let n = (size / PIECE_PIXELS).max(2.0).min(MAX_PIECES.to_f64()).ceil().to_u64()
+        let grid = p.grid(to_page, n)
+        steps += n * n * 32
+        for a in 0..n {
+            for b in 0..n {
+                let at = a * (n + 1) + b
+                let (c0, c1, c2, c3) = (grid[at], grid[at + 1], grid[at + n + 1], grid[at + n + 2])
+                fill_triangle(c0, c1, c2, area, shades, mut pixels, mut steps)
+                fill_triangle(c1, c2, c3, area, shades, mut pixels, mut steps)
+            }
+        }
+    }
+}
+
+/// How far outside of a triangle the middle of a pixel may be, as a part of a
+/// pixel, so that no line stays clear between two that meet.
+const SEAM: f64 = 0.02
+
+/// Fill the pixels whose middle is in the triangle.
+fn fill_triangle(a: Corner, b: Corner, c: Corner, area: Box, shades: [u32], mut pixels: [u32], mut steps: u64) {
+    steps += 16
+    let twice = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    if !(twice.abs() > 1.0e-9 && twice.abs() < 1.0e18) { return }
+    let top = (a.y.min(b.y).min(c.y) - 0.5 - SEAM).max(area.y0.to_f64()).ceil()
+    let bottom = (a.y.max(b.y).max(c.y) - 0.5 + SEAM).min(area.y1.to_f64() - 1.0).floor()
+    if !(top <= bottom) { return }
+    let width = (area.x1 - area.x0).to_u64()
+    // Each corner's part in a pixel is a level slope over the page that is 1
+    // at the corner and 0 along the other side.
+    let slopes = [
+        ((b.y - c.y) / twice, (c.x - b.x) / twice, (b.x * c.y - c.x * b.y) / twice),
+        ((c.y - a.y) / twice, (a.x - c.x) / twice, (c.x * a.y - a.x * c.y) / twice),
+        ((a.y - b.y) / twice, (b.x - a.x) / twice, (a.x * b.y - b.x * a.y) / twice),
+    ]
+    for y in top.to_i32()..bottom.to_i32() + 1 {
+        let py = y.to_f64() + 0.5
+        let from = area.x0.to_f64()
+        let to = area.x1.to_f64() - 1.0
+        for (sx, sy, s0) in slopes {
+            let slack = SEAM * sx.hypot(sy)
+            let rest = sy * py + s0 + slack + sx * 0.5
+            if sx > 0.0 { from = from.max((-rest / sx).ceil()) } else if sx < 0.0 { to = to.min((-rest / sx).floor()) } else if rest < 0.0 { to = from - 1.0 }
+        }
+        steps += 16
+        if !(from <= to) { continue }
+        let row = (y - area.y0).to_u64() * width
+        steps += (to - from).to_u64() * 2
+        for x in from.to_i32()..to.to_i32() + 1 {
+            let px = x.to_f64() + 0.5
+            let parts = [0.0f32; 3]
+            for k in 0..3u64 { parts[k] = (slopes[k].0 * px + slopes[k].1 * py + slopes[k].2).max(0.0).min(1.0).to_f32() }
+            let at = row + (x - area.x0).to_u64()
+            let first = parts[0] * a.color[0] + parts[1] * b.color[0] + parts[2] * c.color[0]
+            if !shades.is_empty() {
+                pixels[at] = shades[shade_at(first.to_f64())]
+                continue
+            }
+            let green = parts[0] * a.color[1] + parts[1] * b.color[1] + parts[2] * c.color[1]
+            let blue = parts[0] * a.color[2] + parts[1] * b.color[2] + parts[2] * c.color[2]
+            pixels[at] = level(first) << 24 | level(green) << 16 | level(blue) << 8 | 0xFF
+        }
+    }
+}
+
+fn level(v: f32) -> u32 { (v.max(0.0).min(255.0) + 0.5).to_u32() }

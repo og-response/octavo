@@ -1,0 +1,171 @@
+namespace octavo
+
+const GROUP: str = "/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Group << /S /Transparency"
+
+/// `content` on a page with two forms, `A` and `B`, and graphics states.
+fn grouped(states: str, content: str, a: str, b: str) -> Bitmap fails { Unreadable } {
+    drawn("/Resources << /ExtGState << $states >> /XObject << /A 5 0 R /B 6 0 R >> >>", content, [a.clone(), b.clone()])?
+}
+
+/// Whether the channels of two pixels are one step apart at most.
+fn same_color(a: u32, b: u32) -> bool {
+    for shift in [0u32, 8, 16, 24] {
+        if ((a >> shift & 0xFF).to_i64() - (b >> shift & 0xFF).to_i64()).abs() > 1 { return false }
+    }
+    true
+}
+
+test "every blend mode mixes as it should" {
+    // A paper of 0.8 0.4 0.2 under a color of 0.4 0.6 1.
+    let wanted = [
+        ("Normal", 0x6699_FFFFu32), ("Multiply", 0x523D_33FF), ("Screen", 0xE0C2_FFFF), ("Overlay", 0xC27A_66FF),
+        ("Darken", 0x6666_33FF), ("Lighten", 0xCC99_FFFF), ("ColorDodge", 0xFFFF_FFFF), ("ColorBurn", 0x8000_33FF),
+        ("HardLight", 0xA385_FFFF), ("SoftLight", 0xC472_72FF), ("Difference", 0x6633_CCFF), ("Exclusion", 0x8F85_CCFF),
+    ]
+    for (name, color) in wanted {
+        let b = drawn("/Resources << /ExtGState << /G << /BM /$name >> >> >>", "0.8 0.4 0.2 rg 0 0 20 10 re f /G gs 0.4 0.6 1 rg 0 0 20 10 re f", [])?
+        assert same_color(b.at(5, 5), color)
+    }
+}
+
+test "the modes of hue and lightness keep the other part" {
+    let under = [0.8f32, 0.4, 0.2]
+    let over = [0.4f32, 0.6, 1.0]
+    for b in [Blend.Hue, .Saturation, .Color] { assert (light_of(b.color(under, over)) - light_of(under)).abs() < 0.001 }
+    assert (light_of(Blend.Luminosity.color(under, over)) - light_of(over)).abs() < 0.001
+    assert (strength_of(Blend.Saturation.color([0.5, 0.45, 0.4], [0.3, 0.3, 0.3]))) < 0.001
+}
+
+test "a group fades as one" {
+    let form = stream_of("$GROUP >>", "1 0 0 rg 0 0 10 10 re f 0 0 1 rg 5 0 10 10 re f")
+    let b = grouped("/G << /ca 0.5 >>", "/G gs /A Do", form, form)?
+    // Where both shapes lie, the red one does not shine through.
+    assert b.at(7, 5) == b.at(12, 5) && b.at(7, 5) >> 8 & 0xFF == 0xFF
+    assert b.at(2, 5) & 0xFF00_00FF == 0xFF00_00FF && b.at(17, 5) == WHITE
+}
+
+test "only a group that is not isolated blends with the page" {
+    let inner = "/M gs 0 0 20 10 re f"
+    let states = "/Resources << /ExtGState << /M << /BM /Difference >> >> >>"
+    let open = stream_of("$GROUP /I false >> $states", "1 g $inner")
+    let isolated = stream_of("$GROUP /I true >> $states", "1 g $inner")
+    let a = grouped("", "1 0 0 rg 0 0 20 10 re f /A Do", open, isolated)?
+    assert a.count(0x00FF_FFFF) == 200
+    let b = grouped("", "1 0 0 rg 0 0 20 10 re f /B Do", open, isolated)?
+    assert b.count(WHITE) == 200
+}
+
+test "a mask of lightness shows what is light in it" {
+    let mask = stream_of("$GROUP /CS /DeviceGray >>", "1 g 0 0 5 10 re f 0.5 g 5 0 5 10 re f")
+    let b = grouped("/S << /SMask << /S /Luminosity /G 5 0 R >> >> /N << /SMask /None >>", "/S gs 0 g 0 0 15 10 re f /N gs 15 0 5 10 re f", mask, mask)?
+    assert b.at(2, 5) == 0x0000_00FF && b.at(12, 5) == WHITE && b.at(17, 5) == 0x0000_00FF
+    let half = b.at(7, 5) >> 24
+    assert half >= 0x7D && half <= 0x82
+}
+
+test "a mask of lightness has a color around its form, and a function" {
+    let mask = stream_of("/Type /XObject /Subtype /Form /BBox [0 0 5 10] /Group << /S /Transparency /CS /DeviceGray >>", "0 g 0 0 20 10 re f")
+    let around = grouped("/S << /SMask << /S /Luminosity /G 5 0 R /BC [1] >> >>", "/S gs 0 g 0 0 20 10 re f", mask, mask)?
+    assert around.at(2, 5) == WHITE && around.at(10, 5) == 0x0000_00FF
+    let turned = grouped("/S << /SMask << /S /Luminosity /G 5 0 R /BC [1] /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >>", "/S gs 0 g 0 0 20 10 re f", mask, mask)?
+    assert turned.at(2, 5) == 0x0000_00FF && turned.at(10, 5) == WHITE
+}
+
+test "a mask of opacity does not look at colors" {
+    let mask = stream_of("$GROUP >>", "0 g 0 0 5 10 re f 1 g 5 0 5 10 re f")
+    let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >>", "/S gs 0 g 0 0 20 10 re f", mask, mask)?
+    assert b.count(0x0000_00FF) == 100 && b.at(3, 5) == 0x0000_00FF && b.at(12, 5) == WHITE
+}
+
+test "a mask lies where it was set, and goes through the clip" {
+    let mask = stream_of("$GROUP >>", "0 0 5 10 re f")
+    let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >>", "q 1 0 0 1 10 0 cm /S gs 1 0 0 1 -10 0 cm 0 0 m 20 0 l 20 10 l h W n 1 0 0 rg 0 0 20 10 re f Q 0 0 1 rg 0 0 1 1 re f", mask, mask)?
+    assert b.at(13, 9) == RED && b.at(13, 0) == WHITE && b.at(5, 9) == WHITE && b.at(16, 9) == WHITE
+    assert b.at(0, 9) == BLUE
+}
+
+test "a mask beside the page hides all, and ends" {
+    for place in ["[30 0 40 10]", "[-9 0 -5 10]", "[0 20 20 30]", "[3 3 3 3]"] {
+        let mask = stream_of("/Type /XObject /Subtype /Form /BBox $place /Group << /S /Transparency >>", "0 g 0 0 50 50 re f")
+        let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >>", "/S gs 1 0 0 rg 0 0 20 10 re f", mask, mask)?
+        assert b.count(WHITE) == 200
+    }
+}
+
+test "a mask that is set many times takes little room" {
+    let mask = stream_of("$GROUP >>", "0 0 5 10 re f")
+    let beside = stream_of("/Type /XObject /Subtype /Form /BBox [30 0 40 10] /Group << /S /Transparency >>", "0 0 50 50 re f")
+    let p = Painter.new()
+    p.start(20, 10, IDENTITY)
+    let states = "<< /ExtGState << /S << /SMask << /S /Alpha /G 3 0 R >> >> /T << /SMask << /S /Alpha /G 4 0 R >> >> >> >>"
+    let file = File.open(pdf_of(["<< /Type /Catalog >>", states, mask, beside]))?
+    let res = pdf.get_obj(file.data, mut file.doc, 2)?
+    provide { SystemFonts.None } { p.run(mut file, .Some(res), "q /S gs 0 0 1 1 re f q /T gs 0 0 1 1 re f ".repeat(100)) }
+    assert p.canvas.masks.is_empty() && p.softs.len() == 2
+}
+
+test "the mask of a picture takes the place of the one that is set" {
+    let mask = stream_of("$GROUP >>", "0 0 5 10 re f")
+    let picture = stream_of("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 7 0 R", "\u{0}")
+    let cover = stream_of("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [1 0]", "\u{0}")
+    let b = drawn("/Resources << /ExtGState << /S << /SMask << /S /Alpha /G 5 0 R >> >> >> /XObject << /I 6 0 R >> >>", "/S gs q 10 0 0 10 0 0 cm /I Do Q 1 0 0 rg 0 0 20 1 re f", [mask, picture, cover])?
+    assert b.count(0x0000_00FF) == 95 && b.count(RED) == 5
+}
+
+test "a mask that draws nothing hides nothing" {
+    let mask = stream_of("$GROUP >>", "q Q")
+    let b = grouped("/S << /SMask << /S /Luminosity /G 5 0 R >> >>", "/S gs 1 0 0 rg 0 0 20 10 re f", mask, mask)?
+    assert b.count(RED) == 200
+}
+
+test "a mask that an inner state drops stays for the outer one" {
+    let mask = stream_of("$GROUP >>", "0 0 5 10 re f")
+    let content = "/S gs q /N gs q 0 0 1 1 re f Q 0 0 m 1 0 l 0 1 l h W n q Q Q 1 0 0 rg 0 0 20 10 re f"
+    let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >> /N << /SMask /None >>", content, mask, mask)?
+    assert b.at(3, 5) == RED && b.at(7, 5) == WHITE
+}
+
+test "a mask that masks itself ends" {
+    let mask = stream_of("$GROUP >> /Resources << /ExtGState << /S << /SMask << /S /Alpha /G 5 0 R >> >> >> /XObject << /A 5 0 R >> >>", "/S gs 0 0 20 10 re f /A Do")
+    let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >>", "/S gs 1 0 0 rg 0 0 20 10 re f", mask, mask)?
+    assert b.count(RED) + b.count(WHITE) == 200
+}
+
+test "what is drawn apart leaves the dashes of the page alone" {
+    let inner = stream_of("$GROUP >>", "q Q 0 5 m 20 5 l S")
+    let content = "[5 5] 0 d 4 w q /S gs Q 1 0 0 RG 0 5 m 20 5 l S"
+    let b = grouped("/S << /SMask << /S /Alpha /G 5 0 R >> >>", content, inner, inner)?
+    assert b.at(2, 5) == RED && b.at(7, 5) == WHITE && b.at(12, 5) == RED
+}
+
+test "a page that is a group blends with itself, not with the paper" {
+    let more = "/Resources << /ExtGState << /M << /BM /Difference >> >> >>"
+    let b = drawn("/Group << /S /Transparency >> $more", "/M gs 1 0 0 rg 0 0 20 10 re f", [])?
+    assert b.count(RED) == 200
+    let plain = drawn(more, "/M gs 1 0 0 rg 0 0 20 10 re f", [])?
+    assert plain.count(0x00FF_FFFF) == 200
+}
+
+test "a part of a page has the pixels of the whole" {
+    let mask = stream_of("$GROUP /CS /DeviceGray >>", "1 g 1 1 17 6 re f 0.4 g 3 3 9 9 re f")
+    let form = stream_of("$GROUP >> /Resources << /ExtGState << /M << /BM /Exclusion /ca 0.7 >> >> >>", "1 0 0 rg 0 0 12 8 re f /M gs 0 1 1 rg 6 2 m 19 4 l 9 9 l f")
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 20 10] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 5 0 R >> /ca 0.8 >> >> /XObject << /B 6 0 R >> /Pattern << /P 7 0 R /Q << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [2 1 18 9] /Function $RED_TO_BLUE >> >> >> >> >>",
+        stream_of("", "/Pattern cs /Q scn 0 0 20 10 re f /P scn 1 1 11 7 re f /S gs /B Do"),
+        mask,
+        form,
+        stream_of("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 3 3] /XStep 3.3 /YStep 2.9 /Matrix [0.9 0.3 -0.3 0.9 0 0]", "0 1 0 rg 0 0 2 1 re f"),
+    ]
+    let d = Document.open(pdf_of(bodies))?
+    provide { SystemFonts.None } {
+        let whole = d.render(0, 3.0)
+        for (x, y) in [(0u32, 0u32), (31, 0), (0, 13), (31, 13)] {
+            let part = d.render_part(0, 3.0, Crop { x, y, width: 29, height: 17 })
+            for row in 0..17u64 {
+                for i in 0..29u64 { assert same_color(part.at(i, row), whole.at(x.to_u64() + i, y.to_u64() + row)) }
+            }
+        }
+    }
+}

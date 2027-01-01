@@ -1,0 +1,320 @@
+/// Patterns: shadings and small drawings that repeat, as the paint of shapes.
+namespace octavo
+
+/// A pattern that a page chose, and how it lies on the page.
+@derive(Copy, Eq)
+struct PatternUse {
+    /// The pattern and the resources that it was named in. `.None` when there
+    /// is no such pattern, which paints nothing.
+    source: Option<(pdf.ObjId, pdf.ObjId)>
+    to_page: Matrix
+    /// For a drawing that has no colors of its own.
+    color: u32
+}
+
+/// The pixels of a pattern over a part of the page.
+struct PatternShot {
+    use: PatternUse
+    area: Box
+    picture: Pixmap
+}
+
+/// Pictures of patterns that are kept while a page is drawn, and the pixels of
+/// all of them.
+const MAX_SHOTS: u64 = 32
+const MAX_SHOT_PIXELS: u64 = 16_777_216
+/// Pixels of a tile that is drawn anew each time, and not copied.
+const LARGE_TILE: f64 = 16384.0
+const MAX_TILE_SIDE: f64 = 4096.0
+/// Large tiles that one shape shows, and the ones that overlap in one place.
+const MAX_TILES: u64 = 10_000
+const MAX_OVERLAP: f64 = 12.0
+
+/// Choose the pattern that the last operand names. The ones before it are the
+/// color for a drawing that has none.
+fn Painter.choose_pattern(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8], stroke: bool) {
+    if p.state.shape_only { return }
+    let chosen = PatternUse { source: .None, to_page: p.base, color: 0xFF }
+    if resources is .Some(res) && p.named(mut file, resources, "Pattern", data) is .Some(id) {
+        let color = if stroke { p.state.stroke } else { p.state.fill }
+        let space = if stroke { p.state.stroke_space } else { p.state.fill_space }
+        let v = [0.0f64; 32]
+        let n: u64 = 0
+        for t in p.operands { if t is .Number(x) && n < v.len() {
+            v[n] = x
+            n += 1
+        } }
+        if p.spaces[space] is .Pattern(.Some(below)) && n > 0 && p.pays_color(below.view().cost()) { color = below.view().pixel(v[..n]) }
+        chosen = PatternUse { source: .Some((id, res)), to_page: file.matrix(id).then(p.base), color }
+    }
+    if stroke { p.state.stroke_pattern = .Some(chosen) } else { p.state.fill_pattern = .Some(chosen) }
+}
+
+/// Whether the last operand is a name, as that of a pattern.
+fn Painter.names_pattern(p: Painter) -> bool { !p.operands.is_empty() && p.operands[p.operands.len() - 1] is .Name { .. } }
+
+/// The pixels of a pattern over `spot` at least, and the area they are for.
+/// `.None` for one that paints nothing.
+fn Painter.pattern_picture(mut p: Painter, mut file: File, use: PatternUse, spot: Box) -> Option<PatternShot> needs { SystemFonts } {
+    let .Some((id, resources)) = use.source else { return .None }
+    let kind = whole(file.get_number(id, "PatternType") ?? 0.0)
+    if kind == 2 {
+        // No more than the shape needs: a color costs no more than a pixel of it.
+        if !p.pays_for(spot) { return .None }
+        let .Some(shading) = file.get(id, "Shading") else { return .None }
+        let .Some(picture) = p.shade(mut file, shading, .Some(resources), use.to_page, spot, true) else { return .None }
+        return .Some(PatternShot { use, area: spot, picture })
+    }
+    let area = spot
+    for i in 0..p.shots.len() {
+        if p.shots[i].use != use { continue }
+        let a = p.shots[i].area
+        let old = (try p.shots.remove(i)).ok()
+        if a.x0 <= spot.x0 && a.y0 <= spot.y0 && a.x1 >= spot.x1 && a.y1 >= spot.y1 { return old }
+        // Another shape with the same pattern: more of them may come.
+        if p.area_now().pixels() <= MAX_SHOT_PIXELS { area = p.area_now() }
+        break
+    }
+    if kind != 1 || !p.pays_for(area) { return .None }
+    let .Some(picture) = p.draw_tiles(mut file, use, id, area) else { return .None }
+    .Some(PatternShot { use, area, picture })
+}
+
+/// Keep the pixels of tiles for the next shape. A shading is drawn anew.
+fn Painter.keep_shot(mut p: Painter, mut file: File, move shot: PatternShot) {
+    if shot.use.source is .Some((id, _)) && whole(file.get_number(id, "PatternType") ?? 0.0) == 2 { return }
+    let pixels = shot.area.pixels()
+    if pixels > MAX_SHOT_PIXELS { return }
+    for s in p.shots { pixels += s.area.pixels() }
+    if p.shots.len() >= MAX_SHOTS || pixels > MAX_SHOT_PIXELS { p.shots.clear() }
+    p.shots.push(move shot)
+}
+
+/// Fill the path, or what `raster` was given for its line, with a pattern.
+/// `spot` is the part of the page that it can touch.
+fn Painter.paint_pattern(mut p: Painter, mut file: File, use: PatternUse, spot: Box, fill: Option<Rule>, alpha: u32) needs { SystemFonts } {
+    if spot.is_empty() { return }
+    let .Some(shot) = p.pattern_picture(mut file, use, spot) else { return }
+    p.canvas.mask = p.mask_now()
+    p.canvas.blend = p.state.blend
+    p.canvas.alpha = alpha
+    p.canvas.paint = .Picture(Placement.direct(shot.area))
+    p.canvas.picture = std.mem.replace(mut shot.picture, Pixmap.empty())
+    p.sweep_path(spot, fill)
+    p.canvas.paint = .Plain
+    shot.picture = std.mem.replace(mut p.canvas.picture, Pixmap.empty())
+    p.keep_shot(mut file, move shot)
+}
+
+/// Draw a stencil that goes over `area` with a pattern as its color. `stencil`
+/// has the opacity of each pixel.
+fn Painter.paint_stencil(mut p: Painter, mut file: File, use: PatternUse, move stencil: Pixmap, area: Box) needs { SystemFonts } {
+    let .Some(shot) = p.pattern_picture(mut file, use, area) else { return }
+    let wide = (shot.area.x1 - shot.area.x0).to_u64()
+    let at: u64 = 0
+    for y in area.y0..area.y1 {
+        let from = (y - shot.area.y0).to_u64() * wide + (area.x0 - shot.area.x0).to_u64()
+        for i in 0..(area.x1 - area.x0).to_u64() {
+            let a = stencil.pixels[at] & 0xFF
+            stencil.pixels[at] = mix(0, shot.picture.pixels[from + i], a + (a >> 7))
+            at += 1
+        }
+    }
+    p.keep_shot(mut file, move shot)
+    p.canvas.mask = p.mask_now()
+    p.canvas.blend = p.state.blend
+    p.canvas.alpha = p.state.fill_alpha
+    p.canvas.put(stencil, area)
+}
+
+/// Paint a shading over all that the clip leaves.
+fn Painter.draw_shading(mut p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) {
+    let area = p.area_now()
+    if p.reader.on || p.hidden > 0 || area.is_empty() { return }
+    let .Some(id) = p.named(mut file, resources, "Shading", data) else { return }
+    if !p.pays_for(area) { return }
+    let .Some(picture) = p.shade(mut file, id, resources, p.state.ctm, area, false) else { return }
+    p.canvas.mask = p.mask_now()
+    p.canvas.blend = p.state.blend
+    p.canvas.alpha = p.state.fill_alpha
+    p.canvas.put(picture, area)
+}
+
+/// A tile of a drawing that repeats.
+struct Tile {
+    use: PatternUse
+    id: pdf.ObjId
+    bbox: Rect
+    /// How far the next one is, across and up.
+    step: (f64, f64)
+    content: Vec<u8>
+}
+
+/// Draw one tile on the canvas, which shows `area`.
+fn Painter.draw_tile(mut p: Painter, mut file: File, t: Tile, ctm: Matrix, area: Box) needs { SystemFonts } {
+    if !p.enter(t.id) { return }
+    p.start_afresh(ctm, area)
+    p.base = ctm
+    if whole(file.get_number(t.id, "PaintType") ?? 1.0) == 2 {
+        p.state.fill = t.use.color
+        p.state.stroke = t.use.color
+        p.state.shape_only = true
+    }
+    p.path.clear()
+    p.add_rect(t.bbox.x0, t.bbox.y0, t.bbox.x1, t.bbox.y1)
+    p.cut_clip(.NonZero)
+    p.path.clear()
+    if !p.state.clip.area.is_empty() {
+        let own = file.get(t.id, "Resources")
+        p.run(mut file, own, t.content)
+    }
+    p.leave()
+}
+
+/// The pixels `area` of a drawing that repeats.
+fn Painter.draw_tiles(mut p: Painter, mut file: File, use: PatternUse, id: pdf.ObjId, area: Box) -> Option<Pixmap> needs { SystemFonts } {
+    let .Some(around) = file.get(id, "BBox") else { return .None }
+    let .Some(bbox) = file.rect(around) else { return .None }
+    let step_x = (file.get_number(id, "XStep") ?? 0.0).abs()
+    let step_y = (file.get_number(id, "YStep") ?? 0.0).abs()
+    if step_x == 0.0 { step_x = bbox.width() }
+    if step_y == 0.0 { step_y = bbox.height() }
+    if !(step_x > 0.0 && step_y > 0.0 && bbox.width() > 0.0 && bbox.height() > 0.0) { return .None }
+    let m = use.to_page
+    let .Some(back) = m.inverse() else { return .None }
+    let width = step_x * m.a.hypot(m.b)
+    let height = step_y * m.c.hypot(m.d)
+    if !(width < 1.0e9 && height < 1.0e9) || file.unpacked > MAX_UNPACKED { return .None }
+    let .Some(content) = file.stream(id) else { return .None }
+    let t = Tile { use, id, bbox, step: (step_x, step_y), content }
+    let kept = p.step_aside()
+    let large = width * height >= LARGE_TILE || width > MAX_TILE_SIDE || height > MAX_TILE_SIDE
+    let made = if large { p.draw_large_tiles(mut file, t, back, area) } else { p.copy_tiles(mut file, t, (width, height), back, area) }
+    p.step_back(move kept)
+    .Some(made)
+}
+
+/// Whether the sides of the tiles lie along the sides of the page.
+fn Matrix.is_upright(m: Matrix) -> bool { m.b == 0.0 && m.c == 0.0 || m.a == 0.0 && m.d == 0.0 }
+
+/// The edge of a pixel that is next to `v`. The same one whatever part of the
+/// page is drawn, and however `v` was rounded.
+fn nearest_edge(v: f64) -> f64 { (v + 0.5 + 1.0e-6).floor() }
+
+/// Where tile number `i` of a row lies whose first one starts at `from`, both
+/// moved to edges of pixels: its start and its size, which may run down.
+fn tile_place(i: f64, from: f64, step: f64) -> (f64, f64) {
+    let start = nearest_edge(from + i * step)
+    (start, nearest_edge(from + (i + 1.0) * step) - start)
+}
+
+/// Draw each tile that shows.
+fn Painter.draw_large_tiles(mut p: Painter, mut file: File, t: Tile, back: Matrix, area: Box) -> Pixmap needs { SystemFonts } {
+    p.canvas.open(area, false)
+    let (bbox, step, m) = (t.bbox, t.step, t.use.to_page)
+    let low = (1.0e30f64, 1.0e30f64)
+    let high = (-1.0e30f64, -1.0e30f64)
+    for (x, y) in [(area.x0, area.y0), (area.x1, area.y0), (area.x0, area.y1), (area.x1, area.y1)] {
+        let (px, py) = (x.to_f64(), y.to_f64())
+        let at = (back.a * px + back.c * py + back.e, back.b * px + back.d * py + back.f)
+        low = (low.0.min(at.0), low.1.min(at.1))
+        high = (high.0.max(at.0), high.1.max(at.1))
+    }
+    let left = ((low.0 - bbox.x1) / step.0).ceil().max(-1.0e9).to_i64()
+    let right = ((high.0 - bbox.x0) / step.0).floor().min(1.0e9).to_i64()
+    let bottom = ((low.1 - bbox.y1) / step.1).ceil().max(-1.0e9).to_i64()
+    let top = ((high.1 - bbox.y0) / step.1).floor().min(1.0e9).to_i64()
+    // Tiles that touch must meet at the edge of a pixel, or a line shows between them.
+    let wide = (m.a + m.b).abs() * step.0 >= 4.0 && (m.c + m.d).abs() * step.1 >= 4.0
+    let touch = wide && m.is_upright() && bbox.width() >= step.0 * 0.999 && bbox.height() >= step.1 * 0.999 && (left < right || bottom < top)
+    let drawn: u64 = 0
+    for j in bottom..top + 1 {
+        for i in left..right + 1 {
+            if drawn >= MAX_TILES { break }
+            drawn += 1
+            let (across, up) = (i.to_f64(), j.to_f64())
+            let to_page = moved(across * step.0, up * step.1).then(m)
+            if touch {
+                // The corner of the tile, and the steps on the page.
+                let (x, y) = m.apply_exact(bbox.x0, bbox.y0)
+                let (w, h) = (tile_place(across, if m.b == 0.0 { x } else { y }, (m.a + m.b) * step.0), tile_place(up, if m.b == 0.0 { y } else { x }, (m.c + m.d) * step.1))
+                let (sx, sy) = (w.1 / step.0, h.1 / step.1)
+                let (from_x, from_y) = (w.0 - bbox.x0 * sx, h.0 - bbox.y0 * sy)
+                to_page = if m.b == 0.0 { Matrix { a: sx, b: 0.0, c: 0.0, d: sy, e: from_x, f: from_y } } else { Matrix { a: 0.0, b: sx, c: sy, d: 0.0, e: from_y, f: from_x } }
+            }
+            p.draw_tile(mut file, t, to_page, area)
+        }
+        if drawn >= MAX_TILES { break }
+    }
+    p.canvas.close()
+}
+
+/// Which pixel of a tile of `size` pixels each pixel from `low` to `high`
+/// shows, when the first tile starts at `from` and the next one a `step` on.
+fn tile_pixels(low: i32, high: i32, from: f64, step: f64, size: i64) -> Vec<i64> {
+    let out = Vec.with_capacity<i64>((high - low).to_u64())
+    for x in low..high {
+        let middle = x.to_f64() + 0.5
+        let start = nearest_edge(from + ((middle - from) / step).floor() * step)
+        let at = if step > 0.0 { (x.to_f64() - start).to_i64() } else { (start - 1.0 - x.to_f64()).to_i64() }
+        out.push(if at < 0 { at + size } else if at >= size { at - size } else { at })
+    }
+    out
+}
+
+/// Draw one tile, a step wide and high, and copy it to where it repeats.
+fn Painter.copy_tiles(mut p: Painter, mut file: File, t: Tile, size: (f64, f64), back: Matrix, area: Box) -> Pixmap needs { SystemFonts } {
+    let (bbox, step, m) = (t.bbox, t.step, t.use.to_page)
+    let (w, h) = (size.0.round().max(1.0), size.1.round().max(1.0))
+    let cell = Box { x0: 0, y0: 0, x1: w.to_i32(), y1: h.to_i32() }
+    let (sx, sy) = (w / step.0, h / step.1)
+    p.canvas.open(cell, false)
+    // A drawing that is larger than its step reaches into the next tiles.
+    let across = (bbox.width() / step.0 - 0.001).ceil().max(1.0).min(MAX_OVERLAP).to_i64()
+    let down = (bbox.height() / step.1 - 0.001).ceil().max(1.0).min(MAX_OVERLAP).to_i64()
+    for j in 1 - down..1 {
+        for i in 1 - across..1 {
+            let to_cell = Matrix { a: sx, b: 0.0, c: 0.0, d: sy, e: i.to_f64() * w - bbox.x0 * sx, f: j.to_f64() * h - bbox.y0 * sy }
+            p.draw_tile(mut file, t, to_cell, cell)
+        }
+    }
+    let tile = p.canvas.close()
+    let pixels = Vec.with_capacity<u32>(area.pixels())
+    if m.is_upright() && (size.0 - w).abs() < 0.01 && (size.1 - h).abs() < 0.01 {
+        let (x, y) = m.apply_exact(bbox.x0, bbox.y0)
+        let (wide, high) = (cell.x1.to_i64(), cell.y1.to_i64())
+        let level = m.b == 0.0
+        let (columns, rows) = if level {
+            (tile_pixels(area.x0, area.x1, x, m.a * step.0, wide), tile_pixels(area.y0, area.y1, y, m.d * step.1, high))
+        } else {
+            (tile_pixels(area.x0, area.x1, x, m.c * step.1, high), tile_pixels(area.y0, area.y1, y, m.b * step.0, wide))
+        }
+        for row in rows {
+            for column in columns { pixels.push(if level { tile.near(column, row) } else { tile.near(row, column) }) }
+        }
+    } else {
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let u = (back.a * px + back.c * py + back.e - bbox.x0) / step.0
+                let v = (back.b * px + back.d * py + back.f - bbox.y0) / step.1
+                pixels.push(tile.around((u - u.floor()) * w, (v - v.floor()) * h))
+            }
+        }
+    }
+    Pixmap { width: (area.x1 - area.x0).to_u64(), height: (area.y1 - area.y0).to_u64(), pixels, opaque: false }
+}
+
+/// Where a point comes, not rounded as the points of a path are.
+fn Matrix.apply_exact(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
+
+/// The color at a place between pixels of a picture that repeats.
+fn Pixmap.around(p: Pixmap, x: f64, y: f64) -> u32 {
+    let (left, top) = ((x - 0.5).floor(), (y - 0.5).floor())
+    let right = ((x - 0.5 - left) * 256.0).to_u32()
+    let down = ((y - 0.5 - top) * 256.0).to_u32()
+    let (w, h) = (p.width.to_i64(), p.height.to_i64())
+    let (i, j) = ((left.to_i64() + w) % w, (top.to_i64() + h) % h)
+    let (k, l) = ((i + 1) % w, (j + 1) % h)
+    mix(mix(p.at(i, j), p.at(k, j), right), mix(p.at(i, l), p.at(k, l), right), down)
+}

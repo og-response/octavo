@@ -1,0 +1,153 @@
+/// The layers of a file, which it shows or hides: what belongs to a hidden one
+/// is neither drawn nor read.
+namespace octavo
+
+/// Layers of one list.
+const MAX_LISTED: u64 = 65_536
+/// Rules inside the rule of when something shows, and the parts of all of them.
+const MAX_RULE_DEPTH: u64 = 16
+const MAX_RULE_PARTS: u64 = 4096
+
+/// The object numbers of the layers in the array `key`, set to `hidden`.
+fn File.set_layers(mut f: File, dict: pdf.ObjId, key: [u8], hide: bool, mut hidden: Set<u32>) {
+    let .Some(list) = f.get(dict, key) else { return }
+    for i in 0..std.num.min(f.array_len(list), MAX_LISTED) {
+        let .Some(raw) = f.raw_item(list, i) else { break }
+        let .Ref { num, .. } = f.value(raw) else { continue }
+        if hide { let _ = hidden.insert(num) } else { let _ = hidden.remove(num) }
+    }
+}
+
+/// The layers that the file hides when it is opened to be looked at.
+fn File.read_hidden(mut f: File) -> Set<u32> {
+    let hidden: Set<u32> = Set.new()
+    let .Some((num, _)) = f.doc.root_ref else { return hidden }
+    let .Ok(catalog) = (try pdf.get_obj(f.data, mut f.doc, num)) else { return hidden }
+    let .Some(all) = f.get(catalog, "OCProperties") else { return hidden }
+    let .Some(plan) = f.get(all, "D") else { return hidden }
+    if f.get(plan, "BaseState") is .Some(state) && f.is_name(state, "OFF") { f.set_layers(all, "OCGs", true, mut hidden) }
+    f.set_layers(plan, "ON", false, mut hidden)
+    f.set_layers(plan, "OFF", true, mut hidden)
+    // Layers whose own word on being looked at counts.
+    let .Some(rules) = f.get(plan, "AS") else { return hidden }
+    for i in 0..std.num.min(f.array_len(rules), MAX_LISTED) {
+        let .Some(rule) = f.item(rules, i) else { continue }
+        let viewing = f.get(rule, "Event") is .Some(event) && f.is_name(event, "View")
+        if !viewing || !f.lists_name(rule, "Category", "View") { continue }
+        let .Some(list) = f.get(rule, "OCGs") else { continue }
+        for k in 0..std.num.min(f.array_len(list), MAX_LISTED) {
+            let .Some(raw) = f.raw_item(list, k) else { break }
+            let .Ref { num: layer, .. } = f.value(raw) else { continue }
+            let .Some(group) = f.resolve(raw) else { continue }
+            let .Some(usage) = f.get(group, "Usage") else { continue }
+            let .Some(view) = f.get(usage, "View") else { continue }
+            let .Some(state) = f.get(view, "ViewState") else { continue }
+            if f.is_name(state, "OFF") { let _ = hidden.insert(layer) } else if f.is_name(state, "ON") { let _ = hidden.remove(layer) }
+        }
+    }
+    hidden
+}
+
+/// Whether `key` is the name `name` or an array that holds it.
+fn File.lists_name(mut f: File, dict: pdf.ObjId, key: [u8], name: [u8]) -> bool {
+    let .Some(list) = f.get(dict, key) else { return false }
+    if f.is_name(list, name) { return true }
+    for i in 0..std.num.min(f.array_len(list), 64) {
+        if f.item(list, i) is .Some(one) && f.is_name(one, name) { return true }
+    }
+    false
+}
+
+/// Whether the layer `num` shows.
+fn File.layer_shows(mut f: File, num: u32) -> bool {
+    if f.hidden is .None {
+        let read = f.read_hidden()
+        f.hidden = .Some(read)
+    }
+    if f.hidden is .Some(h) { !h.contains(num) } else { true }
+}
+
+/// Whether what belongs to `raw` shows: a layer, or a rule about layers.
+fn File.shows(mut f: File, raw: pdf.ObjId) -> bool {
+    if f.shown.lookup(raw) is .Some(known) { return known }
+    let shows = f.works_out(raw)
+    f.shown.insert(raw, shows)
+    shows
+}
+
+fn File.works_out(mut f: File, raw: pdf.ObjId) -> bool {
+    if f.value(raw) is .Ref { num, .. } && !f.layer_shows(num) { return false }
+    let .Some(dict) = f.resolve(raw) else { return true }
+    let .Some(kind) = f.get(dict, "Type") else { return true }
+    if !f.is_name(kind, "OCMD") { return true }
+    if f.get(dict, "VE") is .Some(rule) && f.array_len(rule) > 0 {
+        let left = MAX_RULE_PARTS
+        return f.rule_holds(rule, 0, mut left)
+    }
+    let .Some(list) = f.raw(dict, "OCGs") else { return true }
+    let states: Vec<bool> = []
+    let array = f.resolve(list)
+    if array is .Some(a) && f.value(a) is .Array { .. } {
+        for i in 0..std.num.min(f.array_len(a), MAX_LISTED) {
+            let .Some(one) = f.raw_item(a, i) else { break }
+            if f.value(one) is .Ref { num, .. } && f.resolve(one) is .Some(_) { states.push(f.layer_shows(num)) }
+        }
+    } else if f.value(list) is .Ref { num, .. } && array is .Some(_) {
+        states.push(f.layer_shows(num))
+    }
+    if states.is_empty() { return true }
+    let policy = f.get(dict, "P")
+    if policy is .Some(p) {
+        if f.is_name(p, "AllOn") { return !states.contains(false) }
+        if f.is_name(p, "AnyOff") { return states.contains(false) }
+        if f.is_name(p, "AllOff") { return !states.contains(true) }
+    }
+    states.contains(true)
+}
+
+/// A rule: an array of `And`, `Or` or `Not`, and layers or other rules.
+fn File.rule_holds(mut f: File, rule: pdf.ObjId, depth: u64, mut left: u64) -> bool {
+    if depth > MAX_RULE_DEPTH { return true }
+    let .Some(head) = f.item(rule, 0) else { return true }
+    let (all, none) = (f.is_name(head, "And"), f.is_name(head, "Not"))
+    for i in 1..std.num.min(f.array_len(rule), MAX_LISTED) {
+        if left == 0 { break }
+        left -= 1
+        let .Some(raw) = f.raw_item(rule, i) else { break }
+        let .Some(one) = f.resolve(raw) else { continue }
+        let holds = if f.value(one) is .Array { .. } { f.rule_holds(one, depth + 1, mut left) } else if f.value(raw) is .Ref { num, .. } { f.layer_shows(num) } else { true }
+        if none { return !holds }
+        if holds != all { return holds }
+    }
+    all
+}
+
+/// Whether the operands open marked content of a layer that is hidden.
+fn Painter.marks_hidden(p: Painter, mut file: File, resources: Option<pdf.ObjId>, data: [u8]) -> bool {
+    if p.operands.len() < 2 { return false }
+    let .Name { start, end } = p.operands[0] else { return false }
+    if !data[start..end].eq("OC") { return false }
+    let .Name { start: from, end: to } = p.operands[1] else { return false }
+    let .Some(res) = resources else { return false }
+    let .Some(all) = file.get(res, "Properties") else { return false }
+    let .Some(raw) = file.raw(all, data[from..to]) else { return false }
+    !file.shows(raw)
+}
+
+fn Painter.open_mark(mut p: Painter, hides: bool) {
+    p.marks.push(hides)
+    if hides { p.hidden += 1 }
+}
+
+/// Close marked content until no more than `count` is open.
+fn Painter.close_marks(mut p: Painter, count: u64) {
+    while p.marks.len() > count {
+        if (try p.marks.pop()) is .Ok(hides) && hides { p.hidden -= 1 }
+    }
+}
+
+/// Whether the object `id` belongs to a layer that is hidden.
+fn File.is_off(mut f: File, id: pdf.ObjId) -> bool {
+    let .Some(raw) = f.raw(id, "OC") else { return false }
+    !f.shows(raw)
+}

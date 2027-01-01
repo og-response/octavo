@@ -168,7 +168,7 @@ A locked file needs its password before the command, and what is written is lock
 - Pages that come from another file leave its outline, named places, attachments and tags for screen readers behind.
 - A form with XFA loses it when a field is filled, and fields are drawn anew in Helvetica, Times or Courier whatever font they asked for.
 - New text of letters that the standard fonts lack needs a TrueType font of the computer; it is not shaped, so scripts that join or run right to left come out wrong.
-- Shadings, patterns, blend modes other than Multiply and soft masks of groups are not drawn, and layers that a file hides are shown.
+- Layers show as the file says; they cannot be turned on and off by hand. Knockout groups are drawn as plain ones, and transfer functions and overprint are left out.
 - Scans packed as JBIG2 or JPEG 2000, and most JPEGs with four inks.
 - Text that runs down the page, Asian text whose font is not in the PDF, and embedded fonts that use one of the named Asian character maps.
 - Files locked with a certificate instead of a password. The window puts in no pages of another file that needs a password, and what the owner of a file allows (printing, copying, changing) is kept in it but not enforced.
