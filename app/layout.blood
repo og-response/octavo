@@ -196,10 +196,12 @@ fn Reader.place_dock(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if parts.words { x += 2.0 * SEG_W }
     if parts.column {
         x = r.dock_line(mut host, mut lines, x, cy)
-        r.n.thumbnails.show(mut host.tree, true)
-        r.n.thumbnails.move_to(mut host.tree, x, y)
-        r.n.bookmarks.show(mut host.tree, true)
-        r.n.bookmarks.move_to(mut host.tree, x + BUTTON, y)
+        // In the open column they were the halves of its switch.
+        for (k, at) in [(r.n.thumbnails.clone(), x), (r.n.bookmarks.clone(), x + BUTTON)] {
+            k.show(mut host.tree, true)
+            let _ = host.tree.set_rect(k.node, at, y, BUTTON, BUTTON)
+            k.move_to(mut host.tree, at, y)
+        }
     }
 }
 
