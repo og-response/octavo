@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Octavo, a PDF reader and editor</title>
+<meta name="description" content="Octavo reads, edits, fills, signs and exports PDF files in one window. Free, for Windows, macOS and Linux.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#d91b3c">
+<link rel="icon" href="img/icon.png">
+<link rel="preload" href="fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+<svg class="defs" width="0" height="0" aria-hidden="true"><defs><path id="o" fill="#fff" d="M116 0H224Q232 0 232 9V80Q232 89 222 89H139Q89 89 89 139V217Q89 269 139 269H216Q266 269 266 217V132H352Q354 132 354 138V240Q354 355 240 355H114Q2 355 2 240V114Q2 0 116 0Z"/><path id="flap" fill="#d91b3c" d="M224 0Q232 1 242 9L344 108Q354 118 354 130H294Q268 130 250 110Q234 92 234 78V9Q234 2 224 0Z"/></defs></svg>
+<a class="skip" href="#edit">Skip to content</a>
+<div id="sheet" aria-hidden="true"></div>
+<header class="top">
+  <a class="mark" href="#top"><svg viewBox="0 0 356 356" aria-hidden="true"><use href="#o"/><use href="#flap"/></svg>Octavo</a>
+  <nav aria-label="Sections"><a href="#edit">Edit and sign</a><a href="#order">Pages</a><a href="#look">The program</a><a href="https://github.com/og-response/octavo">GitHub</a></nav>
+</header>
+<main>
+  <section class="hero" id="top">
+    <h1>Read, edit and sign PDFs</h1>
+    <div class="lead">
+      <p>A small, fast program for Windows, macOS and Linux. Its PDF engine is its own: no browser inside, and no PDF library underneath.</p>
+      <a class="get" href="https://github.com/og-response/octavo/releases/latest">Download Octavo</a>
+      <small>Free and open source, about 5 MB</small>
+    </div>
+    <div class="spot" id="hero-spot"></div>
+  </section>
+
+  <section class="fold" id="fold" data-pin>
+    <div class="held">
+      <div class="steps">
+        <h2>It is named after a fold</h2>
+        <ol id="steps">
+          <li><b>Folio</b><span>Folded once: 2 leaves, 4 pages</span></li>
+          <li><b>Quarto</b><span>Folded twice: 4 leaves, 8 pages</span></li>
+          <li><b>Octavo</b><span>Folded three times: 8 leaves, 16 pages, and all of them in order</span></li>
+        </ol>
+      </div>
+      <div class="spot" id="fold-spot"></div>
+    </div>
+  </section>
+
+  <section class="edit" id="edit">
+    <div class="desk">
+      <div class="page" id="page"></div>
+      <div class="say">
+        <h2>Change the words that are already there</h2>
+        <p>Click any text on this page and type. Then sign it: draw on the line with <span class="mouse">the mouse</span><span class="touch">your finger</span>.</p>
+        <div class="tools" role="group" aria-label="Tools for the page">
+          <button id="tool-text" aria-pressed="true">Edit text</button><button id="tool-sign" aria-pressed="false">Sign</button><button id="page-undo" disabled>Undo</button>
+        </div>
+        <p class="more">In the program you also add pictures, links, watermarks, headers and footers, and fill forms. A signature is kept on your computer for the next time.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="order" id="order">
+   <div class="in"><div class="words">
+    <div class="say">
+      <h2>Put the pages in order</h2>
+      <p>A printer needs them like this. You don’t. Drag them into reading order and turn the ones that stand on their head.</p>
+    </div>
+    <div class="tools" role="group" aria-label="Tools for the pages">
+      <button data-do="turn">Rotate</button><button data-do="back" aria-label="Move the page back">←</button><button data-do="on" aria-label="Move the page on">→</button><button data-do="undo">Undo</button><button data-do="all">Do it for me</button>
+      <output id="order-said"></output>
+    </div>
+    </div><div id="cards" role="listbox" aria-label="Pages"></div></div>
+  </section>
+
+  <section class="look" id="look">
+    <div class="say"><h2>The program itself</h2><p>Real windows of Octavo on Windows, with made-up files.</p></div>
+    <div id="modes" role="tablist" aria-label="Parts of the program"></div>
+    <div class="shot" id="shot" role="tabpanel" tabindex="0"></div>
+    <p id="shot-text"></p>
+    <ul class="care">
+      <li><b>Locked files</b>open with their password, and what you save from them stays locked with it.</li>
+      <li><b>Damaged files</b>open with what can be read of them. The file on the disk changes only when you save.</li>
+      <li><b>Your files stay yours</b>Octavo asks GitHub for a newer version, and that can be turned off. Nothing about you or your files is sent.</li>
+    </ul>
+  </section>
+
+  <section class="finish" id="download">
+    <div class="ring" id="ring"><svg viewBox="0 0 356 356" aria-hidden="true"><use href="#o"/><use href="#flap" class="flap"/></svg></div>
+    <div class="say">
+      <h2>Octavo</h2>
+      <a class="get" href="https://github.com/og-response/octavo/releases/latest">Download Octavo</a>
+      <dl>
+        <div><dt>Windows</dt><dd>x64. Unpack and run. Not signed, so Windows may warn you first.</dd></div>
+        <div><dt>macOS</dt><dd>Apple silicon. Open the disk image and drag Octavo to Applications.</dd></div>
+        <div><dt>Linux</dt><dd>x86-64. Unpack and run.</dd></div>
+      </dl>
+      <p>Octavo is young. It passes its tests on all three systems, but has been used by hand only on Windows.</p>
+      <nav aria-label="More"><a href="https://github.com/og-response/octavo">Source code</a><a href="https://github.com/og-response/octavo/issues">Report a bug</a><a href="https://github.com/og-response/octavo#keys">Keys</a></nav>
+    </div>
+  </section>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

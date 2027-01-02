@@ -75,6 +75,10 @@ To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_
 
 The first build fetches the libraries of TLS and of signatures. On Windows run it from PowerShell: Blood unpacks them with the first `tar` on PATH, and the one of Git's shell does not read zip files.
 
+## The website
+
+`site/` holds the website: plain HTML, CSS and modules, without a build step. To see it, run `python -m http.server` in that folder. Its look is described in `site/DESIGN.md`.
+
 ## Releasing
 
 Raise the version in `update/version.blood` and in each `package.blood` of this repository, and merge that into `main`. CI does the rest: it tests, builds, signs and publishes the release `v<version>`, and installed copies take it from there. A push that keeps the version releases nothing.
