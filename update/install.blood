@@ -11,6 +11,10 @@ fn names(windows: bool) -> [str; 2] {
     if windows { ["octavo-app.exe", "octavo.exe"] } else { ["octavo-app", "octavo"] }
 }
 
+/// The folder of the recognition models, which travels with the programs. Its
+/// name is Octavo's own, as the folder around a portable copy may be anyone's.
+const MODELS: str = "octavo-models"
+
 fn run(program: str, move args: Vec<str>) -> bool needs { std.sys.Process } {
     try {
         let cmd = std.sys.command(program)
@@ -79,13 +83,14 @@ pub fn put_in_place(data: Vec<u8>, asset: str, method: Method, os: std.os.Os, sy
     done
 }
 
-/// Move each program of `fresh` into `dir`, and back again when one will not go.
+/// Move each program of `fresh` and the models into `dir`, and back again when
+/// one will not go.
 fn swap_files(fresh: str, dir: str, windows: bool) -> Result<str, str> needs { std.sys.Fs } {
     let moved: Vec<str> = []
     let app = names(windows)[0]
     try {
         if !std.sys.Fs.exists("$fresh/$app")? { return .Err("The download has no Octavo in it.") }
-        for name in names(windows) {
+        for name in [names(windows)[0].clone(), names(windows)[1].clone(), MODELS.clone()] {
             if !std.sys.Fs.exists("$fresh/$name")? { continue }
             let dest = "$dir/$name"
             clear("$dest.old")?
@@ -152,6 +157,7 @@ pub fn sweep(plan: Plan, os: std.os.Os) needs { std.sys.Fs } {
         .Folder(dir) => {
             old.push("$dir/$STAGE")
             for name in names(os == .Windows) { old.push("$dir/$name.old") }
+            old.push("$dir/$MODELS.old")
         }
         .Bundle(app) => {
             old.push("$app.old")
