@@ -164,6 +164,37 @@ fn Reader.close_tab(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.wishes.push(.CloseTab(r.tab_at))
 }
 
+/// Give back what only a window that shows needs: its pixels and the pictures
+/// of its pages. They are drawn again when the tab shows.
+fn Reader.park(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    for i in 0..SLOTS { r.free_slot(mut host, i) }
+    for t in r.thumbs { let _ = host.draw_list.images.remove(t.image) }
+    r.thumbs.clear()
+    if r.glow_of != 0 {
+        let _ = host.draw_list.images.remove(r.glow_image)
+        r.glow_of = 0
+    }
+    for f in r.hv.pictures {
+        let _ = host.draw_list.images.remove(f.small)
+        let _ = host.draw_list.images.remove(f.large)
+    }
+    r.hv.pictures.clear()
+    // Its words are measured and drawn by the fonts of the window that shows.
+    host.tree.set_fonts(ovel.font.Font.bitmap(), ovel.font.Font.bitmap())
+    host.tree.set_heading_fonts(ovel.font.Font.bitmap(), ovel.font.Font.bitmap())
+    host.fb = ovel.render.FrameBuffer.new(1, 1, host.spec.clear_rgba)
+}
+
+/// The tab shows again: what it asked for while it did not was not drawn.
+fn Reader.unpark(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    r.asked.clear()
+    r.thumbs_asked.clear()
+    r.reading.clear()
+    if host.fb.width != host.spec.width || host.fb.height != host.spec.height {
+        host.fb = ovel.render.FrameBuffer.new(host.spec.width, host.spec.height, host.spec.clear_rgba)
+    }
+}
+
 /// The window of this tab is about to be put away.
 fn Reader.leave_screen(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.end_writing(mut host, true)

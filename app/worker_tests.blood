@@ -107,3 +107,25 @@ test "small pictures and the outline come after the pages that show" {
         assert w.one_step() is .None && w.is_idle()
     }
 }
+
+test "a tab that is put to rest leaves nothing to do, and draws again when it is asked" {
+    let w = Worker.new()
+    let file = octavo.pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 90 60] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ])
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        std.sys.Fs.write("one.pdf", file)?
+        let Option.Some(.Opened { .. }) = w.take(.Open("one.pdf")) else { assert false; return }
+        let want = Want { page: 0, scale: 1.0, part: octavo.PageSize { width: 90.0, height: 60.0 }.whole(1.0), stamp: w.stamp }
+        let _ = w.take(.Draw { list: [want], taken: 0 })
+        let first = w.go_on({ _, _, _ => true })
+        assert first is .Some(.Drawn { .. }) && w.is_idle()
+        let _ = w.take(.Rest)
+        assert w.is_idle()
+        let _ = w.take(.Draw { list: [want], taken: 1 })
+        let again = w.go_on({ _, _, _ => true })
+        assert again is .Some(.Drawn { .. })
+    }
+}

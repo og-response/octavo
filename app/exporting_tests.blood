@@ -220,6 +220,34 @@ test "the keys go through the screen, pick pages and leave" {
     assert !r.export_shows() && r.n.tools.open is .None
 }
 
+test "with the modes at the side Export stands beside them in one column" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.put_modes(mut h, AT_SIDE)
+    r.export_command(mut h, .Page)
+    r.settle(mut h)
+    let plan = r.export_plan(h)
+    assert r.rail > 0.0 && plan.one_column
+    assert plan.formats.x == r.rail + 12.0 && plan.pages.x == plan.formats.x
+    // The line under the big words stands in the middle of what is left, as
+    // the name over them does.
+    let (name, tail) = (NONE, NONE)
+    for i in 0..h.tree.len() {
+        let id = i.to_u32()
+        if !h.tree.shown(id) { continue }
+        if name == NONE && h.tree.text(id).eq(r.name) && h.tree.y[i] >= r.bar { name = id }
+        if h.tree.text(id).starts_with(" · ") { tail = id }
+    }
+    assert name != NONE && tail != NONE
+    let (n, t) = (name.to_u64(), tail.to_u64())
+    let left = h.tree.x[t]
+    for i in 0..h.tree.len() {
+        if i != t && h.tree.shown(i.to_u32()) && h.tree.y[i] == h.tree.y[t] && !h.tree.text(i.to_u32()).is_empty() { left = left.min(h.tree.x[i]) }
+    }
+    let middle = (left + h.tree.x[t] + h.tree.w[t]) / 2.0
+    assert (middle - (h.tree.x[n] + h.tree.w[n] / 2.0)).abs() <= 3.0
+}
+
 test "a command of the menu shows the screen and asks where to save" {
     let h = small_window()
     let r = reading(mut h, 3)

@@ -68,6 +68,21 @@ test "at the smallest window nothing of the bar or the search lies on another" {
     }
 }
 
+test "the buttons of a closed column are buttons again, side by side" {
+    let h = window_of(800, 600)
+    let r = beside(mut h, 9)
+    r.press_key(mut h, KEY_F4, 0)
+    let n = r.n
+    assert !h.tree.shown(n.grid.view())
+    assert h.tree.shown(n.thumbnails.node)
+    for k in [n.thumbnails.clone(), n.bookmarks.clone()] {
+        let (node, icon) = (k.node.to_u64(), k.icon.to_u64())
+        assert h.tree.w[node] == BUTTON && h.tree.h[node] == BUTTON
+        assert h.tree.x[icon] >= h.tree.x[node] && h.tree.x[icon] + h.tree.w[icon] <= h.tree.x[node] + BUTTON
+    }
+    assert apart(h, [n.thumbnails.node, n.bookmarks.node, n.fit.node])
+}
+
 test "a page with a side next to nothing has its small picture" {
     let h = small_window()
     let r = Reader.new(mut h, true)

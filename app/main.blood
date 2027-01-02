@@ -141,6 +141,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Read(pages) => { let _ = asks.send(Job { tab, ask: .Some(.Read(pages.clone())) }) }
                 .Thumbs(list) => { let _ = asks.send(Job { tab, ask: .Some(.Thumbs(list.clone())) }) }
                 .Outline => { let _ = asks.send(Job { tab, ask: .Some(.Outline) }) }
+                .Rest => { let _ = asks.send(Job { tab, ask: .Some(.Rest) }) }
                 .Find { what, from } => { let _ = asks.send(Job { tab, ask: .Some(.Find { what: what.clone(), from }) }) }
                 .Copy(s) => { let _ = asks.send(Job { tab, ask: .Some(.Copy(s)) }) }
                 .AskSave { title, name, kind } => {
