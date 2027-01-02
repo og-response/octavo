@@ -17,6 +17,9 @@ extern char **environ;
 
 static char printer[256], into_path[1024], job_path[1024], job_title[256];
 static unsigned copies = 1;
+// The printer and the copies of the job that is being written.
+static char job_printer[256];
+static unsigned job_copies;
 static FILE *job;
 static long *offsets;
 static unsigned objects, sheets;
@@ -26,6 +29,11 @@ static void keep(char *to, size_t room, const uint8_t *from, size_t len) {
     size_t n = len < room - 1 ? len : room - 1;
     memcpy(to, from, n);
     to[n] = 0;
+}
+
+// A job that the program leaves behind holds pictures of the pages.
+static void forget_job(void) {
+    if (job && !into_path[0]) unlink(job_path);
 }
 
 static void object(unsigned number) {
@@ -86,6 +94,10 @@ int32_t octavo_print_begin(const uint8_t *title, size_t title_len, int32_t *pape
         if (!job) { close(fd); unlink(job_path); }
     }
     if (!job) return 0;
+    static int registered;
+    if (!registered) { registered = 1; atexit(forget_job); }
+    memcpy(job_printer, printer, sizeof job_printer);
+    job_copies = copies;
     offsets = calloc(3 + 3 * MOST_PAGES, sizeof *offsets);
     if (!offsets) { fclose(job); job = NULL; unlink(job_path); return 0; }
     objects = 2;
@@ -107,11 +119,13 @@ static size_t squeeze(const uint8_t *in, size_t n, uint8_t *out) {
     while (i < n) {
         size_t run = 1;
         while (i + run < n && run < 128 && in[i + run] == in[i]) run++;
-        if (run > 1) {
+        // Only three alike are worth a run: a pair saves nothing.
+        if (run > 2) {
             out[o++] = (uint8_t)(257 - run);
             out[o++] = in[i];
         } else {
-            while (i + run < n && run < 128 && !(i + run + 1 < n && in[i + run] == in[i + run + 1])) run++;
+            run = 1;
+            while (i + run < n && run < 128 && !(i + run + 2 < n && in[i + run] == in[i + run + 1] && in[i + run] == in[i + run + 2])) run++;
             out[o++] = (uint8_t)(run - 1);
             memcpy(out + o, in + i, run);
             o += run;
@@ -125,7 +139,7 @@ static size_t squeeze(const uint8_t *in, size_t n, uint8_t *out) {
 int32_t octavo_print_page(const uint32_t *px, size_t len, uint32_t w, uint32_t h, int32_t x, int32_t y, int32_t dw, int32_t dh) {
     if (!job || !w || !h || len < (size_t)w * h || sheets >= MOST_PAGES) return 0;
     size_t bytes = (size_t)w * h * 3;
-    uint8_t *rgb = malloc(bytes), *packed = malloc(bytes + bytes / 127 + 2);
+    uint8_t *rgb = malloc(bytes), *packed = malloc(bytes + bytes / 64 + 16);
     if (!rgb || !packed) { free(rgb); free(packed); return 0; }
     for (size_t i = 0; i < (size_t)w * h; i++) {
         rgb[3 * i] = (uint8_t)(px[i] >> 24);
@@ -155,11 +169,11 @@ int32_t octavo_print_page(const uint32_t *px, size_t len, uint32_t w, uint32_t h
 
 static int hand_to_lp(void) {
     char count[16];
-    snprintf(count, sizeof count, "%u", copies);
+    snprintf(count, sizeof count, "%u", job_copies);
     char *args[12];
     int n = 0;
     args[n++] = "lp";
-    if (printer[0]) { args[n++] = "-d"; args[n++] = printer; }
+    if (job_printer[0]) { args[n++] = "-d"; args[n++] = job_printer; }
     args[n++] = "-n"; args[n++] = count;
     args[n++] = "-t"; args[n++] = job_title;
     args[n++] = "--";

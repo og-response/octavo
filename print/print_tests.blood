@@ -122,3 +122,30 @@ test "a job that is thrown away leaves no pages behind" {
         }
     }
 }
+
+test "a sheet of one colour goes through whole" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-print")?
+        defer tmp.close_quiet()
+        let file = "${tmp.path()}/out.pdf"
+        provide { Native } {
+            if Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32 {
+                provide { Printer.System } {
+                    let .Some(paper) = Printer.begin("Octavo test") else { assert false; return }
+                    // Red is one byte and two alike: what packs worst.
+                    let pixels: Vec<u32> = Vec.filled(200 * 200, 0xFF0000FFu32)
+                    let place = Placed { scale: 1.0, turned: false, x: 0i32, y: 0i32, width: paper.width.to_i32(), height: paper.height.to_i32() }
+                    assert Printer.page(octavo.Bitmap { width: 200, height: 200, pixels }, place)
+                    assert Printer.end(true)
+                    let .Some(data) = printed(file) else { assert false; return }
+                    provide { octavo.SystemFonts.None } {
+                        let document = octavo.Document.open(move data)?
+                        let picture = document.render(0, 0.25)
+                        let (w, h) = (picture.width.to_u64(), picture.height.to_u64())
+                        assert near(picture.pixels[h / 2 * w + w / 2], 0xFF0000FFu32)
+                    }
+                }
+            }
+        }
+    }
+}
