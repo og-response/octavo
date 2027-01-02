@@ -2,7 +2,7 @@
 /// clock or window of its own, so every program hands it bytes.
 Package {
     name: "octavo"
-    version: "0.0.1"
+    version: "0.0.2"
     caps: []
     deps: [
         Dep { name: "pdf", source: .Blood }
