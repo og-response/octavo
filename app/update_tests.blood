@@ -1,0 +1,146 @@
+namespace octavo_app
+
+fn pressed(mut s: Shell) -> Vec<Sent> {
+    let at = s.t.at
+    let id = s.t.list[at].reader.n.update
+    assert s.t.list[at].reader.n.update != NONE && s.screen.tree.shown(id)
+    s.t.list[at].reader.run(mut s.screen, id)
+    s.t.take(mut s.screen)
+}
+
+fn label(s: Shell) -> str { offer_label(s.t.list[s.t.at].reader.offer) }
+
+test "update: the button says where it stands, and is not there without a release" {
+    let s = shell()
+    let id = s.t.list[0].reader.n.update
+    assert !s.screen.tree.shown(id)
+    s.t.update_news(mut s.screen, .Found(.Available("9.0.0")))
+    assert s.screen.tree.shown(id) && label(s).eq("Update to 9.0.0")
+    let sent = pressed(mut s)
+    assert sent.len() == 1 && sent[0].wish == .Update
+    assert label(s).eq("Updating…")
+    // A second press while it goes on asks for nothing.
+    assert pressed(mut s).is_empty()
+    s.t.update_news(mut s.screen, .Found(.Installed("/x/octavo-app")))
+    assert label(s).eq("Restart to update")
+}
+
+test "update: a release that can't be installed here leads to its page" {
+    let s = shell()
+    s.t.update_news(mut s.screen, .Found(.Manual { version: "9.0.0", page: "https://example.test/r" }))
+    assert label(s).eq("Download 9.0.0")
+    let sent = pressed(mut s)
+    assert sent.len() == 1 && sent[0].wish == .Follow("https://example.test/r")
+}
+
+test "update: a failure is said, and the button goes" {
+    let s = shell()
+    s.t.update_news(mut s.screen, .Found(.Available("9.0.0")))
+    s.t.update_news(mut s.screen, .Failed("The download is damaged, so it was not installed."))
+    assert !s.screen.tree.shown(s.t.list[0].reader.n.update)
+    assert s.t.list[0].reader.notice is .Some(said) && said.mood == .Bad
+}
+
+test "update: restarting closes the window as Exit does, and unsaved work is asked about" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    s.changed(s.t.list[0].id, 3)
+    s.t.update_news(mut s.screen, .Found(.Installed("/x/octavo-app")))
+    let sent = pressed(mut s)
+    assert !quits(sent) && s.t.restart && s.t.list[0].reader.asks_now()
+    // Calling the question off keeps the window, and no restart waits for later.
+    let _ = s.key(ovel.input.KEY_ESCAPE, 0)
+    assert !s.t.closing && !s.t.restart
+}
+
+test "update: with nothing to lose restarting quits at once" {
+    let s = shell()
+    s.t.update_news(mut s.screen, .Found(.Installed("/x/octavo-app")))
+    assert quits(pressed(mut s)) && s.t.restart
+}
+
+test "update: turning the checks off is kept by every tab and takes the offer away" {
+    let s = shell()
+    s.t.update_news(mut s.screen, .Found(.Available("9.0.0")))
+    s.t.list[0].reader.run_act(mut s.screen, .UpdateChecks)
+    let sent = s.t.take(mut s.screen)
+    assert sent.len() == 1 && sent[0].wish == .UpdateChecks(false)
+    assert !s.t.update_checks && !s.t.list[0].reader.update_checks && s.t.offer == .Nothing
+}
+
+test "update: the choice is read back as it was written" {
+    provide { std.sys.MemFs } {
+        assert kept_checks("d")
+        assert keep_checks("d", false)
+        assert !kept_checks("d")
+        assert keep_checks("d", true)
+        assert kept_checks("d")
+    }
+}
+
+test "update: what the run for the network writes is read back" {
+    for news in [UpdateNews.Found(.Available("9.0.0")), UpdateNews.Found(.Manual { version: "9.0.0", page: "https://x/r" }), UpdateNews.Found(.Installed("C:/a b/octavo-app.exe")), UpdateNews.Failed("No.")] {
+        assert read_answer(answer_text(news)) is .Some(back) && back == news
+    }
+    for bad in ["", "available\n", "available", "manual\n9.0.0\n", "other\nx\n"] { assert read_answer(bad) is .None }
+}
+
+/// Press the button with the pointer, as a person does.
+fn clicked(mut s: Shell) -> Vec<Sent> {
+    let id = s.t.list[s.t.at].reader.n.update
+    assert s.screen.tree.shown(id)
+    let x = s.screen.tree.x[id.to_u64()] + s.screen.tree.w[id.to_u64()] / 2.0
+    let y = s.screen.tree.y[id.to_u64()] + s.screen.tree.h[id.to_u64()] / 2.0
+    s.t.on_event(mut s.screen, .PointerMove { x, y })
+    s.t.on_event(mut s.screen, .PointerDown { x, y, button: .Left, mods: 0, time: 1 })
+    s.t.on_event(mut s.screen, .PointerUp { x, y, button: .Left, mods: 0 })
+    s.t.take(mut s.screen)
+}
+
+fn asked_to_update(sent: [Sent]) -> bool {
+    for s in sent { if s.wish == .Update { return true } }
+    false
+}
+
+test "update: a click reaches the button on Home, on Home with recent files and over pages" {
+    let empty = shell()
+    empty.t.update_news(mut empty.screen, .Found(.Available("9.0.0")))
+    assert asked_to_update(clicked(mut empty))
+
+    let read = shell()
+    read.opened("a.pdf", 3)
+    read.t.update_news(mut read.screen, .Found(.Available("9.0.0")))
+    assert asked_to_update(clicked(mut read))
+
+    let home = shell()
+    home.t.recent.push(Recent { path: "a.pdf", page: 0, pages: 3, opened: 1, locked: false })
+    home.t.told += 1
+    // The tab is given the list here.
+    let _ = home.t.take(mut home.screen)
+    home.t.update_news(mut home.screen, .Found(.Available("9.0.0")))
+    assert home.t.list[0].reader.home_shows()
+    assert asked_to_update(clicked(mut home))
+
+    let pages = shell()
+    pages.opened("a.pdf", 3)
+    pages.t.list[0].reader.run_act(mut pages.screen, .Organize)
+    pages.t.update_news(mut pages.screen, .Found(.Available("9.0.0")))
+    assert pages.t.list[0].reader.organizing
+    assert asked_to_update(clicked(mut pages))
+
+    let out = shell()
+    out.opened("a.pdf", 3)
+    out.t.list[0].reader.run_act(mut out.screen, .Export(.Word))
+    out.t.update_news(mut out.screen, .Found(.Available("9.0.0")))
+    assert out.t.list[0].reader.export_shows()
+    assert asked_to_update(clicked(mut out))
+}
+
+test "update: a new tab has the button too" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    s.t.update_news(mut s.screen, .Found(.Available("9.0.0")))
+    s.opened("b.pdf", 3)
+    assert s.t.list.len() == 2 && s.screen.tree.shown(s.t.list[s.t.at].reader.n.update)
+    assert label(s).eq("Update to 9.0.0")
+}

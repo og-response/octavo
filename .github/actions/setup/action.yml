@@ -35,3 +35,13 @@ runs:
         if command -v cygpath > /dev/null; then dir=$(cygpath -w "$dir"); fi
         echo "$dir" >> "$GITHUB_PATH"
         echo "BLOOD_TOOLCHAIN=local" >> "$GITHUB_ENV"
+
+    # The libraries of TLS and of signatures are fetched here, by the tar of
+    # Windows: Blood unpacks them with the first tar on PATH, and the one of
+    # Git's shell does not read zip files.
+    - name: Fetch the packages
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BLOOD_TOOLCHAIN: local
+      run: blood pkg fetch

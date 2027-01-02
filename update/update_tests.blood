@@ -1,0 +1,195 @@
+namespace octavo_update
+
+/// A seed for tests only: the key that signs the lists here.
+const SEED: [u8; 32] = [7u8; 32]
+/// SHA-256 of the three bytes `new`.
+const NEW_SUM: str = "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+
+fn hex_key() -> str needs { crypto.Crypto } fails { crypto.Error } {
+    std.enc.hex_str(crypto.Crypto.ed25519_public_key(SEED)?)
+}
+
+fn sign(text: str) -> str needs { crypto.Crypto } fails { crypto.Error } {
+    std.enc.base64_str(crypto.Crypto.ed25519_sign(SEED, std.bytes.of_str(text))?, .Standard)
+}
+
+test "version: later is later, and what is no version is never later" {
+    assert is_newer("v0.0.3", "0.0.2")
+    assert is_newer("0.1.0", "0.0.9")
+    assert is_newer("1.0.0", "v0.9.9")
+    assert is_newer("0.0.10", "0.0.9")
+    assert !is_newer("0.0.2", "0.0.2")
+    assert !is_newer("0.0.1", "0.0.2")
+    for bad in ["", "v", "0.0", "0.0.3.1", "0..3", "0.0.x", "0.0.3-rc1", "v0.0.", ".0.3"] { assert !is_newer(bad, "0.0.2") }
+}
+
+test "version: it is the one of the packages" {
+    assert numbers(VERSION) is .Some(_)
+}
+
+test "release: only a later one that is meant for people" {
+    let text = "{\"tag_name\":\"v9.0.0\",\"html_url\":\"page\",\"extra\":1,\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://x/a\",\"size\":3}]}"
+    let .Some(found) = newer_release(text, "0.0.2")? else { assert false; return }
+    assert found.version.eq("9.0.0")
+    assert found.address("a") is .Some(at) && at.eq("https://x/a")
+    assert found.address("b") is .None
+    assert newer_release(text, "9.0.0")? is .None
+    assert newer_release("{\"tag_name\":\"v9.0.0\",\"html_url\":\"p\",\"draft\":true}", "0.0.2")? is .None
+    assert newer_release("{\"tag_name\":\"v9.0.0\",\"html_url\":\"p\",\"prerelease\":true}", "0.0.2")? is .None
+}
+
+test "sums: the file must have the sum that is given for its very name" {
+    let list = std.bytes.of_str("$NEW_SUM  octavo-1.0.0-x.zip\r\n0000000000000000000000000000000000000000000000000000000000000000  other\n")
+    let data = std.bytes.of_str("new")
+    assert summed(list, "octavo-1.0.0-x.zip", data)
+    assert !summed(list, "octavo-1.0.0-x.zip", std.bytes.of_str("tampered"))
+    assert !summed(list, "octavo-1.0.1-x.zip", data)
+    assert !summed(list, "1.0.0-x.zip", data)
+    assert !summed(list, "other", data)
+    assert !summed(std.bytes.of_str(""), "other", data)
+}
+
+test "signature: only the owner's, over exactly these bytes" {
+    provide { crypto.Unaudited } {
+        let key = hex_key()?
+        let proof = sign("list")?
+        assert signed(key, std.bytes.of_str("list"), proof)
+        assert !signed(key, std.bytes.of_str("lisT"), proof)
+        assert !signed(key, std.bytes.of_str("list"), sign("another")?)
+        assert !signed("", std.bytes.of_str("list"), proof)
+        assert !signed(key, std.bytes.of_str("list"), "")
+        assert !signed(key, std.bytes.of_str("list"), "not base64!")
+    }
+}
+
+test "plan: each system gets its own file, and managed installs are left alone" {
+    assert plan(.Windows, false, "C:\\Apps\\Octavo\\octavo-app.exe", "1.2.3") == .Automatic { asset: "octavo-1.2.3-windows-x86_64.zip", method: .Folder("C:/Apps/Octavo") }
+    assert plan(.Linux, false, "/home/u/octavo/octavo-app", "1.2.3") == .Automatic { asset: "octavo-1.2.3-linux-x86_64.tar.gz", method: .Folder("/home/u/octavo") }
+    assert plan(.Linux, false, "/usr/bin/octavo-app", "1.2.3") is .Manual(_)
+    assert plan(.MacOs, true, "/Applications/Octavo.app/Contents/MacOS/octavo-app", "1.2.3") == .Automatic { asset: "octavo-1.2.3-macos-arm64.app.zip", method: .Bundle("/Applications/Octavo.app") }
+    assert plan(.MacOs, true, "/Users/u/octavo-app", "1.2.3") is .Manual(_)
+    assert plan(.MacOs, true, "/private/var/folders/x/AppTranslocation/y/Octavo.app/Contents/MacOS/octavo-app", "1.2.3") is .Manual(_)
+    assert plan(.MacOs, false, "/Applications/Octavo.app/Contents/MacOS/octavo-app", "1.2.3") is .Manual(_)
+    assert plan(.Windows, true, "C:/a/octavo-app.exe", "1.2.3") is .Manual(_)
+    assert plan(.Windows, false, "C:/a/Octavo.exe", "1.2.3") is .Manual(_)
+    assert plan(.Linux, false, "/home/u/my-octavo-app", "1.2.3") is .Manual(_)
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+}
+
+test "swap: the new programs take the place of the old, which are kept aside" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/new")?
+        std.sys.Fs.write("$root/app", std.bytes.of_str(""))?
+        std.sys.Fs.write("$root/octavo-app", std.bytes.of_str("old window"))?
+        std.sys.Fs.write("$root/octavo", std.bytes.of_str("old line"))?
+        std.sys.Fs.write("$root/new/octavo-app", std.bytes.of_str("new window"))?
+        std.sys.Fs.write("$root/new/octavo", std.bytes.of_str("new line"))?
+        assert swap_files("$root/new", root, false) is .Ok(at) && at.eq("$root/octavo-app")
+        assert read("$root/octavo-app")?.eq("new window")
+        assert read("$root/octavo")?.eq("new line")
+        assert read("$root/octavo-app.old")?.eq("old window")
+        sweep(.Automatic { asset: "", method: .Folder(root.clone()) }, .Linux)
+        assert !std.sys.Fs.exists("$root/octavo-app.old")?
+        assert !std.sys.Fs.exists("$root/octavo.old")?
+        assert std.sys.Fs.exists("$root/octavo-app")?
+    }
+}
+
+test "swap: a download without the window program changes nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-none")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/new")?
+        std.sys.Fs.write("$root/octavo-app", std.bytes.of_str("old"))?
+        std.sys.Fs.write("$root/new/readme", std.bytes.of_str("x"))?
+        assert swap_files("$root/new", root, false) is .Err(_)
+        assert read("$root/octavo-app")?.eq("old")
+    }
+}
+
+fn served(url: str, move body: Vec<u8>) -> http.StubRoute {
+    http.StubRoute { method: .None, matcher: .Url { url: url.clone() }, reply: .Ok { status: 200, headers: http.ClientHeaders.new(), body } }
+}
+
+fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) { out.push(b) }
+    out
+}
+
+fn release_of(move names: Vec<str>) -> Release {
+    let addresses: Vec<str> = []
+    for n in names { addresses.push("https://example.test/$n") }
+    Release { version: "9.0.0", page: "page", names, addresses }
+}
+
+/// Make the download of this system: an archive with one program in it.
+fn packed(root: str, windows: bool, system_root: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let app = names(windows)[0]
+    std.sys.Fs.make_dir_all("$root/src")?
+    std.sys.Fs.write("$root/src/$app", bytes_of("new window"))?
+    let made = if windows {
+        run("$system_root\\System32\\tar.exe", ["-a", "-cf", "$root/made.zip", "-C", "$root/src", app.clone()])
+    } else {
+        run("tar", ["-czf", "$root/made.zip", "-C", "$root/src", app.clone()])
+    }
+    assert made
+    std.sys.Fs.read("$root/made.zip")?
+}
+
+/// Try the update where the window program says `old`, with this list and proof
+/// beside the download. Gives what `install` said and what the program says after.
+fn tried(move data: Vec<u8>, list: str, proof: str, key: str, with_proof: bool, root: str, windows: bool, system_root: str) -> (Result<str, str>, str) needs { crypto.Crypto, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let app = names(windows)[0]
+    let home = "$root/home"
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write("$home/$app", bytes_of("old window"))?
+    let routes: Vec<http.StubRoute> = [
+        served("https://example.test/it.zip", move data),
+        served("https://example.test/SHA256SUMS.txt", bytes_of(list)),
+        served("https://example.test/SHA256SUMS.txt.sig", bytes_of(proof)),
+    ]
+    let listed: Vec<str> = if with_proof { ["it.zip", "SHA256SUMS.txt", "SHA256SUMS.txt.sig"] } else { ["it.zip", "SHA256SUMS.txt"] }
+    let os: std.os.Os = std.os.target()
+    let said: Result<str, str> = .Err("")
+    provide { http.Client.Stub(http.ClientStubConfig { routes, chunk_size: 0, default_reply: .None }) } {
+        said = install(release_of(listed), "it.zip", .Folder(home.clone()), key, os, system_root)
+    }
+    (said, read("$home/$app")?)
+}
+
+test "install: a signed download is put in place, and nothing else is" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        let windows = std.os.target() == .Windows
+        let system_root = std.sys.Env.var("SystemRoot") ?? std.sys.Env.var("SYSTEMROOT") ?? ""
+        let tmp = std.r#test.TempDir.with_prefix("octavo-install")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let data = packed(root, windows, system_root)?
+        let list = "${std.enc.hex_str(std.crypto.sha256(data))}  it.zip\n"
+        let proof = sign(list)?
+        let key = hex_key()?
+
+        let (said, after) = tried(data.clone(), list, sign("another")?, key, true, root, windows, system_root)?
+        assert said is .Err(why) && why.eq(UNSIGNED)
+        assert after.eq("old window")
+        let (said2, after2) = tried(data.clone(), list, proof, key, false, root, windows, system_root)?
+        assert said2 is .Err(why) && why.eq(UNSIGNED)
+        assert after2.eq("old window")
+        let (said3, after3) = tried(bytes_of("tampered"), list, proof, key, true, root, windows, system_root)?
+        assert said3 is .Err(why) && why.eq(DAMAGED)
+        assert after3.eq("old window")
+
+        let (said4, after4) = tried(data, list, proof, key, true, root, windows, system_root)?
+        assert said4 is .Ok(_)
+        assert after4.eq("new window")
+        assert !std.sys.Fs.exists("$root/home/.octavo-update")?
+    }
+}

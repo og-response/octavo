@@ -1,0 +1,54 @@
+/// Which download fits this computer, and whether Octavo may put it in place
+/// by itself.
+namespace octavo_update
+
+/// Where the new programs go.
+@derive(Eq, Show)
+pub enum Method {
+    /// Beside one another in this folder.
+    Folder(str)
+    /// The whole of this `.app` of macOS.
+    Bundle(str)
+}
+
+@derive(Eq, Show)
+pub enum Plan {
+    Automatic { asset: str, method: Method }
+    /// The user downloads it; why is said here.
+    Manual(str)
+}
+
+/// `exe` is the whole path of the program that runs.
+pub fn plan(os: std.os.Os, arm: bool, exe: str, version: str) -> Plan {
+    let path = exe.replace("\\", "/")
+    match os {
+        .Windows if !arm => folder(path, "octavo-app.exe", "octavo-$version-windows-x86_64.zip")
+        .Linux if !arm => {
+            for root in ["/usr/", "/nix/", "/snap/", "/opt/"] {
+                if path.starts_with(root) { return .Manual("Update Octavo with the package manager that installed it.") }
+            }
+            folder(path, "octavo-app", "octavo-$version-linux-x86_64.tar.gz")
+        }
+        .MacOs if arm => {
+            let inside = "/Contents/MacOS/"
+            let at = path.find(inside) ?? path.len()
+            if at == path.len() { return .Manual("Octavo updates itself only when it runs from Octavo.app.") }
+            let app = std.text.from_utf8_lossy(std.bytes.of_str(path)[0..at])
+            if !app.ends_with(".app") { return .Manual("Octavo updates itself only when it runs from Octavo.app.") }
+            if app.contains("/AppTranslocation/") { return .Manual("Move Octavo to Applications and open it from there.") }
+            .Automatic { asset: "octavo-$version-macos-arm64.app.zip", method: .Bundle(app.clone()) }
+        }
+        _ => .Manual("There is no download for this computer.")
+    }
+}
+
+/// A program under another name would stay as it is beside the new one, and
+/// what starts it would go on starting the old.
+fn folder(path: str, program: str, asset: str) -> Plan {
+    if !path.ends_with("/$program") { return .Manual("Octavo's program file has another name, so it is not replaced.") }
+    try {
+        .Automatic { asset: asset.clone(), method: .Folder(std.path.parent(path)?) }
+    } catch {
+        std.NotFound { .. } => .Manual("Octavo can't find its own folder.")
+    }
+}

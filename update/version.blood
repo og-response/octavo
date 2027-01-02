@@ -1,0 +1,37 @@
+namespace octavo_update
+
+/// The version of this build. The release workflow checks that it is the one
+/// of the packages.
+pub const VERSION: str = "0.0.2"
+
+/// Whether `candidate` is later than `current`. What is not three numbers with
+/// dots between them, with or without a `v` before them, is never later.
+pub fn is_newer(candidate: str, current: str) -> bool {
+    let .Some(a) = numbers(candidate) else { return false }
+    let .Some(b) = numbers(current) else { return false }
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+fn numbers(text: str) -> Option<[u64; 3]> {
+    let bytes = std.bytes.of_str(text)
+    let out = [0u64; 3]
+    let at = 0u64
+    let digits = 0u64
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if i == 0 && b == 118 { continue }
+        if b == 46 {
+            if digits == 0 || at == 2 { return .None }
+            at += 1
+            digits = 0
+        } else if b >= 48 && b <= 57 && digits < 9 {
+            out[at] = out[at] * 10 + (b - 48).to_u64()
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if at != 2 || digits == 0 { return .None }
+    .Some(out)
+}

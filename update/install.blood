@@ -1,0 +1,162 @@
+/// Unpacks a checked download and puts it in the place of what runs. The old
+/// programs are moved aside first: a running program can be renamed on every
+/// system, but not written over on Windows.
+namespace octavo_update
+
+/// The folder beside what is replaced where the download is unpacked, so that
+/// moving it into place is a rename.
+const STAGE: str = ".octavo-update"
+
+fn names(windows: bool) -> [str; 2] {
+    if windows { ["octavo-app.exe", "octavo.exe"] } else { ["octavo-app", "octavo"] }
+}
+
+fn run(program: str, move args: Vec<str>) -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(program)
+        cmd.args = move args
+        let out = std.sys.Process.run_status(cmd)?
+        out.status == .Code(0)
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Windows has a tar that also reads zip files; it is named by its whole path,
+/// since another tar may come first on PATH.
+fn unpack(archive: str, into: str, os: std.os.Os, system_root: str) -> bool needs { std.sys.Process } {
+    match os {
+        .Windows => run("$system_root\\System32\\tar.exe", ["-xf", archive.clone(), "-C", into.clone()])
+        .MacOs => run("/usr/bin/ditto", ["-x", "-k", archive.clone(), into.clone()])
+        _ => run("tar", ["-xzf", archive.clone(), "-C", into.clone()])
+    }
+}
+
+fn clear(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+}
+
+/// `clear`, where it does not matter that it fails: what stays is removed at
+/// the next start.
+fn cleared(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        clear(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Keep `data` as the download named `asset` and put what is in it in place.
+/// The path of the window program that is there afterwards, or why not. When it
+/// fails, what ran before is still there.
+pub fn put_in_place(data: Vec<u8>, asset: str, method: Method, os: std.os.Os, system_root: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let beside = match method {
+        .Folder(dir) => dir.clone()
+        .Bundle(app) => {
+            try { std.path.parent(app)? } catch { std.NotFound { .. } => return .Err("Octavo can't find its own folder.") }
+        }
+    }
+    let stage = "$beside/$STAGE"
+    let archive = "$stage/$asset"
+    let fresh = "$stage/new"
+    try {
+        clear(stage)?
+        std.sys.Fs.make_dir_all(fresh)?
+        std.sys.Fs.write(archive, data)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("Octavo can't write beside itself. Download the new version instead.")
+    }
+    let done: Result<str, str> = if !unpack(archive, fresh, os, system_root) {
+        .Err("The download could not be unpacked.")
+    } else {
+        match method {
+            .Folder(dir) => swap_files(fresh, dir, os == .Windows)
+            .Bundle(app) => swap_bundle(fresh, app)
+        }
+    }
+    let _ = cleared(stage)
+    done
+}
+
+/// Move each program of `fresh` into `dir`, and back again when one will not go.
+fn swap_files(fresh: str, dir: str, windows: bool) -> Result<str, str> needs { std.sys.Fs } {
+    let moved: Vec<str> = []
+    let app = names(windows)[0]
+    try {
+        if !std.sys.Fs.exists("$fresh/$app")? { return .Err("The download has no Octavo in it.") }
+        for name in names(windows) {
+            if !std.sys.Fs.exists("$fresh/$name")? { continue }
+            let dest = "$dir/$name"
+            clear("$dest.old")?
+            if std.sys.Fs.exists(dest)? { std.sys.Fs.rename(dest, "$dest.old")? }
+            moved.push(dest.clone())
+            std.sys.Fs.rename("$fresh/$name", dest)?
+        }
+        .Ok("$dir/$app")
+    } catch {
+        std.sys.IoError { .. } => {
+            let back = true
+            for dest in moved { if !put_back(dest) { back = false } }
+            .Err(if back { "The new version could not be put in place." } else { "The update failed half way: download Octavo again." })
+        }
+    }
+}
+
+fn put_back(dest: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists("$dest.old")? {
+            clear(dest)?
+            std.sys.Fs.rename("$dest.old", dest)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn swap_bundle(fresh: str, app: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let new = "$fresh/Octavo.app"
+    if !run("/usr/bin/codesign", ["--verify", "--deep", "--strict", new.clone()]) {
+        return .Err("The new Octavo.app failed the signature check of macOS.")
+    }
+    let old = "$app.old"
+    try {
+        clear(old)?
+        std.sys.Fs.rename(app, old)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("The old Octavo.app could not be moved aside.")
+    }
+    try {
+        std.sys.Fs.rename(new, app)?
+    } catch {
+        std.sys.IoError { .. } => {
+            try {
+                std.sys.Fs.rename(old, app)?
+            } catch {
+                std.sys.IoError { .. } => return .Err("The update failed half way: download Octavo again.")
+            }
+            return .Err("The new version could not be put in place.")
+        }
+    }
+    let _ = cleared(old)
+    .Ok("$app/Contents/MacOS/octavo-app")
+}
+
+/// Remove what an update left behind: on Windows the old program could not be
+/// removed while it ran.
+pub fn sweep(plan: Plan, os: std.os.Os) needs { std.sys.Fs } {
+    let .Automatic { method, .. } = plan else { return }
+    let old: Vec<str> = []
+    match method {
+        .Folder(dir) => {
+            old.push("$dir/$STAGE")
+            for name in names(os == .Windows) { old.push("$dir/$name.old") }
+        }
+        .Bundle(app) => {
+            old.push("$app.old")
+            old.push("${std.path.parent(app) ?? app}/$STAGE")
+        }
+    }
+    for path in old { let _ = cleared(path) }
+}

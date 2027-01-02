@@ -67,6 +67,10 @@ enum Wish {
     OwnTheme { dark: bool }
     /// Keep where the user wants the modes.
     ModesAt(u64)
+    /// Get the later release, start the program anew, and look for releases or not.
+    Update
+    Restart
+    UpdateChecks(bool)
     /// Let it follow the system again.
     SystemTheme
     /// Show another tab, close one, or open a file in a new one.
@@ -167,6 +171,9 @@ struct Reader {
     outline_asked: bool
     /// What the card at the foot says.
     notice: Option<Notice>
+    /// A later release, and whether the program looks for one.
+    offer: Offer = .Nothing
+    update_checks: bool = true
     /// What the dialog that asks where to save is open for, and was before
     /// the last question.
     asking: Option<Purpose>

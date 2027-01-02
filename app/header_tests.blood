@@ -110,7 +110,7 @@ test "every command of the menus is reached from the logo" {
         for i in menu_items(which) { all.push(i.name.clone()) }
     }
     for name in [
-        "Open…", "Save", "Save as…", "Extract pages…", "Close tab", "Exit", "Keyboard shortcuts", "About Octavo",
+        "Open…", "Save", "Save as…", "Extract pages…", "Close tab", "Exit", "Keyboard shortcuts", "Look for updates", "About Octavo",
         "Undo", "Redo", "Copy", "Select all", "Find…", "× Delete added item", "Rotate page left", "Rotate page right", "× Delete page",
         "Tools", "Page thumbnails", "Bookmarks", "Organize pages", "Select text", "Move by dragging", "Zoom in", "Zoom out", "Actual size", "Fit width", "Fit page", "Light or dark",
         "Signature", "New signature…", "Initials", "New initials…", "Add text", "Check mark", "Cross", "Today's date", "Draw freehand",

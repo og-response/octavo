@@ -1,0 +1,54 @@
+/// The two things that are asked of the network: is there a later release, and
+/// get it.
+namespace octavo_update
+
+/// The repository is named by its number, which stays when it is renamed.
+const LATEST: str = "https://api.github.com/repositories/1518833054/releases/latest"
+const MOST_ANSWER: u64 = 1_048_576
+const MOST_DOWNLOAD: u64 = 268_435_456
+
+/// Why a release was not installed.
+pub const DAMAGED: str = "The download is damaged, so it was not installed."
+pub const UNSIGNED: str = "This release is not signed with Octavo's key, so it was not installed."
+const NO_NET: str = "The update could not be downloaded."
+
+fn get(address: str, most: u64) -> Result<Vec<u8>, str> needs { http.Client } {
+    try {
+        let options = http.RequestOptions { headers: [("User-Agent", "Octavo"), ("Accept", "*/*")], max_response_bytes: .Some(most) }
+        let reply = http.Client.get(address, options)?
+        if !reply.is_ok() { return .Err(NO_NET) }
+        let out: Vec<u8> = Vec.with_capacity(reply.bytes().len())
+        for b in reply.bytes() { out.push(b) }
+        .Ok(move out)
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => .Err(NO_NET)
+    }
+}
+
+/// The latest release, when it is later than `current`. A failure to reach
+/// GitHub or to read its answer is no release.
+pub fn look(current: str) -> Option<Release> needs { http.Client } {
+    let .Ok(body) = get(LATEST, MOST_ANSWER) else { return .None }
+    try {
+        newer_release(std.text.from_utf8_lossy(body), current)?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Download `asset` of the release, check it against the signed list, and put it
+/// in place. The path of the program to start, or why it was not done.
+pub fn install(release: Release, asset: str, method: Method, key: str, os: std.os.Os, system_root: str) -> Result<str, str> needs { http.Client, crypto.Crypto, std.sys.Fs, std.sys.Process } {
+    let .Some(program) = release.address(asset) else { return .Err("This release has no download for this computer.") }
+    let .Some(list) = release.address("SHA256SUMS.txt") else { return .Err(UNSIGNED) }
+    let .Some(proof) = release.address("SHA256SUMS.txt.sig") else { return .Err(UNSIGNED) }
+    let sums = match get(list, MOST_ANSWER) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let signature = match get(proof, MOST_ANSWER) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let text = std.text.from_utf8_lossy(std.bytes.trim_ascii(signature))
+    if !signed(key, sums, text) { return .Err(UNSIGNED) }
+    let data = match get(program, MOST_DOWNLOAD) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    // The version is part of the name in the signed list, so an old program
+    // can't be offered as a new one.
+    if !summed(sums, asset, data) { return .Err(DAMAGED) }
+    put_in_place(data, asset, method, os, system_root)
+}

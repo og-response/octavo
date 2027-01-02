@@ -1,0 +1,58 @@
+/// What makes a download one to trust: the list of sums is signed with the key
+/// that this build carries, and the file has the sum that the list gives it.
+namespace octavo_update
+
+/// The public half of the key that signs releases, as 64 hex digits.
+/// `tools/new-update-key.sh` writes this line.
+pub const RELEASE_KEY: str = ""
+
+/// Whether `signature`, 64 bytes in base64, is the one that the owner of `key`
+/// made for exactly these bytes.
+pub fn signed(key: str, sums: [u8], signature: str) -> bool needs { crypto.Crypto } {
+    let .Some(public) = bytes32(key) else { return false }
+    try {
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(signature), .Standard)?
+        if raw.len() != 64 { return false }
+        let proof = [0u8; 64]
+        for i in 0..64u64 { proof[i] = raw[i] }
+        crypto.Crypto.ed25519_verify(public, sums, proof)
+    } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+fn bytes32(hex: str) -> Option<[u8; 32]> {
+    try {
+        let raw = std.enc.hex_decode_vec(hex)?
+        if raw.len() != 32 { return .None }
+        let out = [0u8; 32]
+        for i in 0..32u64 { out[i] = raw[i] }
+        .Some(out)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+/// Whether the list in the form of `sha256sum` gives `data` for the file `name`.
+pub fn summed(sums: [u8], name: str, data: [u8]) -> bool {
+    let want = std.bytes.of_str(name)
+    let start = 0u64
+    for i in 0..=sums.len() {
+        if i < sums.len() && sums[i] != 10 { continue }
+        let end = if i > start && sums[i - 1] == 13 { i - 1 } else { i }
+        // 64 digits, two blanks (or a blank and a star), the name.
+        if end >= start + 66 && sums[start + 66..end].len() == want.len() && same(sums[start + 66..end], want) {
+            let .Some(sum) = bytes32(std.text.from_utf8_lossy(sums[start..start + 64])) else { return false }
+            let got = std.crypto.sha256(data)
+            for k in 0..32u64 { if got[k] != sum[k] { return false } }
+            return true
+        }
+        start = i + 1
+    }
+    false
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
