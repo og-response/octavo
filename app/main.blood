@@ -101,6 +101,8 @@ fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel
     let told = std.sync.Channel.unbounded<Answer>()
     defer told.release()
     let stop = std.sync.Atomic.new(0u64)
+    let print_asks = std.sync.Channel.unbounded<PrintAsk>()
+    defer print_asks.release()
     // Set to anything, this keeps the program from asking the network.
     if std.sys.Env.var("OCTAVO_NO_UPDATE_CHECK") is .Some(_) { tabs.update_checks = false }
     tabs.furnish()
@@ -109,7 +111,11 @@ fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel
         let models = models_place(own_path() ?? "")
         let worker = fork { work(asks, told, stop, models) }
         defer worker.join_ok()
-        read(mut window, mut tabs, asks, told, stop, update_asks, news)
+        // The dialog of the system waits for the user on a thread of its own,
+        // so the window goes on being drawn under it.
+        let chooser = fork { choose_printers(print_asks, asks, told) }
+        defer chooser.join_ok()
+        read(mut window, mut tabs, asks, told, stop, update_asks, news, print_asks)
         window.close()
         if tabs.restart && tabs.offer is .Installed(program) {
             let at = tabs.at
@@ -128,7 +134,7 @@ fn keep_list(mut tabs: Tabs) needs { std.sys.Env, std.sys.Fs } {
     if data_folder() is .Some(folder) { let _ = change_recent(folder, ops) }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { ovel_window.Native, octavo_print.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>, print_asks: std.sync.Channel<PrintAsk>) needs { ovel_window.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
         let sends = tabs.take(mut window.host)
@@ -145,16 +151,8 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Recognize => { let _ = asks.send(Job { tab, ask: .Some(.Recognize) }) }
                 .StopRecognizing => { let _ = asks.send(Job { tab, ask: .Some(.StopRecognizing) }) }
                 .Print { count, at } => {
-                    // The dialog stays on this thread; the window has its own.
-                    let asked = octavo_print.ask(count, at)
-                    if asked is .Pages(pages) {
-                        let title = if tabs.index_of(tab) is .Some(i) { name_of(tabs.list[i].reader.path) } else { "Octavo" }
-                        let _ = asks.send(Job { tab, ask: .Some(.Print { pages: [p for p in pages], title: title.clone() }) })
-                    } else if tabs.index_of(tab) == .Some(tabs.at) {
-                        let at = tabs.at
-                        let why: Option<str> = if asked is .Unavailable { .Some("The print dialog could not be opened.") } else { .None }
-                        tabs.list[at].reader.not_printed(mut window.host, why)
-                    }
+                    let title = if tabs.index_of(tab) is .Some(i) { name_of(tabs.list[i].reader.path) } else { "Octavo" }
+                    let _ = print_asks.send(PrintAsk { tab, count, at, title: title.clone() })
                 }
                 .StopPrinting => { let _ = asks.send(Job { tab, ask: .Some(.StopPrinting) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }

@@ -76,6 +76,8 @@ enum Told {
     /// Sheets that are printed, of how many.
     Printing { done: u64, total: u64 }
     Printed { sheets: u64, stopped: bool }
+    /// The dialog was left without a job, or could not be shown.
+    NotPrinted(Option<str>)
     /// A recognition ended: `read` pages got their text, `had` had it.
     Recognized { read: u64, had: u64 }
     Changed(Changed)
@@ -495,6 +497,8 @@ fn Desks.take(mut d: Desks, move job: Job) -> Option<Answer> needs { octavo.Syst
     }
     // It needs no document of its own.
     if ask is .Peek { path, percent } { return .Some(Answer { tab, told: .Peeked(peek(path, percent)) }) }
+    // The tab was closed while the dialog of the system was up.
+    if d.at(tab) is .None && ask is .Print { .. } { return .None }
     if d.at(tab) is .None {
         let w = Worker.new()
         w.models = d.models.clone()

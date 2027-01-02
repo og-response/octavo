@@ -741,6 +741,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.hear_changed(mut host, move c)
             r.proceed(mut host)
         }
+        .NotPrinted(why) => r.not_printed(mut host, why.clone())
         .Printing { done, total } => r.say(.Busy, "Printing page ${done + 1} of $total…", .None)
         .Printed { sheets, stopped } => {
             r.say(.Done, printed_words(sheets, stopped), .None)

@@ -178,3 +178,36 @@ test "what is said at the end tells how many pages went" {
     assert printed_words(4, false) == "4 pages were sent to the printer"
     assert printed_words(2, true) == "Printing was stopped"
 }
+
+test "without a window there is no dialog, and the window that asked is told" {
+    provide { octavo_print.Native, ovel_window.Waker } {
+        let asked = std.sync.Channel.unbounded<PrintAsk>()
+        defer asked.release()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer jobs.release()
+        let told = std.sync.Channel.unbounded<Answer>()
+        defer told.release()
+        let _ = asked.send(PrintAsk { tab: 7, count: 3, at: 0, title: "a.pdf" })
+        asked.close()
+        choose_printers(asked, jobs, told)
+        assert jobs.try_recv() is .Err(_)
+        let .Ok(answer) = told.try_recv() else { assert false; return }
+        assert answer.tab == 7 && answer.told is .NotPrinted(.Some(_))
+    }
+}
+
+test "a job for a tab that was closed under the dialog is dropped" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let d = Desks.new()
+        assert d.take(Job { tab: 3, ask: .Some(.Print { pages: [0], title: "gone.pdf" }) }) is .None
+        assert d.is_idle()
+    }
+}
+
+test "what came of the dialog reaches the reader" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .NotPrinted(.None))
+    assert !r.printing && !r.changing
+}
