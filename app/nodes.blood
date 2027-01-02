@@ -175,7 +175,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let drop_line = drop_line_node(mut t, theme)
     let frame: Vec<u32> = []
     for _ in 0..4 {
-        let side = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
+        let side = t.add_node(NONE, ovel.core.KIND_LINE, 0, 0.0, 0.0, 1.0, 1.0, theme.accent, 0)
         t.set_visible(side, false)
         frame.push(side)
     }

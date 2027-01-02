@@ -105,7 +105,7 @@ test "the bar of colors stands over what is typed and colors it" {
     let (bar, writer) = (r.n.style.card.back, r.n.writer.box_id)
     assert h.tree.shown(bar) && !crosses(h.tree, bar, writer) && edges(h.tree, bar).3 < edges(h.tree, writer).1
     r.click_on(mut h, r.n.style.swatches[2])
-    assert r.ink == 2 && r.writing is .Some(_) && h.input.focused == writer
+    assert r.ink == INKS[2] && r.writing is .Some(_) && h.input.focused == writer
     // The card of Edit at its side still does its work.
     assert h.tree.shown(r.n.tools.card.back) && !crosses(h.tree, bar, r.n.tools.card.back)
 }

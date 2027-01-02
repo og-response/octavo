@@ -51,6 +51,8 @@ pub struct Editor {
     /// Pages whose first content is closed, so that more can follow it.
     priv closed: Set<u32>
     priv fonts: Vec<NewFont>
+    /// The turn of what is added now; see `turn`.
+    priv turned: Option<Matrix> = .None
 }
 
 /// Pages of a document, and so of what `insert_blank` can make it grow to.

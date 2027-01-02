@@ -151,7 +151,7 @@ A file that is locked asks for its password, that of the user or that of the own
 
 ## The look of what is added
 
-The foot of the card has the colors, and for text the size and the face; it changes the picked item, too. In a window without the card a small bar over the page does the same. The handles at the corners of a picked item change its size.
+A small bar over what is typed or picked has the inks of pens (black, blue-black, ballpoint blue, blue, red, green, violet, orange) and, for text, the size and the face. The pipette beside them takes a color from the page: press it, then click the ink, such as that of a signature already there. The handles at the corners of a picked item change its size, and the round one over it turns it; it settles on each eighth of a turn. A line has its two ends instead.
 
 ## Command line
 

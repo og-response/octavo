@@ -203,7 +203,9 @@ fn Reader.item_at(r: Reader, page: u64, x: f64, y: f64) -> Option<Item> {
         let i = r.items[r.items.len() - 1 - k]
         if i.page != page { continue }
         let f = i.frame()
-        if x >= f.x0 - slack && x <= f.x1 + slack && y >= f.y0 - slack && y <= f.y1 + slack { return .Some(i.clone()) }
+        let (cx, cy) = i.middle()
+        let (along, down) = turned(x, y, cx, cy, -i.angle)
+        if along >= f.x0 - slack && along <= f.x1 + slack && down >= f.y0 - slack && down <= f.y1 + slack { return .Some(i.clone()) }
     }
     .None
 }
@@ -295,21 +297,12 @@ fn Reader.drop_hold(mut r: Reader) {
     if h.moving == 0 && r.placing == .Some(.Draw) { return r.put_stroke(h.page) }
     if h.grip != 0 {
         if h.x1 == h.x0 && h.y1 == h.y0 { return }
-        for i in r.items { if i.id == h.moving { return r.change(.Update(resized(i, h.grip, dx, dy))) } }
+        for i in r.items { if i.id == h.moving { return r.change(.Update(held(i, h))) } }
         return
     }
     if h.moving != 0 {
         if !dragged { return }
-        for i in r.items {
-            if i.id != h.moving { continue }
-            let to = i.clone()
-            to.x0 += dx
-            to.x1 += dx
-            to.y0 += dy
-            to.y1 += dy
-            r.change(.Update(to))
-            return
-        }
+        for i in r.items { if i.id == h.moving { return r.change(.Update(held(i, h))) } }
         return
     }
     let .Some(put) = r.placing else { return }
@@ -532,44 +525,59 @@ fn Reader.field_width(r: Reader, host: ovel.host.HeadlessHost, name: str) -> Opt
 
 /// The frame around the picked item, or around what a press is drawing.
 fn Reader.place_frame(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    let shows: Option<(u64, octavo.Rect)> = if !r.has_pages() {
+    let shows: Option<Item> = if !r.has_pages() {
         .None
     } else if r.hold is .Some(h) {
         if h.moving == 0 && r.placing == .Some(.Draw) {
             .None
         } else if h.moving == 0 {
-            if h.x1 == h.x0 && h.y1 == h.y0 { .None } else { .Some((h.page, octavo.Rect { x0: h.x0.min(h.x1), y0: h.y0.min(h.y1), x1: h.x0.max(h.x1), y1: h.y0.max(h.y1) })) }
-        } else if h.grip != 0 && r.picked_item() is .Some(i) {
-            .Some((i.page, resized(i, h.grip, h.x1 - h.x0, h.y1 - h.y0).frame()))
+            if h.x1 == h.x0 && h.y1 == h.y0 { .None } else { .Some(Item { id: 0, page: h.page, art: .Line, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1 }) }
         } else if r.picked_item() is .Some(i) {
-            let f = i.frame()
-            let (dx, dy) = (h.x1 - h.x0, h.y1 - h.y0)
-            .Some((i.page, octavo.Rect { x0: f.x0 + dx, y0: f.y0 + dy, x1: f.x1 + dx, y1: f.y1 + dy }))
+            .Some(held(i, h))
         } else {
             .None
         }
-    } else if r.picked_item() is .Some(i) {
-        .Some((i.page, i.frame()))
     } else {
-        .None
+        r.picked_item()
     }
     let (_, h) = host.size()
-    let (from, to) = (r.view_start(host), r.view_end(host))
-    let sides: [(f32, f32, f32, f32); 4] = if shows is .Some((page, f)) && page < r.sheets.sizes.len() {
-        let (ax, ay) = r.on_window(host, page, f.x0, f.y0)
-        let (bx, by) = r.on_window(host, page, f.x1, f.y1)
-        let (x, y) = (ax - 4.0, ay - 4.0)
-        let (w, t) = (bx - ax + 8.0, by - ay + 8.0)
-        [(x, y, w, 2.0), (x, y + t - 2.0, w, 2.0), (x, y, 2.0, t), (x + w - 2.0, y, 2.0, t)]
-    } else {
-        [(0.0, 0.0, 0.0, 0.0); 4]
+    let view = (r.view_start(host), r.bar, r.view_end(host), h)
+    let sides: Vec<(f32, f32, f32, f32)> = []
+    if shows is .Some(i) && i.page < r.sheets.sizes.len() {
+        // A little out from the box, which turns with the item.
+        let f = i.frame()
+        let out = 3.0 / r.sheets.scale()
+        let (cx, cy) = i.middle()
+        let c: Vec<(f32, f32)> = []
+        for (x, y) in [(f.x0 - out, f.y0 - out), (f.x1 + out, f.y0 - out), (f.x1 + out, f.y1 + out), (f.x0 - out, f.y1 + out)] {
+            let (tx, ty) = turned(x, y, cx, cy, i.angle)
+            c.push(r.on_window(host, i.page, tx, ty))
+        }
+        for k in 0..4u64 { sides.push((c[k].0, c[k].1, c[(k + 1) % 4].0, c[(k + 1) % 4].1)) }
     }
-    for k in 0..4 {
-        let (x, y, w, t) = sides[k]
-        let (left, top) = (x.max(from), y.max(r.bar))
-        let (right, bottom) = ((x + w).min(to), (y + t).min(h))
-        let on = right > left && bottom > top
-        host.tree.set_visible(r.n.frame[k], on)
-        if on { let _ = host.tree.set_rect(r.n.frame[k], left, top, right - left, bottom - top) }
+    for k in 0..4u64 {
+        let seen: Option<(f32, f32, f32, f32)> = if k < sides.len() { within(sides[k], view) } else { .None }
+        host.tree.set_visible(r.n.frame[k], seen is .Some(_))
+        if seen is .Some((ax, ay, bx, by)) { host.tree.set_line(r.n.frame[k], ax, ay, bx, by, 2.0) }
     }
+}
+
+/// The part of a line that is inside the box `(left, top, right, bottom)`.
+fn within(line: (f32, f32, f32, f32), box_: (f32, f32, f32, f32)) -> Option<(f32, f32, f32, f32)> {
+    let (ax, ay, bx, by) = line
+    let (left, top, right, bottom) = box_
+    let (dx, dy) = (bx - ax, by - ay)
+    let (from, to) = (0.0f32, 1.0f32)
+    // Each side cuts off the end of the line that is beyond it.
+    for (toward, room) in [(-dx, ax - left), (dx, right - ax), (-dy, ay - top), (dy, bottom - ay)] {
+        if toward == 0.0 {
+            if room < 0.0 { return .None }
+        } else if toward < 0.0 {
+            from = from.max(room / toward)
+        } else {
+            to = to.min(room / toward)
+        }
+    }
+    if from >= to { return .None }
+    .Some((ax + dx * from, ay + dy * from, ax + dx * to, ay + dy * to))
 }
