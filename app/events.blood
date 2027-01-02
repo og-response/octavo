@@ -58,9 +58,11 @@ fn Reader.on_event(mut r: Reader, mut host: ovel.host.HeadlessHost, e: ovel.host
         return r.settle(mut host)
     }
     if is_input(e) && r.header_event(mut host, e) { return r.settle(mut host) }
-    if r.home_shows() && is_input(e) && r.home_event(mut host, e) { return r.settle(mut host) }
-    if r.organizing && is_input(e) && r.organize_event(mut host, e) { return r.settle(mut host) }
-    if r.export_shows() && is_input(e) && r.export_event(mut host, e) { return r.settle(mut host) }
+    // The button of a later release stands over every screen.
+    let screens = is_input(e) && !r.on_update(host, e)
+    if screens && r.home_shows() && r.home_event(mut host, e) { return r.settle(mut host) }
+    if screens && r.organizing && r.organize_event(mut host, e) { return r.settle(mut host) }
+    if screens && r.export_shows() && r.export_event(mut host, e) { return r.settle(mut host) }
     match e {
         .PointerMove { x, y } => {
             match host.input.pointer_move(host.tree, x, y) {
@@ -184,7 +186,7 @@ fn Reader.button_of(r: Reader, t: ovel.core.Tree, node: u32) -> u32 {
     if let_row(r, t, node) is .Some(row) { return row }
     if r.palette_tool(id) is .Some(_) { return id }
     if r.palette_tool(node) is .Some(_) { return node }
-    for k in [r.n.tools.undo.node, r.n.tools.redo.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.org.insert.node] { if k == id && t.can_focus(k) { return k } }
+    for k in [r.n.tools.undo.node, r.n.tools.redo.node, r.n.tools.back.node, r.n.tools.shut.node, r.n.bookmarks.node, r.n.thumbnails.node, r.n.fit.node, r.n.move_key.node, r.n.back.node, r.n.forward.node, r.n.smaller.node, r.n.zoom, r.n.larger.node, r.n.hit_before.node, r.n.hit_after.node, r.n.close.node, r.n.choose, r.n.insp.left, r.n.insp.right, r.n.insp.one, r.n.notice.show, r.n.notice.shut.node, r.n.update, r.n.org.insert.node] { if k == id && t.can_focus(k) { return k } }
     for a in r.n.org.keys { if a.node == id && t.can_focus(a.node) { return id } }
     for a in r.n.org.steps { if a.node == id && t.can_focus(a.node) { return id } }
     NONE
@@ -394,6 +396,7 @@ fn Reader.run(mut r: Reader, mut host: ovel.host.HeadlessHost, id: u32) {
         if r.notice is .Some(said) && said.folder is .Some(f) { r.wishes.push(.Reveal(f.clone())) }
     }
     if id == r.n.choose { r.wishes.push(.Choose) }
+    if id == r.n.update { r.press_update() }
     if r.foot_deed(id) is .Some(deed) { r.run_foot(mut host, deed) }
     if id == r.n.move_key.node { r.take_tool(mut host, if r.hand { .Select } else { .Hand }) }
     if id == r.n.bookmarks.node { r.pick_tab(mut host, OUTLINE_TAB) }

@@ -25,7 +25,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 
 Octavo is young. It builds and passes its tests on Windows, macOS and Linux, but has been used by hand only on Windows.
 
-**Download** it for Windows, macOS or Linux from [the releases](https://github.com/og-response/octavo/releases). Unpack the file and run `octavo-app`; `octavo` is the command line. The programs are not signed, so the system may warn before it runs them.
+**Download** it for Windows, macOS or Linux from [the releases](https://github.com/og-response/octavo/releases). On Windows and Linux unpack the file and run `octavo-app`; `octavo` is the command line. On macOS open the `.dmg` and drag Octavo to Applications. The Windows programs are not signed, so the system may warn before it runs them.
 
 ## A look around
 
@@ -67,11 +67,34 @@ The checks:
 
 ```powershell
 blood check
-blood lint engine fonts export app cli bench
-blood test engine export app cli
+blood lint engine fonts export app cli bench update
+blood test engine export app cli update
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
+
+The first build fetches the libraries of TLS and of signatures. On Windows run it from PowerShell: Blood unpacks them with the first `tar` on PATH, and the one of Git's shell does not read zip files.
+
+## Releasing
+
+Raise the version in `update/version.blood` and in each `package.blood` of this repository, and merge that into `main`. CI does the rest: it tests, builds, signs and publishes the release `v<version>`, and installed copies take it from there. A push that keeps the version releases nothing.
+
+Once, before the first release, make the key that signs releases, and commit `update/trust.blood`:
+
+```bash
+tools/new-update-key.sh ~/octavo-update-key.pem
+```
+
+For a signed and notarized macOS app the repository needs these secrets. Without them the release is still made, and macOS warns before it opens it.
+
+| Secret | What it holds |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | The Developer ID Application certificate with its key, as base64 of the `.p12`. |
+| `MACOS_CERTIFICATE_PASSWORD` | The password of the `.p12`. |
+| `MACOS_SIGNING_IDENTITY` | Its name: `Developer ID Application: Name (TEAMID)`. |
+| `APPLE_API_KEY_P8` | The text of an App Store Connect API key, for notarization. |
+| `APPLE_API_KEY_ID` | The ID of that key. |
+| `APPLE_API_ISSUER` | The issuer ID of the account. |
 
 ## Home and what is kept
 
@@ -82,6 +105,14 @@ Home needs a list of recent files. It is one text file, `recent`, in the user's 
 The titles, sections and small pictures on Home are read from the files each time, and are gone when the program ends. A locked file shows none of them, and a file on another computer (a `\\server` path) is not read until you open it.
 
 **Clear list** on Home, or **Clear recent files** in the menu of the logo, empties the list and removes the file. A file that is gone has a **Remove** button, or press Del.
+
+## Updates
+
+Octavo asks GitHub for a newer release when it starts and every four hours while it is open. When there is one, a button shows at the foot of the window: press it to download and install the release, then **Restart to update**. Unsaved changes are asked about first.
+
+A release is installed only when its list of sums is signed with the key that the running program carries, and the download has the sum that the list gives it. Where Octavo was installed by a package manager, or can't put itself in place, the button leads to the release page instead.
+
+The question goes to `api.github.com` and the download comes from GitHub; nothing about you or your files is sent. Turn it off with **Look for updates** in the menu of the logo, or start Octavo with `OCTAVO_NO_UPDATE_CHECK` set.
 
 ## Keys
 
@@ -180,8 +211,9 @@ A locked file needs its password before the command, and what is written is lock
 | `app/` | The window. One thread answers the user, a second one draws the pages. |
 | `cli/` | The `octavo` program for the command line. |
 | `bench/` | Measures how long files take to open and draw, and the memory for it. |
+| `update/` | Finds a newer release, checks it, and puts it in the place of what runs. |
 | `ovel/` | [Ovel](https://github.com/og-response/Ovel) as a Git submodule. |
-| `tools/` | Python scripts that write the glyph names, the fonts of the tests and the icon. |
+| `tools/` | Scripts that write the glyph names, the fonts of the tests and the icon, and those of a release. |
 
 ## Not yet
 

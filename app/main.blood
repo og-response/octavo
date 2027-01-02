@@ -1,14 +1,28 @@
 /// `octavo_app [FILE]` opens a window that shows a PDF.
 namespace octavo_app
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+    let word = std.sys.Env.arg(0) ?? ""
+    if word.eq(LOOK_WORD) || word.eq(GET_WORD) { provide { crypto.awslc.Sys, tls.awslc.Sys } { return update_run(word) } }
     let .Some(ui) = ui_font() else {
         std.sys.Stdio.eprintln("octavo: this computer has none of the fonts that Octavo writes with")
         return 1
     }
     let path = std.sys.Env.arg(0)
     let path: Option<str> = if path is .Some(p) { .Some(full_path(p)) } else { .None }
-    provide { ovel_window.Native, ovel_window.Waker, octavo_fonts.Installed, std.tasks.Tasks = std.tasks.PoolTasks } { run(move ui, path) }
+    let update_asks = std.sync.Channel.unbounded<UpdateAsk>()
+    defer update_asks.release()
+    let news = std.sync.Channel.unbounded<UpdateNews>()
+    defer news.release()
+    provide { ovel_window.Waker, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            // The libraries of TLS and of signatures can only be named here.
+            let updates = fork { keep_up(update_asks, news) }
+            defer updates.join_ok()
+            provide { ovel_window.Native, octavo_fonts.Installed } { run(move ui, path, update_asks, news) }
+            update_asks.close()
+        }
+    }
     std.sys.Stdio.eprintln("octavo: the system gave no window")
     1
 }
@@ -54,7 +68,7 @@ fn clock() -> (i64, i64) needs { std.sys.Clock } {
 }
 
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
-fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
     // Its own title bar holds the menus and the tabs, where the system allows it.
     let .Some(window) = ovel_window.WindowHost.open_frameless(spec, "Octavo", .Active) else { return }
@@ -76,6 +90,7 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
         tabs.initials = kept_signature(folder, true)
         tabs.recent = load_recent(folder)
         tabs.modes_at = kept_modes(folder)
+        tabs.update_checks = kept_checks(folder)
         tabs.told += 1
     }
     tabs.furnish()
@@ -86,11 +101,19 @@ fn run(move ui: ovel.font.Font, path: Option<str>) needs { octavo.SystemFonts, o
     let told = std.sync.Channel.unbounded<Answer>()
     defer told.release()
     let stop = std.sync.Atomic.new(0u64)
+    // Set to anything, this keeps the program from asking the network.
+    if std.sys.Env.var("OCTAVO_NO_UPDATE_CHECK") is .Some(_) { tabs.update_checks = false }
+    tabs.furnish()
+    let _ = update_asks.send(.Checks(tabs.update_checks))
     scope {
         let worker = fork { work(asks, told, stop) }
         defer worker.join_ok()
-        read(mut window, mut tabs, asks, told, stop)
+        read(mut window, mut tabs, asks, told, stop, update_asks, news)
         window.close()
+        if tabs.restart && tabs.offer is .Installed(program) {
+            let at = tabs.at
+            if !start_again(program, tabs.list[at].reader.path) { std.sys.Stdio.eprintln("octavo: the new version is installed; start it yourself") }
+        }
         // The worker may be at a page for long, and there is nothing to save.
         std.sys.Process.exit(0)
     }
@@ -104,7 +127,7 @@ fn keep_list(mut tabs: Tabs) needs { std.sys.Env, std.sys.Fs } {
     if data_folder() is .Some(folder) { let _ = change_recent(folder, ops) }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>) needs { ovel_window.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { ovel_window.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
         let sends = tabs.take(mut window.host)
@@ -176,6 +199,12 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .ModesAt(to) => {
                     if data_folder() is .Some(folder) { let _ = keep_modes(folder, to) }
                 }
+                .Update => { let _ = update_asks.send(.Get) }
+                .Restart => {}
+                .UpdateChecks(on) => {
+                    if data_folder() is .Some(folder) { let _ = keep_checks(folder, on) }
+                    let _ = update_asks.send(.Checks(on))
+                }
                 .OwnTheme { dark } => window.set_theme(if dark { .Dark } else { .Light })
                 .SystemTheme => window.set_theme(.System)
             }
@@ -193,6 +222,7 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
             let Answer { tab, told: what } = move a
             tabs.hear(mut window.host, tab, move what)
         }
+        while news.try_recv() is .Ok(said) { tabs.update_news(mut window.host, move said) }
         let now = std.perf.now_ns()
         // The sleep before an event is no time that anything waited for.
         let dt = if window.host.ticking { (now - last).to_f32() / 1e9 } else { 0.0 }

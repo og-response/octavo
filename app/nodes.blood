@@ -82,6 +82,8 @@ struct Nodes {
     toc_note: u32
     tools: Tools
     notice: NoticeNodes
+    /// The button of a later release.
+    update: u32
     ask: Ask3
     /// The question whether a signed file may lose its signature.
     over: Ask3
@@ -231,6 +233,8 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     let home = ready_pen<HomeAct>(mut t, HOME_NODES)
     // Over the grid of pages, so that a save that fails is seen there too.
     let notice = notice_nodes(mut t, theme)
+    let update = capsule_button(mut t, theme, "Restart to update", 160.0, SMALL_H, .Main)
+    t.set_visible(update, false)
     let dialog = dialog_nodes(mut t, theme)
     let sign = sign_nodes(mut t, theme)
     let address_back = t.add_node(NONE, ovel.core.KIND_BOX, 0, 0.0, 0.0, 1.0, 1.0, theme.surface, 0)
@@ -261,7 +265,7 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     toc.list.add_touch(t, mut touch)
     for id in [tools.back.node, tools.shut.node, tools.undo.node, tools.redo.node] { touch.add(t, id) }
     for row in tools.rows { touch.add(t, row.node) }
-    for id in [notice.show, notice.shut.node, ask.save, ask.drop, ask.cancel, over.save, over.drop, over.cancel, erase.save, erase.drop, erase.cancel, fix.save, fix.drop, fix.cancel, part.save, part.cancel] { touch.add(t, id) }
+    for id in [update, notice.show, notice.shut.node, ask.save, ask.drop, ask.cancel, over.save, over.drop, over.cancel, erase.save, erase.drop, erase.cancel, fix.save, fix.drop, fix.cancel, part.save, part.cancel] { touch.add(t, id) }
     for id in sign.buttons() { touch.add(t, id) }
     touch.add(t, card.shut)
     for a in org.keys { touch.add(t, a.node) }
@@ -270,5 +274,5 @@ fn build(mut t: ovel.core.Tree, theme: ovel.visual.Theme) -> Nodes {
     for id in style.swatches { touch.add(t, id) }
     for id in [style.smaller.node, style.larger.node, style.face, style.erase.node] { touch.add(t, id) }
     for id in dialog.buttons() { touch.add(t, id) }
-    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, pill, dock_lines, back, forward, field, count, smaller, zoom, larger, search, panel, glass_sign, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_card, side_back, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, out, home, glow, head, drop, tip_at }
+    Nodes { parts, part_fill, dialog, view, slots, marks, thumb, pill, dock_lines, back, forward, field, count, smaller, zoom, larger, search, panel, glass_sign, query, says, hit_before, hit_after, close, insp, motif, say, why, choose, menu, tip, ring, touch, bookmarks, thumbnails, fit, side_card, side_back, seg, seg_pill, heading, other, grid, groups, toc, toc_note, tools, notice, update, ask, over, erase, fix, part, address_back, address, drop_line, frame, writer, sign, form, card, palette, move_key, style, org, out, home, glow, head, drop, tip_at }
 }

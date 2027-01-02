@@ -1,0 +1,47 @@
+namespace octavo_update
+
+@derive(std.Json)
+struct RawAsset {
+    name: str
+    browser_download_url: str
+}
+
+@derive(std.Json)
+struct RawRelease {
+    tag_name: str
+    html_url: str
+    draft: bool = false
+    prerelease: bool = false
+    assets: Vec<RawAsset> = []
+}
+
+/// A release that is later than this build.
+pub struct Release {
+    /// Without the `v`.
+    pub version: str
+    /// The page where a person can read about it and download it.
+    pub page: str
+    pub names: Vec<str>
+    pub addresses: Vec<str>
+}
+
+pub fn Release.address(r: Release, name: str) -> Option<str> {
+    for i in 0..r.names.len() { if r.names[i].eq(name) { return .Some(r.addresses[i].clone()) } }
+    .None
+}
+
+/// The release in GitHub's answer, when it is one for people and later than
+/// `current`.
+pub fn newer_release(text: str, current: str) -> Option<Release> fails { std.json.Bad } {
+    let raw = std.json.decode<RawRelease>(text)?
+    if raw.draft || raw.prerelease || !is_newer(raw.tag_name, current) { return .None }
+    let names: Vec<str> = []
+    let addresses: Vec<str> = []
+    for a in raw.assets {
+        names.push(a.name.clone())
+        addresses.push(a.browser_download_url.clone())
+    }
+    let bytes = std.bytes.of_str(raw.tag_name)
+    let from: u64 = if bytes[0] == 118 { 1 } else { 0 }
+    .Some(Release { version: std.text.from_utf8_lossy(bytes[from..bytes.len()]), page: raw.html_url.clone(), names, addresses })
+}

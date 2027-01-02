@@ -45,6 +45,7 @@ fn Reader.settle(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     r.place_export(mut host)
     r.place_home(mut host)
     r.place_signing(mut host)
+    r.place_update(mut host)
     r.place_dialog(mut host)
     r.place_card(mut host)
     r.place_address(mut host)

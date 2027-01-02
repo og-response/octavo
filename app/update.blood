@@ -1,0 +1,236 @@
+/// A later release: the button at the foot of the window that gets it, and the
+/// thread that asks the network, so that the window never waits for it.
+namespace octavo_app
+
+/// Where the update stands. Every tab shows the same.
+@derive(Eq, Show)
+enum Offer {
+    Nothing
+    /// A later release that can be put in place here.
+    Available(str)
+    /// A later release that the user has to download.
+    Manual { version: str, page: str }
+    Getting
+    /// The path of the new program.
+    Installed(str)
+}
+
+/// What the window asks of the update thread.
+@derive(Copy)
+enum UpdateAsk {
+    /// Look for later releases, or stop doing so.
+    Checks(bool)
+    Get
+}
+
+/// What it says back.
+@derive(Eq, Show)
+enum UpdateNews {
+    Found(Offer)
+    Failed(str)
+}
+
+const CHECK_EVERY_NS: u64 = 14_400_000_000_000
+/// A download that takes longer than this is given up.
+const MOST_NS: u64 = 900_000_000_000
+/// The words that start the program anew to ask the network: the process that
+/// holds the user's documents opens no connections, and what TLS takes is
+/// given back when the run ends.
+const LOOK_WORD: str = "--update-look"
+const GET_WORD: str = "--update-get"
+const NOT_DONE: str = "The update could not be installed."
+
+fn offer_label(offer: Offer) -> str {
+    match offer {
+        .Nothing => ""
+        .Available(version) => "Update to $version"
+        .Manual { version, .. } => "Download $version"
+        .Getting => "Updating…"
+        .Installed(_) => "Restart to update"
+    }
+}
+
+/// What a run of the program for the network writes, and `read_answer` reads:
+/// a word, then what belongs to it, each on a line.
+fn answer_text(news: UpdateNews) -> str {
+    match news {
+        .Found(offer) => match offer {
+            .Available(version) => "available\n$version\n"
+            .Manual { version, page } => "manual\n$version\n$page\n"
+            .Installed(program) => "installed\n$program\n"
+            .Nothing | .Getting => ""
+        }
+        .Failed(why) => "failed\n$why\n"
+    }
+}
+
+fn read_answer(text: str) -> Option<UpdateNews> {
+    let lines: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let start = 0u64
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 { continue }
+        lines.push(std.text.from_utf8_lossy(bytes[start..i]))
+        start = i + 1
+    }
+    if lines.len() < 2 { return .None }
+    let word = lines[0].clone()
+    let first = lines[1].clone()
+    if word.eq("available") { return .Some(.Found(.Available(first))) }
+    if word.eq("installed") { return .Some(.Found(.Installed(first))) }
+    if word.eq("failed") { return .Some(.Failed(first)) }
+    if word.eq("manual") && lines.len() > 2 { return .Some(.Found(.Manual { version: first, page: lines[2].clone() })) }
+    .None
+}
+
+fn own_path() -> Option<str> needs { std.sys.Process } {
+    try {
+        .Some(std.sys.Process.self_path()?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Run this program again with `word` and read what it says.
+fn ask_network(exe: str, word: str) -> Option<UpdateNews> needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(exe)
+        cmd.args.push(word.clone())
+        cmd.timeout_ns = MOST_NS
+        let out = std.sys.Process.run_status(cmd)?
+        if out.status != .Code(0) { return .None }
+        read_answer(out.stdout)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Look for a later release now and every four hours, and install it when asked.
+fn keep_up(asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { ovel_window.Waker, std.sys.Fs, std.sys.Process } {
+    let os: std.os.Os = std.os.target()
+    // With no path of its own nothing is put in place and nothing is asked.
+    let exe = own_path() ?? ""
+    octavo_update.sweep(octavo_update.plan(os, std.os.host_cpu() == .Aarch64, exe, octavo_update.VERSION), os)
+    // Nothing is asked until the window says that it may be.
+    let on = false
+    let done = false
+    let wait: u64 = CHECK_EVERY_NS
+    while true {
+        let said: Option<UpdateNews> = .None
+        match asks.recv_timeout(wait) {
+            .Ok(ask) => match ask {
+                .Checks(to) => {
+                    wait = if to && !on { 0 } else { CHECK_EVERY_NS }
+                    on = to
+                }
+                .Get => {
+                    wait = CHECK_EVERY_NS
+                    said = .Some(ask_network(exe, GET_WORD) ?? .Failed(NOT_DONE))
+                    if said is .Some(.Found(.Installed(_))) { done = true }
+                    // Offered again at once, to try it once more.
+                    if said is .Some(.Failed(_)) { wait = 0 }
+                }
+            }
+            .Err(.Closed) => return
+            .Err(.Timeout) => {
+                wait = CHECK_EVERY_NS
+                // After an install the next one waits for the restart.
+                if on && !done { said = ask_network(exe, LOOK_WORD) }
+            }
+        }
+        if said is .Some(what) {
+            if news.send(what.clone()) is .Ok(_) { ovel_window.wake() }
+        }
+    }
+}
+
+/// What the run for the network does: `word` says to look, or to install too.
+fn update_answer(word: str) -> Option<UpdateNews> needs { crypto.Crypto, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let os: std.os.Os = std.os.target()
+    let arm = std.os.host_cpu() == .Aarch64
+    let .Some(exe) = own_path() else { return .None }
+    let .Some(release) = octavo_update.look(octavo_update.VERSION) else {
+        return if word.eq(GET_WORD) { .Some(.Failed("The release could not be reached.")) } else { .None }
+    }
+    let manual: UpdateNews = .Found(.Manual { version: release.version.clone(), page: release.page.clone() })
+    // Without a key nothing can be checked, so nothing is installed.
+    let .Automatic { asset, method } = octavo_update.plan(os, arm, exe, release.version) else { return .Some(manual) }
+    if octavo_update.RELEASE_KEY.is_empty() { return .Some(manual) }
+    if !word.eq(GET_WORD) { return .Some(.Found(.Available(release.version.clone()))) }
+    let system_root = std.sys.Env.var("SystemRoot") ?? std.sys.Env.var("SYSTEMROOT") ?? ""
+    match octavo_update.install(release, asset, method, octavo_update.RELEASE_KEY, os, system_root) {
+        .Ok(program) => .Some(.Found(.Installed(program.clone())))
+        .Err(why) => .Some(.Failed(why.clone()))
+    }
+}
+
+/// The run for the network: write what came of `word`.
+fn update_run(word: str) -> u8 needs { crypto.awslc.Sys, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, tls.awslc.Sys } {
+    provide { tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), http.Client.Redirects(http.RedirectConfig {}), crypto.awslc.Live } {
+        let .Some(news) = update_answer(word) else { return 0 }
+        try {
+            std.sys.Stdio.write_out(std.bytes.of_str(answer_text(news)))?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+}
+
+/// Start the new program, with the file that was open, and let it be.
+fn start_again(program: str, file: str) -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(program)
+        if !file.is_empty() { cmd.args.push(file.clone()) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true })?
+        // A start that can't let go of the new program ends it: one of the two must.
+        match child.detach() {
+            .Ok(_) => {}
+            .Err(stuck) => {
+                let std.sys.IoDetachError { child, .. } = move stuck
+                child.abort()
+            }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// The button sits at the right of the foot of the window.
+fn Reader.place_update(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    let label = offer_label(r.offer)
+    let quiet = label.is_empty() || r.dialog is .Some(_) || r.asks_now() || r.signing is .Some(_) || r.card is .Some(_)
+    host.tree.set_visible(r.n.update, !quiet)
+    if quiet { return }
+    host.tree.set_text(r.n.update, label)
+    let w = text_box(host.tree, r.n.update, label).0 + 32.0
+    let x = r.view_end(host) - w - 16.0
+    let dock = r.n.pill.back
+    // Over the bar under the pages, where the two would meet.
+    let meets = host.tree.shown(dock) && host.tree.x[dock.to_u64()] + host.tree.w[dock.to_u64()] + 8.0 > x
+    let y = if meets { host.tree.y[dock.to_u64()] - SMALL_H - 8.0 } else { r.view_bottom(host) - SMALL_H - 12.0 }
+    let _ = host.tree.set_rect(r.n.update, x, y, w, SMALL_H)
+}
+
+/// Whether the pointer of `e` is on the button.
+fn Reader.on_update(r: Reader, host: ovel.host.HeadlessHost, e: ovel.host.Event) -> bool {
+    let (x, y) = match e {
+        .PointerMove { x, y } => (x, y)
+        .PointerDown { x, y, .. } => (x, y)
+        .PointerUp { x, y, .. } => (x, y)
+        _ => return false
+    }
+    if !host.tree.shown(r.n.update) { return false }
+    let i = r.n.update.to_u64()
+    x >= host.tree.x[i] && y >= host.tree.y[i] && x < host.tree.x[i] + host.tree.w[i] && y < host.tree.y[i] + host.tree.h[i]
+}
+
+fn Reader.press_update(mut r: Reader) {
+    match r.offer {
+        .Available(_) => r.wishes.push(.Update)
+        .Manual { page, .. } => r.wishes.push(.Follow(page.clone()))
+        .Installed(_) => r.wishes.push(.Restart)
+        .Nothing | .Getting => {}
+    }
+}

@@ -27,6 +27,11 @@ struct Tabs {
     dark: bool
     /// Where the modes are, in every tab.
     modes_at: u64 = UNDER_TABS
+    /// A later release, whether the program looks for one, and whether it is to
+    /// start anew once its window has closed.
+    offer: Offer = .Nothing
+    update_checks: bool = true
+    restart: bool = false
     /// The window has no title bar of the system, and whether it fills the screen.
     framed: bool
     maximized: bool
@@ -84,11 +89,27 @@ fn Tabs.furnish(mut t: Tabs) {
     for i in 0..t.list.len() {
         t.list[i].reader.framed = t.framed
         t.list[i].reader.modes_at = t.modes_at
+        t.list[i].reader.offer = t.offer.clone()
+        t.list[i].reader.update_checks = t.update_checks
         t.list[i].reader.maximized = t.maximized
         t.list[i].reader.today = t.today.clone()
         t.list[i].reader.signature = t.signature.clone()
         t.list[i].reader.initials = t.initials.clone()
     }
+}
+
+/// What the update thread said.
+fn Tabs.update_news(mut t: Tabs, mut screen: ovel.host.HeadlessHost, move news: UpdateNews) {
+    let at = t.at
+    match news {
+        .Found(offer) => t.offer = offer.clone()
+        .Failed(why) => {
+            t.offer = .Nothing
+            t.list[at].reader.say(.Bad, why, .None)
+        }
+    }
+    t.furnish()
+    t.list[at].reader.settle(mut screen)
 }
 
 fn Tabs.change_list(mut t: Tabs, op: RecentOp) {
@@ -447,7 +468,13 @@ fn Tabs.take(mut t: Tabs, mut screen: ovel.host.HeadlessHost) -> Vec<Sent> {
     if t.next_peek(mut screen) is .Some(wish) { out.push(Sent { tab: t.list[at].id, wish: wish.clone() }) }
     // A question that was called off keeps the window open.
     // Another tab may show meanwhile: it is the one that was asked that counts.
-    if t.closing && t.index_of(t.waiting) is .Some(k) && t.list[k].reader.confirm is .None && t.list[k].reader.after != .Some(.Quit) { t.closing = false }
+    if t.closing && t.index_of(t.waiting) is .Some(k) && t.list[k].reader.confirm is .None && t.list[k].reader.after != .Some(.Quit) {
+        t.closing = false
+        // A window that goes keeps its restart: nothing was called off.
+        let goes = false
+        for s in out { if s.wish == .Quit { goes = true } }
+        if !goes { t.restart = false }
+    }
     out
 }
 
@@ -547,6 +574,22 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             t.modes_at = to
             t.furnish()
             out.push(Sent { tab: id, wish: .ModesAt(to) })
+        }
+        .Update => {
+            t.offer = .Getting
+            t.furnish()
+            out.push(Sent { tab: id, wish: .Update })
+        }
+        // The window closes as it does on Exit, which asks about unsaved work.
+        .Restart => {
+            t.restart = true
+            t.route(mut screen, id, .Exit, mut out)
+        }
+        .UpdateChecks(on) => {
+            t.update_checks = on
+            if !on && !(t.offer is .Installed(_) | .Getting) { t.offer = .Nothing }
+            t.furnish()
+            out.push(Sent { tab: id, wish: .UpdateChecks(on) })
         }
         .OwnTheme { dark } => {
             t.dark = dark

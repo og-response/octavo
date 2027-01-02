@@ -20,6 +20,27 @@ fn folder_in(roaming: str, data: str, home: str, mac: bool) -> Option<str> {
     .Some(if mac { "${support_of(home)}/Octavo" } else { "$home/.local/share/octavo" })
 }
 
+/// Keep whether the user wants later releases to be looked for.
+fn keep_checks(folder: str, on: bool) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/updates", std.bytes.of_str(if on { "on" } else { "off" }))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Unless the user said no, they are.
+fn kept_checks(folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        let path = "$folder/updates"
+        !std.sys.Fs.exists(path)? || !std.text.from_utf8_lossy(std.sys.Fs.read(path)?).eq("off")
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+}
+
 fn kept_path(folder: str, initials: bool) -> str { "$folder/${if initials { "initials" } else { "signature" }}" }
 
 /// Keep `bytes`, or forget what was kept when there are none. False when the

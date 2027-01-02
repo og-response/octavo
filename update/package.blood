@@ -1,0 +1,12 @@
+/// Finds a newer release of Octavo, checks that it is the one that was signed,
+/// and puts it in the place of the programs that run.
+Package {
+    name: "octavo_update"
+    version: "0.0.2"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "crypto", source: .Blood }
+    ]
+}

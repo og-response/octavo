@@ -1,1 +1,8 @@
-Workspace { members: ["engine", "fonts", "export", "cli", "app", "bench", "ovel", "ovel/window"] }
+Workspace {
+    members: ["engine", "fonts", "export", "cli", "app", "bench", "update", "ovel", "ovel/window"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
