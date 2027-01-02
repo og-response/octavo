@@ -23,6 +23,7 @@ fn Reader.edit_rows(r: Reader) -> Vec<Entry> {
         tile_entry(keyed(.Running, .Lines, "Header and footer…", "", true), "Header", FACE_GRAY),
         tile_entry(keyed(.Blank, deed_sign(.Blank), deed_name(.Blank), "", r.deed_can(.Blank)), "Blank page", FACE_ORANGE),
         lit(keyed(.EditText, .Words, "Edit text", "", true), r.mode == .Text),
+        keyed(.Recognize, .Lines, if r.recognizing { "Stop recognizing" } else { "Recognize text" }, "", r.recognizing || !r.changing),
         gap(),
         head(if many { "${pages.len()} pages" } else { "Page ${page + 1}" }),
     ]
