@@ -46,3 +46,21 @@ test "a page is read line by line in order" {
         }
     }
 }
+
+test "a model that cannot read a line makes the page an error" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            // Its answer has four axes where a line's has three.
+            let bad = Model.load("i 0\nn Relu 1 0 1 1\no 1\n", weights([]))?
+            let r = Reader.new(dark_finder()?, bad, "a\n")
+            let page = Photo.new(800, 736)
+            black(mut page, 100, 200, 300, 230)
+            let failed = false
+            try { let _ = r.read(page)? } catch { std.Malformed { at } => { failed = at == 4 } }
+            assert failed
+        } catch {
+            std.Malformed { at } => assert false
+            std.Overflow {} => assert false
+        }
+    }
+}

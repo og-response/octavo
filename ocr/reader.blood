@@ -26,10 +26,15 @@ pub fn Reader.new(move finder: Model, move reader: Model, chars: str) -> Reader 
 
 /// The lines of `page` in reading order.
 pub fn Reader.read(r: Reader, page: Photo) -> Vec<Line> needs { std.tasks.Tasks } fails { std.Malformed } {
+    let strips = lines_of(r.finder, page)?
+    // A page has many lines and each is read on its own, so they share the processors.
+    let said = std.tasks.par_map_dynamic(strips, 1) { s => r.try_line(page, s) }
     let found: Vec<Line> = []
-    for s in lines_of(r.finder, page)? {
-        let (text, sure) = read_line(r.reader, r.chars, page, s)?
+    for i in 0..strips.len() {
+        let (text, sure, wrong) = said[i].clone()
+        if wrong is .Some(at) { fail std.Malformed { at } }
         if text.is_empty() || sure < SURE { continue }
+        let s = strips[i]
         found.push(Line { text, strip: s, area: s.bounds(page.width, page.height), sure })
     }
     let boxes: Vec<octavo.Box> = [line.area for line in found]
@@ -40,4 +45,14 @@ pub fn Reader.read(r: Reader, page: Photo) -> Vec<Line> needs { std.tasks.Tasks 
         out.push(Line { text: found[i].text.clone(), strip: found[i].strip, area: found[i].area, sure: found[i].sure })
     }
     out
+}
+
+/// `read_line` with its failure as a value, which can leave a worker.
+fn Reader.try_line(r: Reader, page: Photo, s: Strip) -> (str, f32, Option<u64>) needs { std.tasks.Tasks } {
+    try {
+        let (text, sure) = read_line(r.reader, r.chars, page, s)?
+        (text, sure, .None)
+    } catch {
+        std.Malformed { at } => ("", 0.0, .Some(at))
+    }
 }
