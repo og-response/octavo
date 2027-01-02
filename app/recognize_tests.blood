@@ -153,6 +153,16 @@ test "the button starts a recognition, then stops it, and changes wait for its e
     assert !r.recognizing && r.wishes == [.Undo]
 }
 
+test "the button is in the Edit card too" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.show_tool(mut h, .Some(.Edit))
+    r.settle(mut h)
+    r.wishes.clear()
+    assert r.press_text(mut h, "Recognize text")
+    assert r.wishes == [.Recognize]
+}
+
 test "a recognition that cannot start frees the window" {
     let h = small_window()
     let r = reading(mut h, 2)
