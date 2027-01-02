@@ -1,0 +1,103 @@
+namespace octavo
+
+fn piece(x0: i32, y0: i32, x1: i32, y1: i32) -> Box { Box { x0, y0, x1, y1 } }
+
+/// `n` lines of text, one under the other, from `x0` to `x1`.
+fn add_column(mut page: Vec<Box>, x0: i32, x1: i32, y: i32, n: i32) {
+    for k in 0..n { page.push(piece(x0, y + 30 * k, x1, y + 30 * k + 20)) }
+}
+
+/// `page` is written in reading order. Is it found when the boxes come mixed?
+fn reads_back(page: [Box], order: [Box] -> Vec<u64>) -> bool {
+    let n = page.len()
+    let mixed: Vec<Box> = []
+    let from: Vec<u64> = []
+    // 7919 is a prime, so this takes every place exactly once.
+    for k in 0..n {
+        let i = (k * 7919 + 3) % n
+        mixed.push(page[i])
+        from.push(i)
+    }
+    let got = order(mixed)
+    if got.len() != n { return false }
+    for k in 0..n { if from[got[k]] != k { return false } }
+    true
+}
+
+fn in_text(page: [Box]) -> bool { reads_back(page, |b: [Box]| reading_order(b)) }
+
+fn in_cells(page: [Box], xs: [i32], ys: [i32]) -> bool { reads_back(page, |b: [Box]| cell_order(b, xs, ys)) }
+
+test "nothing has no order" {
+    assert reading_order([]).is_empty()
+    assert cell_order([], [1], [1]).is_empty()
+}
+
+test "one column goes down, and pieces of a line go left to right" {
+    let page: Vec<Box> = []
+    add_column(mut page, 0, 600, 0, 12)
+    assert in_text(page)
+    assert in_text([piece(0, 0, 90, 20), piece(100, 2, 200, 22), piece(0, 30, 200, 50)])
+}
+
+test "two columns are read one after the other" {
+    let page: Vec<Box> = []
+    add_column(mut page, 0, 280, 0, 10)
+    add_column(mut page, 320, 600, 0, 10)
+    assert in_text(page)
+}
+
+test "a title across the page comes before both columns" {
+    let page: Vec<Box> = [piece(50, 0, 550, 40)]
+    add_column(mut page, 0, 280, 60, 10)
+    add_column(mut page, 320, 600, 60, 10)
+    assert in_text(page)
+}
+
+test "a heading in the middle ends the columns above it" {
+    let page: Vec<Box> = []
+    add_column(mut page, 0, 280, 0, 6)
+    add_column(mut page, 320, 600, 0, 6)
+    page.push(piece(60, 200, 540, 230))
+    add_column(mut page, 0, 280, 250, 6)
+    add_column(mut page, 320, 600, 250, 6)
+    assert in_text(page)
+}
+
+test "a table without lines is read row by row" {
+    let page: Vec<Box> = []
+    for r in 0i32..5 {
+        let y = 100 * r
+        page.push(piece(0, y, 30, y + 20))
+        page.push(piece(60, y, 260, y + 20))
+        page.push(piece(60, y + 30, 260, y + 50))
+        page.push(piece(300, y, 400, y + 20))
+        page.push(piece(440, y, 600, y + 20))
+    }
+    assert in_text(page)
+}
+
+test "a cell is finished before the next one" {
+    let page: Vec<Box> = []
+    for r in 0i32..3 {
+        let y = 100 + 100 * r
+        page.push(piece(20, y, 40, y + 20))
+        page.push(piece(120, y, 300, y + 20))
+        page.push(piece(120, y + 30, 300, y + 50))
+        page.push(piece(420, y, 600, y + 20))
+    }
+    assert in_cells(page, [10, 100, 400, 700], [90, 190, 290, 390])
+}
+
+test "a row line that the scan lost is made up from the first column" {
+    let page = [piece(20, 100, 40, 120), piece(120, 100, 300, 120), piece(120, 130, 300, 150), piece(20, 200, 40, 220), piece(120, 200, 300, 220)]
+    assert in_cells(page, [10, 100, 400], [90, 300])
+}
+
+test "a long text in the first column stays one row" {
+    let page = [
+        piece(20, 100, 90, 120), piece(20, 124, 90, 144), piece(20, 148, 90, 168), piece(20, 172, 90, 192),
+        piece(120, 100, 300, 120), piece(120, 172, 300, 192),
+    ]
+    assert in_cells(page, [10, 100, 400], [90, 300])
+}

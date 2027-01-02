@@ -1,0 +1,52 @@
+namespace octavo
+
+const WIDE: u64 = 400
+const HIGH: u64 = 300
+
+fn blank_sheet() -> Vec<u8> { Vec.filled(WIDE * HIGH, 255u8) }
+
+fn blacken(mut page: Vec<u8>, x0: u64, y0: u64, x1: u64, y1: u64) {
+    for y in y0..y1 { for x in x0..x1 { page[y * WIDE + x] = 0 } }
+}
+
+/// Lines at these places, two dots thick, from the first to the last of the others.
+fn lined_page(xs: [u64], ys: [u64]) -> Vec<u8> {
+    let page = blank_sheet()
+    for x in xs { blacken(mut page, x, ys[0], x + 2, ys[ys.len() - 1] + 2) }
+    for y in ys { blacken(mut page, xs[0], y, xs[xs.len() - 1] + 2, y + 2) }
+    page
+}
+
+fn lines_near(got: [i32], want: [i32]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if (got[i] - want[i]).abs() > 3 { return false } }
+    true
+}
+
+test "the lines of a drawn table are found" {
+    let r = Rules.find(lined_page([20, 80, 220, 360], [30, 100, 170, 240]), WIDE, HIGH)
+    assert lines_near(r.xs, [20, 80, 220, 360])
+    assert lines_near(r.ys, [30, 100, 170, 240])
+    assert r.is_table()
+}
+
+test "a line with small gaps is still one line" {
+    let page = lined_page([20, 200, 360], [30, 150, 270])
+    for y in 30u64..270 { if y % 50 == 0 { for x in 200u64..202 { page[y * WIDE + x] = 255 } } }
+    assert lines_near(Rules.find(page, WIDE, HIGH).xs, [20, 200, 360])
+}
+
+test "short strokes of letters are not lines" {
+    let page = blank_sheet()
+    for row in 0u64..6 {
+        for k in 0u64..20 { blacken(mut page, 20 + 18 * k, 20 + 45 * row, 23 + 18 * k, 38 + 45 * row) }
+    }
+    let r = Rules.find(page, WIDE, HIGH)
+    assert r.xs.is_empty() && r.ys.is_empty()
+    assert !r.is_table()
+}
+
+test "a page without dots, or with too few, has no lines" {
+    assert !Rules.find([], 0, 0).is_table()
+    assert Rules.find([0u8, 0u8], WIDE, HIGH).xs.is_empty()
+}

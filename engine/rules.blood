@@ -1,0 +1,108 @@
+/// Find the ruling lines of a table on a scanned page.
+namespace octavo
+
+/// Where the lines of a page are: `xs` of the upright ones and `ys` of the level ones.
+pub struct Rules {
+    pub xs: Vec<i32>
+    pub ys: Vec<i32>
+}
+
+/// Three lines each way make at least a two by two table.
+pub fn Rules.is_table(r: Rules) -> bool { r.xs.len() >= 3 && r.ys.len() >= 3 }
+
+/// How far around a dot its surroundings are looked at, to each side.
+const AROUND: u64 = 15
+/// How much darker than its surroundings ink is.
+const DARKER: u64 = 12
+
+/// The ruling lines of a gray page of `width` times `height` dots, 0 being black.
+pub fn Rules.find(gray: [u8], width: u64, height: u64) -> Rules {
+    if width == 0 || height == 0 || gray.len() < width * height { return Rules { xs: [], ys: [] } }
+    let ink = ink_of(gray, width, height)
+    // Thicken before looking for long runs, so a leaning or broken line survives.
+    let upright = grown(ink, width, height, 1, 2)
+    let level = grown(ink, width, height, 2, 1)
+    let per_column = Vec.filled(width, 0u64)
+    let run = std.num.max(height / 12, 40)
+    for x in 0..width {
+        let from: u64 = 0
+        for y in 0..(height + 1) {
+            if y < height && upright[y * width + x] { continue }
+            if y - from >= run { per_column[x] += y - from }
+            from = y + 1
+        }
+    }
+    let per_row = Vec.filled(height, 0u64)
+    let run = std.num.max(width / 12, 40)
+    for y in 0..height {
+        let from: u64 = 0
+        for x in 0..(width + 1) {
+            if x < width && level[y * width + x] { continue }
+            if x - from >= run { per_row[y] += x - from }
+            from = x + 1
+        }
+    }
+    Rules { xs: peaks(per_column, height / 4), ys: peaks(per_row, width * 2 / 5) }
+}
+
+/// Which dots are darker than the mean of the square around them.
+fn ink_of(gray: [u8], width: u64, height: u64) -> Vec<bool> {
+    // `sums[y][x]` is the total of all dots above and left of (x, y).
+    let w = width + 1
+    let sums = Vec.filled(w * (height + 1), 0u64)
+    for y in 0..height {
+        let row: u64 = 0
+        for x in 0..width {
+            row += gray[y * width + x].to_u64()
+            sums[(y + 1) * w + x + 1] = sums[y * w + x + 1] + row
+        }
+    }
+    let ink = Vec.filled(width * height, false)
+    for y in 0..height {
+        let top = if y > AROUND { y - AROUND } else { 0 }
+        let bottom = std.num.min(y + AROUND + 1, height)
+        for x in 0..width {
+            let left = if x > AROUND { x - AROUND } else { 0 }
+            let right = std.num.min(x + AROUND + 1, width)
+            let total = sums[bottom * w + right] + sums[top * w + left] - sums[top * w + right] - sums[bottom * w + left]
+            let dots = (bottom - top) * (right - left)
+            ink[y * width + x] = (gray[y * width + x].to_u64() + DARKER) * dots < total
+        }
+    }
+    ink
+}
+
+/// Every dot of ink spread `dx` dots to each side and `dy` up and down.
+fn grown(ink: [bool], width: u64, height: u64, dx: u64, dy: u64) -> Vec<bool> {
+    let out = Vec.filled(width * height, false)
+    for y in 0..height {
+        for x in 0..width {
+            if !ink[y * width + x] { continue }
+            for j in (if y > dy { y - dy } else { 0 })..std.num.min(y + dy + 1, height) {
+                for i in (if x > dx { x - dx } else { 0 })..std.num.min(x + dx + 1, width) { out[j * width + i] = true }
+            }
+        }
+    }
+    out
+}
+
+/// The middle of each group of places that reach `least`; places up to six
+/// apart are one line.
+fn peaks(counts: [u64], least: u64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let first: u64 = 0
+    let last: u64 = 0
+    let any = false
+    for i in 0..counts.len() {
+        if counts[i] < least || counts[i] == 0 { continue }
+        if any && i - last > 6 {
+            out.push(((first + last) / 2).to_i32())
+            first = i
+        }
+        if !any { first = i }
+        last = i
+        any = true
+    }
+    if any { out.push(((first + last) / 2).to_i32()) }
+    out
+}

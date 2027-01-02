@@ -1,0 +1,224 @@
+/// The order in which the pieces of a scanned page are read: lines, columns and
+/// tables. Each piece is a box around some words.
+namespace octavo
+
+/// The places of `boxes` as a person reads them.
+pub fn reading_order(boxes: [Box]) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..boxes.len() { all.push(i) }
+    let out: Vec<u64> = []
+    read_region(boxes, all, mut out)
+    out
+}
+
+/// The order in a ruled table whose upright lines are at `xs` and level lines
+/// at `ys`: row by row, and each cell to its end before the next.
+pub fn cell_order(boxes: [Box], xs: [i32], ys: [i32]) -> Vec<u64> {
+    let first = xs.len()
+    for b in boxes { first = std.num.min(first, column_of(b, xs)) }
+    let cuts = ys.to_vec()
+    let starts: Vec<u64> = []
+    for i in 0..boxes.len() { if column_of(boxes[i], xs) == first { starts.push(i) } }
+    starts.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
+    // Scans often lose the thin line between two rows, so a piece in the first
+    // column begins a row too, unless it only goes on from the piece above it.
+    let above: Option<i32> = .None
+    for i in starts {
+        let b = boxes[i]
+        let height = b.y1 - b.y0
+        let top = b.y0 - height * 2 / 5
+        let goes_on = if above is .Some(end) { b.y0 - end < height * 4 / 5 } else { false }
+        above = .Some(b.y1)
+        if goes_on { continue }
+        let lined = false
+        for y in cuts { if (top - y).abs() <= height * 3 / 2 { lined = true } }
+        if !lined { cuts.push(top) }
+    }
+    let keys: Vec<(u64, u64)> = []
+    for b in boxes {
+        let row: u64 = 0
+        for y in cuts { if b.y0 + b.y1 > 2 * y { row += 1 } }
+        keys.push((row, column_of(b, xs)))
+    }
+    let sorted: Vec<u64> = []
+    for i in 0..boxes.len() { sorted.push(i) }
+    sorted.sort_by { a, b => keys[a].cmp(keys[b]) }
+    let out: Vec<u64> = []
+    let cell: Vec<u64> = []
+    for i in sorted {
+        if !cell.is_empty() && keys[cell[0]] != keys[i] {
+            take_lines(boxes, cell, mut out)
+            cell = []
+        }
+        cell.push(i)
+    }
+    take_lines(boxes, cell, mut out)
+    out
+}
+
+/// How many upright lines are left of the middle of `b`.
+fn column_of(b: Box, xs: [i32]) -> u64 {
+    let n: u64 = 0
+    for x in xs { if b.x0 + b.x1 > 2 * x { n += 1 } }
+    n
+}
+
+/// Top to bottom, and left to right for the boxes that share a line.
+fn take_lines(boxes: [Box], idx: [u64], mut out: Vec<u64>) {
+    let sorted = idx.to_vec()
+    sorted.sort_by { a, b => (boxes[a].y0 + boxes[a].y1).cmp(boxes[b].y0 + boxes[b].y1) }
+    let line: Vec<u64> = []
+    let bottom = 0
+    for i in sorted {
+        if !line.is_empty() && boxes[i].y0 + boxes[i].y1 >= 2 * bottom {
+            take_line(boxes, line, mut out)
+            line = []
+        }
+        if line.is_empty() { bottom = boxes[i].y1 }
+        line.push(i)
+    }
+    take_line(boxes, line, mut out)
+}
+
+fn take_line(boxes: [Box], line: [u64], mut out: Vec<u64>) {
+    let sorted = line.to_vec()
+    sorted.sort_by { a, b => boxes[a].x0.cmp(boxes[b].x0) }
+    for i in sorted { out.push(i) }
+}
+
+/// An upright strip that hardly any box crosses, with text on both sides.
+@derive(Copy, Eq, Show)
+struct Gutter {
+    x: i32
+    crossed: u64
+}
+
+/// The box around the boxes of `idx`, which is not empty.
+fn bounds_of(boxes: [Box], idx: [u64]) -> Box {
+    let all = boxes[idx[0]]
+    for i in idx {
+        let b = boxes[i]
+        all = Box { x0: std.num.min(all.x0, b.x0), y0: std.num.min(all.y0, b.y0), x1: std.num.max(all.x1, b.x1), y1: std.num.max(all.y1, b.y1) }
+    }
+    all
+}
+
+fn median_height(boxes: [Box], idx: [u64]) -> i32 {
+    let heights: Vec<i32> = []
+    for i in idx { heights.push(boxes[i].y1 - boxes[i].y0) }
+    heights.sort()
+    heights[heights.len() / 2]
+}
+
+/// The boxes left of `x`, right of it, and across it.
+fn split(boxes: [Box], idx: [u64], x: i32) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    let left: Vec<u64> = []
+    let right: Vec<u64> = []
+    let across: Vec<u64> = []
+    for i in idx {
+        if boxes[i].x1 <= x {
+            left.push(i)
+        } else if boxes[i].x0 >= x {
+            right.push(i)
+        } else {
+            across.push(i)
+        }
+    }
+    (move left, move right, move across)
+}
+
+fn gutters(boxes: [Box], idx: [u64], height: i32) -> Vec<Gutter> {
+    let all = bounds_of(boxes, idx)
+    let margin = (all.x1 - all.x0) * 3 / 100
+    let step = std.num.max(height / 4, 1)
+    let allowed = std.num.max(idx.len() * 12 / 100, 1)
+    let found: Vec<Gutter> = []
+    let run: Vec<Gutter> = []
+    let x = all.x0 + margin
+    while x < all.x1 - margin {
+        let (left, right, across) = split(boxes, idx, x)
+        let holds = across.len() <= allowed && left.len() >= 4 && right.len() >= 4
+        if holds {
+            let a = bounds_of(boxes, left)
+            let b = bounds_of(boxes, right)
+            // The two sides stand next to each other, not one under the other.
+            let shared = std.num.min(a.y1, b.y1) - std.num.max(a.y0, b.y0)
+            holds = 2 * shared >= std.num.min(a.y1 - a.y0, b.y1 - b.y0)
+        }
+        if holds {
+            run.push(Gutter { x, crossed: across.len() })
+        } else {
+            best_of(run, mut found)
+            run = []
+        }
+        x += step
+    }
+    best_of(run, mut found)
+    found
+}
+
+/// The middle of the least crossed places of a strip.
+fn best_of(run: [Gutter], mut found: Vec<Gutter>) {
+    if run.is_empty() { return }
+    let least = run[0].crossed
+    for g in run { least = std.num.min(least, g.crossed) }
+    let best: Vec<Gutter> = []
+    for g in run { if g.crossed == least { best.push(g) } }
+    found.push(best[best.len() / 2])
+}
+
+/// Put the boxes of `idx` at the end of `out` in reading order.
+fn read_region(boxes: [Box], idx: [u64], mut out: Vec<u64>) {
+    if idx.len() < 8 { return take_lines(boxes, idx, mut out) }
+    let found = gutters(boxes, idx, median_height(boxes, idx))
+    if found.is_empty() { return take_lines(boxes, idx, mut out) }
+    // Three strips or more make four columns: a table without lines.
+    if found.len() >= 3 {
+        let xs: Vec<i32> = [g.x for g in found]
+        let height = median_height(boxes, idx)
+        return rows_of(boxes, idx, xs, height, mut out)
+    }
+    let all = bounds_of(boxes, idx)
+    let middle = all.x0 + (all.x1 - all.x0) / 2
+    let gutter = found[0]
+    for g in found {
+        if g.crossed < gutter.crossed || (g.crossed == gutter.crossed && (g.x - middle).abs() < (gutter.x - middle).abs()) { gutter = g }
+    }
+    let (left, right, across) = split(boxes, idx, gutter.x)
+    across.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
+    // What crosses the strip, such as a title, ends the columns above it.
+    let taken_left: u64 = 0
+    let taken_right: u64 = 0
+    left.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
+    right.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
+    for a in across {
+        let to_left = taken_left
+        while to_left < left.len() && boxes[left[to_left]].y0 < boxes[a].y0 { to_left += 1 }
+        let to_right = taken_right
+        while to_right < right.len() && boxes[right[to_right]].y0 < boxes[a].y0 { to_right += 1 }
+        if to_left > taken_left { read_region(boxes, left[taken_left..to_left], mut out) }
+        if to_right > taken_right { read_region(boxes, right[taken_right..to_right], mut out) }
+        out.push(a)
+        taken_left = to_left
+        taken_right = to_right
+    }
+    if taken_left < left.len() { read_region(boxes, left[taken_left..], mut out) }
+    if taken_right < right.len() { read_region(boxes, right[taken_right..], mut out) }
+}
+
+/// A table without lines: a row begins at each box of the first column.
+fn rows_of(boxes: [Box], idx: [u64], xs: [i32], height: i32, mut out: Vec<u64>) {
+    let starts: Vec<i32> = []
+    for i in idx { if column_of(boxes[i], xs) == 0 { starts.push(boxes[i].y0) } }
+    let keys: Vec<(u64, u64, i32, i32)> = []
+    for i in idx {
+        let b = boxes[i]
+        let row: u64 = 0
+        for y in starts { if 2 * y <= b.y0 + b.y1 + height { row += 1 } }
+        keys.push((row, column_of(b, xs), b.y0, b.x0))
+    }
+    let sorted: Vec<u64> = []
+    for k in 0..idx.len() { sorted.push(k) }
+    sorted.sort_by { a, b => keys[a].cmp(keys[b]) }
+    for k in sorted { out.push(idx[k]) }
+}
