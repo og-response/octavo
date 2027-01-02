@@ -638,6 +638,7 @@ fn Editor.pixel_object(mut e: Editor, width: u32, height: u32, rgba: [u8]) -> u3
 /// A line of text that is there to be found and copied, and not to be seen:
 /// what a scanned page says, laid over the place where it says it. Places are
 /// in points of the page as the user sees it.
+@derive(Eq, Show)
 pub struct HiddenLine {
     pub text: str
     /// Where its baseline starts.
@@ -669,20 +670,25 @@ fn Editor.add_hidden_text_now(mut e: Editor, i: u64, lines: [HiddenLine]) needs 
     }
     if bytes > MAX_TEXT { fail refused("the text is too long") }
     if words.is_empty() { return }
-    let font = e.font_for(words, Face { family: .Sans, bold: false, italic: false })?
+    let face = Face { family: .Sans, bold: false, italic: false }
+    // A letter that no font of the computer has is put as "?": what else was
+    // read is not to be lost with it.
+    let shown = writable(words, face).0
+    let font = e.font_for(shown, face)?
     let resources: Vec<Named> = [e.page_font(i, font)]
     let out = std.bytes.Bytes.new()
     // Mode 3 draws neither the inside nor the outline of a letter.
     out.push_str("BT\n3 Tr\n")
-    for line in lines {
-        let natural = e.width_of(font, line.text) * line.size
+    for k in 0..lines.len() {
+        let line = lines[k].clone()
+        let natural = e.width_of(font, shown[k]) * line.size
         if natural <= 0.0 { continue }
         out.push_str("/${resources[0].name} ")
         push_op(mut out, [line.size], "Tf")
         // Stretched to the length of the line, so a selection covers the words.
         push_op(mut out, [100.0 * line.length / natural], "Tz")
         push_op(mut out, [line.ux, line.uy, line.uy, -line.ux, line.x, line.y], "Tm")
-        e.push_shown(mut out, font, line.text)?
+        e.push_shown(mut out, font, shown[k])?
     }
     out.push_str("ET\n")
     e.append_content(i, out.view_of(), move resources, false)?
