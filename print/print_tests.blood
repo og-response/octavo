@@ -102,3 +102,23 @@ test "a sheet sent to a printer comes out as it was drawn" {
         }
     }
 }
+
+test "a job that is thrown away leaves no pages behind" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-print")?
+        defer tmp.close_quiet()
+        let file = "${tmp.path()}/out.pdf"
+        provide { Native } {
+            if Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32 {
+                provide { Printer.System } {
+                    Printer.choose(TO_PDF, 1)
+                    assert Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32
+                    let .Some(_) = Printer.begin("Octavo test") else { assert false; return }
+                    let _ = Printer.end(false)
+                    let data: Vec<u8> = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => [] }
+                    assert data.len() == 0 || !std.text.from_utf8_lossy(data).contains("/Type /Page")
+                }
+            }
+        }
+    }
+}

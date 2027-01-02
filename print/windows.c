@@ -182,3 +182,14 @@ int32_t octavo_print_end(int32_t done) {
     job = NULL;
     return ok;
 }
+
+// The dialog of the system asks for the printer and the copies itself.
+int32_t octavo_print_default(uint8_t *out, size_t out_len) {
+    (void)out; (void)out_len;
+    return 0;
+}
+
+int32_t octavo_print_choose(const uint8_t *name, size_t name_len, uint32_t copies) {
+    (void)name; (void)name_len; (void)copies;
+    return 1;
+}

@@ -15,11 +15,11 @@ Package {
             libs: ["comdlg32", "gdi32", "ole32", "user32", "winspool"]
         }
         linux: Link {
-            c_sources: ["stub.c"]
-            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+            c_sources: ["cups.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-D_DEFAULT_SOURCE"]
         }
         macos: Link {
-            c_sources: ["stub.c"]
+            c_sources: ["cups.c"]
             c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
         }
     } }
