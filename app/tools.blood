@@ -386,7 +386,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             keyed(.Organize, .Pictures, "Organize pages", "", true),
             keyed(.Find, .Lines, "Find text", "Ctrl+F", true),
             keyed(.Recognize, .Scan, if r.recognizing { "Stop recognizing" } else { "Recognize text" }, "", r.recognizing || !r.changing),
-            keyed(.Print, .Printer, if r.printing { "Stop printing" } else { "Print…" }, "Ctrl+P", r.printing || !r.changing),
+            keyed(.Print, .Printer, if r.printing { "Stop printing" } else { "Print…" }, "Ctrl+P", !r.asking_printer && (r.printing || !r.changing)),
             keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
             keyed(.SaveAs, .Document, "Save as…", "", true),
         ]

@@ -22,6 +22,7 @@ fn Reader.dispatch(mut r: Reader, move wish: Wish) {
         r.recognizing = true
         r.flying = .Some(.Hidden([]))
     } else if wish is .Print { .. } | .PrintOn { .. } {
+        r.asking_printer = wish is .Print { .. }
         // The document stays as it is until the last sheet is out.
         r.changing = true
         r.printing = true
@@ -255,7 +256,7 @@ fn Reader.proceed(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         }
         return
     }
-    if r.saving || r.exporting { return }
+    if r.saving || r.exporting || r.printing { return }
     // A text typed since "Don't save" is a change too, and calls off what waited.
     if r.discard {
         r.end_writing(mut host, true)

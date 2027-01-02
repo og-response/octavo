@@ -198,6 +198,8 @@ struct Reader {
     recognizing: bool = false
     /// Pages are on their way to a printer.
     printing: bool = false
+    /// The printer is being asked for: there is no job to stop yet.
+    asking_printer: bool = false
     saving: bool
     /// The version that the pictures are of.
     stamp: u64
@@ -748,7 +750,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.not_printed(mut host, .None)
             r.open_dialog(mut host, .Print { printer: printer.clone() })
         }
-        .Printing { done, total } => r.say(.Busy, "Printing page ${done + 1} of $total…", .None)
+        .Printing { done, total } => {
+            r.asking_printer = false
+            r.say(.Busy, "Printing page ${done + 1} of $total…", .None)
+        }
         .Printed { sheets, stopped } => {
             r.say(.Done, printed_words(sheets, stopped), .None)
             r.not_printed(mut host, .None)
@@ -770,6 +775,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         .Refused(reason) => {
             r.recognizing = false
             r.printing = false
+            r.asking_printer = false
             let typed: Option<Change> = if r.changing { r.flying.clone() } else { .None }
             r.changing = false
             r.after = .None

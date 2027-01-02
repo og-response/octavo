@@ -60,7 +60,7 @@ test "the chosen pages go to the printer in their order" {
     provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
         let w = Worker.new()
         w.with_two_pages()
-        assert w.take(.Print { pages: [1, 0], title: "two.pdf", to: .None }) is .None
+        assert w.take(.Print { pages: [1, 0], title: "two.pdf", to: .None }) is .Some(.Printing { done: 0, total: 2 })
         let told = w.print_all()
         assert told[told.len() - 1] is .Printed { sheets: 2, stopped: false }
         assert told.len() == 3
@@ -250,4 +250,56 @@ test "the printer that the window asked for is chosen before the job starts" {
         let _ = w.print_all()
         assert calls().starts_with("choose office x2\nbegin two.pdf\n")
     }
+}
+
+test "Ctrl+P does nothing more while the printer is being asked for" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.asking_printer
+    r.wishes.clear()
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes.is_empty()
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    assert !r.asking_printer
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes == [.StopPrinting]
+}
+
+test "printing is not a change, and closing waits for it" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    assert !r.unsaved() && r.holds_work()
+    r.wishes.clear()
+    r.ask_close(mut h)
+    assert r.confirm is .None && r.wishes.is_empty()
+    assert r.notice is .Some(said) && said.text == "Closing when this is printed…"
+    r.hear(mut h, .Printed { sheets: 3, stopped: false })
+    assert r.wishes.contains(.Quit)
+}
+
+test "a second request to close gives up the job" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    r.wishes.clear()
+    r.ask_close(mut h)
+    r.ask_close(mut h)
+    assert r.wishes == [.Quit]
+}
+
+test "a second document cannot be printed while one is" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let first = s.key('p', ovel.input.MOD_CTRL)
+    assert [x.wish.clone() for x in first].contains(.Print { count: 3, at: 0 })
+    s.opened("b.pdf", 2)
+    let second = s.key('p', ovel.input.MOD_CTRL)
+    assert ![x.wish.clone() for x in second].contains(.Print { count: 2, at: 0 })
+    let b = s.t.at
+    assert !s.t.list[b].reader.printing && !s.t.list[b].reader.asking_printer
+    assert s.t.list[b].reader.notice is .Some(said) && said.text == "Another document is being printed."
 }

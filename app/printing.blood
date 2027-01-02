@@ -124,7 +124,7 @@ fn Desks.prints_next(d: Desks) -> bool {
 
 /// Ctrl+P and the rows: ask for a job, or stop the one that runs.
 fn Reader.print(mut r: Reader, mut host: ovel.host.HeadlessHost) {
-    if !r.has_pages() { return }
+    if !r.has_pages() || r.asking_printer { return }
     if r.printing { return r.wishes.push(.StopPrinting) }
     if r.changing { return }
     r.end_writing(mut host, true)
@@ -135,11 +135,18 @@ fn Reader.print(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 /// The dialog of the system was left without printing, or could not be shown.
 fn Reader.not_printed(mut r: Reader, mut host: ovel.host.HeadlessHost, why: Option<str>) {
     r.printing = false
+    r.asking_printer = false
     r.changing = false
     r.flying = .None
     if why is .Some(reason) { r.say(.Bad, reason, .None) }
     r.drain()
     r.proceed(mut host)
+}
+
+/// One job at a time, whichever document it is of.
+fn Tabs.prints_elsewhere(t: Tabs, id: u64) -> bool {
+    for i in 0..t.list.len() { if t.list[i].id != id && t.list[i].reader.printing { return true } }
+    false
 }
 
 /// End the job at the next step.

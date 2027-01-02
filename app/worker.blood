@@ -232,7 +232,8 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .StopRecognizing => w.stop_recognizing()
         .Print { pages, title, to } => {
             w.start_printing([p for p in pages], title, to.clone())
-            .None
+            // The job is here: the window may stop it from now on.
+            .Some(.Printing { done: 0, total: pages.len() })
         }
         .StopPrinting => {
             w.stop_printing()
