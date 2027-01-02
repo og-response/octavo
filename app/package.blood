@@ -1,7 +1,7 @@
 /// The window: opens a PDF and shows its pages.
 Package {
     name: "octavo_app"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "octavo_app.main"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
