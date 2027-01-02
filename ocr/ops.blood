@@ -1,0 +1,274 @@
+/// The other operations the models are made of.
+namespace octavo_ocr
+
+fn strides(shape: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(shape.len(), 1)
+    let i = shape.len()
+    let step: u64 = 1
+    while i > 0 {
+        i -= 1
+        out[i] = step
+        step *= shape[i]
+    }
+    out
+}
+
+/// For each element of `out`, where it is in `shape`, which broadcasts to it.
+fn places(shape: [u64], out: [u64]) -> Vec<u64> {
+    let own = strides(shape)
+    let skip = out.len() - shape.len()
+    let list: Vec<u64> = [0]
+    for axis in 0..out.len() {
+        let step: u64 = if axis < skip || shape[axis - skip] == 1 { 0 } else { own[axis - skip] }
+        let next: Vec<u64> = Vec.with_capacity(list.len() * out[axis])
+        for base in list { for i in 0..out[axis] { next.push(base + i * step) } }
+        list = next
+    }
+    list
+}
+
+pub fn broadcast(a: [u64], b: [u64]) -> Vec<u64> {
+    let n = std.num.max(a.len(), b.len())
+    let out: Vec<u64> = []
+    for i in 0..n {
+        let x = if i + a.len() >= n { a[i + a.len() - n] } else { 1 }
+        let y = if i + b.len() >= n { b[i + b.len() - n] } else { 1 }
+        out.push(if x == 1 { y } else { x })
+    }
+    out
+}
+
+/// `f` of each pair of numbers, the smaller tensor repeated over the larger.
+pub fn combine(a: Tensor, b: Tensor, f: (f32, f32) -> f32) -> Tensor {
+    let shape = broadcast(a.shape, b.shape)
+    let out = Tensor.zeros(shape.clone())
+    if a.data.len() == out.data.len() && b.data.len() == out.data.len() {
+        for i in 0..out.data.len() { out.data[i] = f(a.data[i], b.data[i]) }
+        return out
+    }
+    if a.data.len() == out.data.len() && b.data.len() == 1 {
+        let y = b.data[0]
+        for i in 0..out.data.len() { out.data[i] = f(a.data[i], y) }
+        return out
+    }
+    let x = places(a.shape, shape)
+    let y = places(b.shape, shape)
+    for i in 0..out.data.len() { out.data[i] = f(a.data[x[i]], b.data[y[i]]) }
+    out
+}
+
+/// a*k + b over a run of `data`, eight at a time.
+fn affine(mut data: [f32], from: u64, len: u64, k: f32, b: f32) {
+    let wk = std.simd.f32x8.splat(k)
+    let wb = std.simd.f32x8.splat(b)
+    let i = from
+    while i + 8 <= from + len {
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wk, std.simd.f32x8.load_slice(data, i), wb), mut data, i)
+        i += 8
+    }
+    for j in i..from + len { data[j] = data[j] * k + b }
+}
+
+/// Add or multiply where `b` holds one number for the whole of `a`, or one for
+/// each channel: the fast way for the two cases the models are full of.
+pub fn by_channel(a: Tensor, b: Tensor, times: bool) -> Option<Tensor> {
+    let one = b.data.len() == 1 && b.shape.len() <= a.shape.len()
+    let channels = a.shape.len() == 4 && b.shape.len() == 4 && b.data.len() == a.shape[1] && b.shape[1] == a.shape[1]
+    if !one && !channels { return .None }
+    let out = a.duplicate()
+    let run = out.data.len() / b.data.len()
+    for c in 0..b.data.len() {
+        let y = b.data[c]
+        affine(mut out.data, c * run, run, if times { y } else { 1.0 }, if times { 0.0 } else { y })
+    }
+    .Some(out)
+}
+
+pub fn each(a: Tensor, f: f32 -> f32) -> Tensor {
+    let out = a.duplicate()
+    for i in 0..out.data.len() { out.data[i] = f(out.data[i]) }
+    out
+}
+
+pub fn matmul(a: Tensor, b: Tensor) -> Tensor needs { std.tasks.Tasks } {
+    let (m, k) = (a.shape[a.shape.len() - 2], a.shape[a.shape.len() - 1])
+    let n = b.shape[b.shape.len() - 1]
+    // A matrix of weights multiplies every row of `a` at once.
+    if b.shape.len() == 2 {
+        let rows = a.data.len() / k
+        let shape = a.shape.clone()
+        shape[shape.len() - 1] = n
+        let out = Tensor.zeros(shape)
+        gemm(a.data, 0, b.data, 0, mut out.data, 0, rows, k, n)
+        return out
+    }
+    let lead_a = a.shape[0..a.shape.len() - 2].to_vec()
+    let lead_b = b.shape[0..b.shape.len() - 2].to_vec()
+    let head = broadcast(lead_a, lead_b)
+    let x = places(lead_a, head)
+    let y = places(lead_b, head)
+    let shape = head.clone()
+    shape.push(m)
+    shape.push(n)
+    let out = Tensor.zeros(shape)
+    for i in 0..count(head) { gemm(a.data, x[i] * m * k, b.data, y[i] * k * n, mut out.data, i * m * n, m, k, n) }
+    out
+}
+
+pub fn transpose(a: Tensor, perm: [u64]) -> Tensor {
+    let own = strides(a.shape)
+    let shape: Vec<u64> = [a.shape[p] for p in perm]
+    let list: Vec<u64> = [0]
+    for axis in 0..shape.len() {
+        let step = own[perm[axis]]
+        let next: Vec<u64> = Vec.with_capacity(list.len() * shape[axis])
+        for base in list { for i in 0..shape[axis] { next.push(base + i * step) } }
+        list = next
+    }
+    let data: Vec<f32> = [a.data[at] for at in list]
+    Tensor { shape, data }
+}
+
+/// (before, length, after) of one axis.
+fn split_at(shape: [u64], axis: u64) -> (u64, u64, u64) {
+    let before: u64 = 1
+    let after: u64 = 1
+    for i in 0..axis { before *= shape[i] }
+    for i in axis + 1..shape.len() { after *= shape[i] }
+    (before, shape[axis], after)
+}
+
+/// Put `b` after `a` along `axis`.
+pub fn join(a: Tensor, b: Tensor, axis: u64) -> Tensor {
+    let shape = a.shape.clone()
+    shape[axis] += b.shape[axis]
+    let (before, _, _) = split_at(a.shape, axis)
+    let data: Vec<f32> = Vec.with_capacity(a.data.len() + b.data.len())
+    let (one, other) = (a.data.len() / before, b.data.len() / before)
+    for k in 0..before {
+        for i in k * one..(k + 1) * one { data.push(a.data[i]) }
+        for i in k * other..(k + 1) * other { data.push(b.data[i]) }
+    }
+    Tensor { shape, data }
+}
+
+/// The places `from`, `from + step` and on below `to` of one axis. Places
+/// below zero count from the end.
+pub fn slice(a: Tensor, axis: u64, from: f32, to: f32, step: u64) -> Tensor {
+    let (before, len, after) = split_at(a.shape, axis)
+    let size = len.to_f32()
+    let start = if from < 0.0 { from + size } else { from }
+    let stop = if to < 0.0 { to + size } else { to }
+    let first = if start < 0.0 { 0.0 } else if start > size { size } else { start }
+    let past = if stop < first { first } else if stop > size { size } else { stop }
+    let keep: Vec<u64> = []
+    let i = first.to_u64()
+    while i < past.to_u64() {
+        keep.push(i)
+        i += step
+    }
+    let data: Vec<f32> = []
+    for b in 0..before { for k in keep { for i in (b * len + k) * after..(b * len + k + 1) * after { data.push(a.data[i]) } } }
+    let shape = a.shape.clone()
+    shape[axis] = keep.len()
+    Tensor { shape, data }
+}
+
+/// The same numbers in the shape `want` asks for: 0 keeps a length of `a`, -1
+/// takes what is left.
+pub fn reshape(a: Tensor, want: Tensor) -> Tensor {
+    let shape: Vec<u64> = []
+    let unknown = want.data.len()
+    let known: u64 = 1
+    for i in 0..want.data.len() {
+        let d = want.data[i]
+        if d < 0.0 {
+            unknown = i
+            shape.push(1)
+        } else {
+            shape.push(if d == 0.0 { a.shape[i] } else { d.to_u64() })
+            known *= shape[i]
+        }
+    }
+    if unknown < shape.len() { shape[unknown] = a.data.len() / known }
+    a.with(shape)
+}
+
+pub fn softmax(a: Tensor, axis: u64) -> Tensor {
+    let (before, len, after) = split_at(a.shape, axis)
+    let out = a.duplicate()
+    for b in 0..before {
+        for j in 0..after {
+            let top: f32 = a.data[b * len * after + j]
+            for i in 0..len {
+                let v = a.data[(b * len + i) * after + j]
+                if v > top { top = v }
+            }
+            let sum: f32 = 0.0
+            for i in 0..len {
+                let at = (b * len + i) * after + j
+                out.data[at] = std.f32.exp(a.data[at] - top)
+                sum += out.data[at]
+            }
+            for i in 0..len { out.data[(b * len + i) * after + j] /= sum }
+        }
+    }
+    out
+}
+
+pub fn mean_last(a: Tensor) -> Tensor {
+    let len = a.shape[a.shape.len() - 1]
+    let shape = a.shape.clone()
+    shape[shape.len() - 1] = 1
+    let out = Tensor.zeros(shape)
+    for i in 0..out.data.len() {
+        let sum: f32 = 0.0
+        for j in 0..len { sum += a.data[i * len + j] }
+        out.data[i] = sum / len.to_f32()
+    }
+    out
+}
+
+/// The mean of each square of `kh` by `kw` dots, `sy` and `sx` apart.
+pub fn pool(x: Tensor, kh: u64, kw: u64, sy: u64, sx: u64) -> Tensor {
+    let (c, h, w) = (x.shape[1], x.shape[2], x.shape[3])
+    let (oh, ow) = ((h - kh) / sy + 1, (w - kw) / sx + 1)
+    let out = Tensor.zeros([1, c, oh, ow])
+    for ch in 0..c {
+        for y in 0..oh {
+            for i in 0..ow {
+                let sum: f32 = 0.0
+                for ky in 0..kh { for kx in 0..kw { sum += x.data[(ch * h + y * sy + ky) * w + i * sx + kx] } }
+                out.data[(ch * oh + y) * ow + i] = sum / (kh * kw).to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// Each picture made `fy` and `fx` times as large, each dot repeated.
+pub fn enlarge(x: Tensor, fy: f32, fx: f32) -> Tensor {
+    let (c, h, w) = (x.shape[1], x.shape[2], x.shape[3])
+    let (oh, ow) = ((h.to_f32() * fy).to_u64(), (w.to_f32() * fx).to_u64())
+    let out = Tensor.zeros([1, c, oh, ow])
+    let columns: Vec<u64> = [std.num.min((i.to_f32() / fx).to_u64(), w - 1) for i in 0..ow]
+    for ch in 0..c {
+        for y in 0..oh {
+            let from = (ch * h + std.num.min((y.to_f32() / fy).to_u64(), h - 1)) * w
+            for i in 0..ow { out.data[(ch * oh + y) * ow + i] = x.data[from + columns[i]] }
+        }
+    }
+    out
+}
+
+/// Scale and shift each channel as it was learned to be.
+pub fn normalize(x: Tensor, scale: Tensor, bias: Tensor, mean: Tensor, variance: Tensor, eps: f32) -> Tensor {
+    let out = x.duplicate()
+    let c = x.shape[1]
+    let area = x.data.len() / c
+    for ch in 0..c {
+        let k = scale.data[ch] / std.f32.sqrt(variance.data[ch] + eps)
+        affine(mut out.data, ch * area, area, k, bias.data[ch] - mean.data[ch] * k)
+    }
+    out
+}
