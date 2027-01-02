@@ -4,6 +4,9 @@ namespace octavo_app
 /// 200 by 200 points.
 const HELL: str = "0 g 0.4 0 0 0.4 30 60 cm 40 30 12 60 re 68 30 12 60 re 40 54 40 12 re 100 30 12 60 re 100 78 36 12 re 100 54 30 12 re 100 30 36 12 re 156 30 12 60 re 156 30 34 12 re 210 30 12 60 re 210 30 34 12 re f"
 
+/// FFEP in block letters, which nobody could read upside down as text too.
+const FFEP: str = "0 g 0.4 0 0 0.4 30 60 cm 40 30 12 60 re 40 78 40 12 re 40 54 32 12 re 100 30 12 60 re 100 78 40 12 re 100 54 32 12 re 160 30 12 60 re 160 78 40 12 re 160 54 32 12 re 160 30 40 12 re 220 30 12 60 re 220 78 40 12 re 220 54 40 12 re 248 54 12 36 re f"
+
 /// A document of one page for each content.
 fn drawn_pages(contents: [str]) -> Vec<u8> {
     let kids = ""
@@ -106,6 +109,23 @@ test "a page that is a picture is read, and its words are found, copied and undo
             assert again[again.len() - 1] is .Recognized { read: 0, had: 1 }
             let _ = w.take(.Undo)
             assert w.page_words(0).is_empty()
+        }
+    }
+}
+
+test "a page that is upside down, or on its side, is read all the same" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-turned")?
+        defer tmp.close_quiet()
+        let dir = tmp.path().clone()
+        provide { octavo.SystemFonts.None, std.tasks.Tasks = std.tasks.PoolTasks } {
+            for turn in ["-0.4 0 0 -0.4 170 140 cm", "0 0.4 -0.4 0 120 50 cm"] {
+                let w = Worker.new()
+                w.with_pages(dir, [FFEP.replace("0.4 0 0 0.4 30 60 cm", turn)])
+                let _ = w.take(.Recognize)
+                let _ = w.recognize_all()
+                assert w.page_words(0).contains("FF")
+            }
         }
     }
 }
