@@ -65,7 +65,7 @@ jobs:
         with: { persist-credentials: false, submodules: true }
       - uses: ./.github/actions/setup
       - run: blood check
-      - run: blood lint engine fonts export app cli bench update
+      - run: blood lint engine ocr fonts export app cli bench update
 
   test:
     name: test (${{ matrix.name }})
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, submodules: true }
       - uses: ./.github/actions/setup
-      - run: blood test engine export app cli update
+      - run: blood test engine ocr export app cli update
 
   build:
     name: build (${{ matrix.name }})

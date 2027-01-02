@@ -1,0 +1,12 @@
+/// Reads the text of a scanned page: runs the recognition models, and puts
+/// what they find in reading order. It touches no files, so every program
+/// hands it the models' bytes.
+Package {
+    name: "octavo_ocr"
+    version: "0.0.3"
+    caps: []
+    test_caps: [.Scheduler]
+    deps: [
+        Dep { name: "octavo" }
+    ]
+}
