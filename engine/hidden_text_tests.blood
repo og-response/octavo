@@ -58,3 +58,11 @@ test "no lines change nothing, and a size that cannot be is refused" {
         assert refused
     }
 }
+
+test "a letter that no font has does not lose the rest of the line" {
+    let d = with_hidden([hidden("\u{041D}ELL", 20.0, 40.0, 60.0)])?
+    provide { SampleFont } {
+        let words = d.read_text(0)
+        assert words.string(0, words.letters.len()).contains("ELL")
+    }
+}
