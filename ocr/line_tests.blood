@@ -1,0 +1,7 @@
+namespace octavo_ocr
+
+test "the same step twice gives one character, and a blank parts them" {
+    let out = Tensor { shape: [1, 6, 3], data: [0.1, 0.8, 0.1, 0.1, 0.8, 0.1, 0.9, 0.05, 0.05, 0.1, 0.6, 0.3, 0.1, 0.2, 0.7, 0.0, 0.0, 1.0] }
+    let (text, sure) = decode(out, ["ж"])
+    assert text == "жж " && std.f32.abs(sure - 0.7) < 0.001
+}

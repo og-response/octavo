@@ -1,0 +1,55 @@
+/// What a line says: the model gives the chances of each character at steps
+/// along the line.
+namespace octavo_ocr
+
+/// The height the model reads at, and the narrowest line it is given.
+const TALL: u64 = 48
+const NARROW: u64 = 320
+const WIDE: u64 = 3200
+
+/// The dots of a strip, laid flat.
+fn cut(page: Photo, s: Strip) -> Photo {
+    let (w, h) = (std.num.max((s.length + 0.5).to_u64(), 1), std.num.max((s.height + 0.5).to_u64(), 1))
+    let out = Photo.new(w, h)
+    for y in 0..h {
+        let down = y.to_f32() + 0.5 - h.to_f32() / 2.0
+        for x in 0..w {
+            let along = x.to_f32() + 0.5 - w.to_f32() / 2.0
+            page.sample(s.cx + s.ux * along - s.uy * down - 0.5, s.cy + s.uy * along + s.ux * down - 0.5, mut out.rgb, (y * w + x) * 3)
+        }
+    }
+    out
+}
+
+/// The text of a strip of `page`, and how sure the model is of it, 0 to 1.
+pub fn read_line(reader: Model, chars: [str], page: Photo, s: Strip) -> (str, f32) needs { std.tasks.Tasks } fails { std.Malformed } {
+    let flat = cut(page, s)
+    let wanted = std.f32.ceil(TALL.to_f32() * flat.width.to_f32() / flat.height.to_f32()).to_u64()
+    let width = std.num.min(std.num.max(wanted, 1), WIDE)
+    let input = flat.resized(width, TALL).tensor(std.num.max(width, NARROW))
+    let out = reader.run(input)?
+    if out.shape.len() != 3 { fail std.Malformed { at: out.shape.len() } }
+    decode(out, chars)
+}
+
+/// The likeliest character of each step, repeats and blanks taken out. Class 0
+/// is the blank, and a class past the list of `chars` is a space.
+fn decode(out: Tensor, chars: [str]) -> (str, f32) {
+    let classes = out.shape[2]
+    let text: str = ""
+    let sure: f32 = 0.0
+    let n: u64 = 0
+    let last: u64 = 0
+    for step in 0..out.shape[1] {
+        let row = step * classes
+        let best: u64 = 0
+        for c in 1..classes { if out.data[row + c] > out.data[row + best] { best = c } }
+        if best != 0 && best != last {
+            if best - 1 < chars.len() { text.push(chars[best - 1]) } else { text.push(" ") }
+            sure += out.data[row + best]
+            n += 1
+        }
+        last = best
+    }
+    (text, if n == 0 { 0.0 } else { sure / n.to_f32() })
+}
