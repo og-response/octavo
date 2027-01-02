@@ -137,6 +137,9 @@ fn packed(root: str, windows: bool, system_root: str) -> Vec<u8> needs { std.sys
     std.sys.Fs.write("$root/src/$app", bytes_of("new window"))?
     let made = if windows {
         run("$system_root\\System32\\tar.exe", ["-a", "-cf", "$root/made.zip", "-C", "$root/src", app.clone()])
+    } else if std.os.target() == .MacOs {
+        // macOS downloads are zips, which `ditto` makes and opens.
+        run("/usr/bin/ditto", ["-c", "-k", "$root/src", "$root/made.zip"])
     } else {
         run("tar", ["-czf", "$root/made.zip", "-C", "$root/src", app.clone()])
     }
@@ -191,5 +194,46 @@ test "install: a signed download is put in place, and nothing else is" {
         assert said4 is .Ok(_)
         assert after4.eq("new window")
         assert !std.sys.Fs.exists("$root/home/.octavo-update")?
+    }
+}
+
+/// An Octavo.app that macOS accepts as signed, marked with `word`.
+fn bundle(app: str, word: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$app/Contents/MacOS")?
+    std.sys.Fs.make_dir_all("$app/Contents/Resources")?
+    std.sys.Fs.write("$app/Contents/Info.plist", bytes_of("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>octavo-app</string><key>CFBundleIdentifier</key><string>test.octavo</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"))?
+    std.sys.Fs.write("$app/Contents/Resources/word", bytes_of(word))?
+    assert run("/bin/cp", ["/usr/bin/true", "$app/Contents/MacOS/octavo-app"])
+    assert run("/usr/bin/codesign", ["--force", "-s", "-", app.clone()])
+}
+
+test "install: on macOS the signed app takes the place of the old one" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        // Only macOS has the tools that open and check an app.
+        if std.os.target() == .MacOs {
+            let tmp = std.r#test.TempDir.with_prefix("octavo-app-swap")?
+            defer tmp.close_quiet()
+            let root = tmp.path()
+            bundle("$root/home/Octavo.app", "old")?
+            bundle("$root/src/Octavo.app", "new")?
+            assert run("/usr/bin/ditto", ["-c", "-k", "--keepParent", "$root/src/Octavo.app", "$root/made.zip"])
+            let data = std.sys.Fs.read("$root/made.zip")?
+            let list = "${std.enc.hex_str(std.crypto.sha256(data))}  it.zip\n"
+            let routes: Vec<http.StubRoute> = [
+                served("https://example.test/it.zip", data),
+                served("https://example.test/SHA256SUMS.txt", bytes_of(list)),
+                served("https://example.test/SHA256SUMS.txt.sig", bytes_of(sign(list)?)),
+            ]
+            let said: Result<str, str> = .Err("")
+            provide { http.Client.Stub(http.ClientStubConfig { routes, chunk_size: 0, default_reply: .None }) } {
+                said = install(release_of(["it.zip", "SHA256SUMS.txt", "SHA256SUMS.txt.sig"]), "it.zip", .Bundle("$root/home/Octavo.app"), hex_key()?, .MacOs, "")
+            }
+            assert said is .Ok(program) && program.eq("$root/home/Octavo.app/Contents/MacOS/octavo-app")
+            assert read("$root/home/Octavo.app/Contents/Resources/word")?.eq("new")
+            assert !std.sys.Fs.exists("$root/home/Octavo.app.old")?
+            assert !std.sys.Fs.exists("$root/home/.octavo-update")?
+        } else {
+            assert std.os.target() != .MacOs
+        }
     }
 }
