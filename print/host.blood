@@ -1,0 +1,71 @@
+/// The printer of the system.
+namespace octavo_print
+
+/// The calls of the C side: `windows.c`, and `cups.c` elsewhere.
+pub shareable extern service Native {
+    fn ask(pages: u32, current: u32, mut out: [i32]) -> i32 = "octavo_print_ask"
+    fn use_named(name: [u8], into: [u8]) -> i32 = "octavo_print_use"
+    fn default_name(mut out: [u8]) -> i32 = "octavo_print_default"
+    fn choose(name: [u8], copies: u32) -> i32 = "octavo_print_choose"
+    fn begin(title: [u8], mut paper: [i32]) -> i32 = "octavo_print_begin"
+    fn page(pixels: [u32], w: u32, h: u32, x: i32, y: i32, dw: i32, dh: i32) -> i32 = "octavo_print_page"
+    fn end(done: i32) -> i32 = "octavo_print_end"
+}
+
+/// What came of asking the user what to print.
+pub enum Asked {
+    /// These pages, counted from 0.
+    Pages(Vec<u64>)
+    Cancelled
+    /// There is no dialog of the system: the window asks for itself, and
+    /// this is the name of the default printer, or nothing.
+    Own(str)
+    /// The dialog of the system could not be shown.
+    Unavailable
+}
+
+/// Show the system's print dialog for a document of `count` pages that is at
+/// page `current`, counted from 0. The printer chosen there is the one that
+/// the next job goes to.
+pub fn ask(count: u64, current: u64) -> Asked needs { Native } {
+    let out: Vec<i32> = Vec.filled(64, 0i32)
+    let n = Native.ask(count.to_u32(), (current + 1).to_u32(), mut out)
+    if n == 0i32 { return .Cancelled }
+    if n == -2i32 {
+        let name: Vec<u8> = Vec.filled(256, 0u8)
+        let len = Native.default_name(mut name).to_u64()
+        return .Own(std.text.from_utf8_lossy(name[0..len]).clone())
+    }
+    if n < 0i32 { return .Unavailable }
+    let pages = pages_of(out[0..2 * n.to_u64()], count)
+    if pages.is_empty() { .Cancelled } else { .Pages(pages) }
+}
+
+/// A printer that takes one job at a time, sheet by sheet.
+pub service Printer {
+    /// The printer and the copies of the next job, where the window asked for
+    /// them; the default printer has no name.
+    fn choose(name: str, copies: u32)
+    /// Start a job called `title`; the sheet it goes on, or none.
+    fn begin(title: str) -> Option<Paper>
+    fn page(picture: octavo.Bitmap, place: Placed) -> bool
+    /// Send the job when `done`, and throw it away when not.
+    fn end(done: bool) -> bool
+}
+
+/// The printer that was chosen with `ask`.
+pub layer Printer.System: Printer needs { Native } {
+    fn choose(name: str, copies: u32) { let _ = Native.choose(std.bytes.of_str(name), copies) }
+
+    fn begin(title: str) -> Option<Paper> {
+        let paper: Vec<i32> = Vec.filled(4, 0i32)
+        if Native.begin(std.bytes.of_str(title), mut paper) == 0i32 { return .None }
+        .Some(Paper { width: paper[0].to_u32(), height: paper[1].to_u32(), dpi_x: paper[2].to_u32(), dpi_y: paper[3].to_u32() })
+    }
+
+    fn page(picture: octavo.Bitmap, place: Placed) -> bool {
+        Native.page(picture.pixels, picture.width, picture.height, place.x, place.y, place.width, place.height) != 0i32
+    }
+
+    fn end(done: bool) -> bool { Native.end(if done { 1i32 } else { 0i32 }) != 0i32 }
+}

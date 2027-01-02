@@ -10,6 +10,7 @@ Package {
         Dep { name: "octavo_export", caps: [.Fs] }
         Dep { name: "octavo_fonts", caps: [.Fs] }
         Dep { name: "octavo_ocr" }
+        Dep { name: "octavo_print", allow_ffi: true }
         Dep { name: "octavo_update", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }

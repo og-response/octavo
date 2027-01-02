@@ -77,6 +77,7 @@ enum Deed {
     Find
     /// Read the pages that are pictures, or end that.
     Recognize
+    Print
     Organize
     /// Change the text of the pages, or their links.
     EditText
@@ -145,6 +146,7 @@ enum Sign {
     Lines
     /// Lines of text inside the corners of a scanner.
     Scan
+    Printer
     Undo
     Redo
     TurnLeft
@@ -179,6 +181,7 @@ fn sign_lines(s: Sign) -> str {
         .Web => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5"
         .Lines => "M5 6h14M5 10h14M5 14h14M5 18h9"
         .Scan => "M3.500 8V3.500H8M16 3.500h4.500V8M20.500 16v4.500H16M8 20.500H3.500V16M7.500 9h9M7.500 12h9M7.500 15h6"
+        .Printer => "M7 9V3.500h10V9M7 17.500H3.500V9h17v8.500H17M7 13.500h10v7H7z"
         .Undo => "M9 5L4 10l5 5M4 10h10a6 6 0 0 1 6 6v3"
         .Redo => "M15 5l5 5-5 5M20 10H10a6 6 0 0 0-6 6v3"
         .TurnLeft => "M9 3.500L5 7l4 4M5 7h8a6.500 6.500 0 1 1-6.500 6.500"
@@ -383,6 +386,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             keyed(.Organize, .Pictures, "Organize pages", "", true),
             keyed(.Find, .Lines, "Find text", "Ctrl+F", true),
             keyed(.Recognize, .Scan, if r.recognizing { "Stop recognizing" } else { "Recognize text" }, "", r.recognizing || !r.changing),
+            keyed(.Print, .Printer, if r.printing { "Stop printing" } else { "Print…" }, "Ctrl+P", !r.asking_printer && (r.printing || !r.changing)),
             keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
             keyed(.SaveAs, .Document, "Save as…", "", true),
         ]
@@ -728,6 +732,7 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
         .Gap | .Head => {}
         .Find => r.open_find(mut host)
         .Recognize => r.recognize()
+        .Print => r.print(mut host)
         .Organize => r.organize(mut host)
         .EditText => r.set_mode(mut host, if r.mode == .Text { .Read } else { .Text })
         .EditLinks => r.set_mode(mut host, if r.mode == .Links { .Read } else { .Links })

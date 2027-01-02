@@ -19,6 +19,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Edit** the text that a page already has, add text, pictures, links, watermarks, headers and footers.
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
+- **Print** with Ctrl+P: on Windows through the system's dialog, on macOS and Linux through CUPS, with the printer, the pages and the copies asked in the window.
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text: all pages, the one you read, or the ones you pick, with progress, Cancel, and Open when it is done.
 - **Recognize text** on scanned pages, on this computer: Ukrainian and English; Russian reads too, though ы and ъ may come out as ь.
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
@@ -68,8 +69,8 @@ The checks:
 
 ```powershell
 blood check
-blood lint engine ocr fonts export app cli bench update
-blood test engine ocr export app cli update
+blood lint engine ocr print fonts export app cli bench update
+blood test engine ocr print export app cli update
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.

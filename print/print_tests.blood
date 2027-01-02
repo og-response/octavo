@@ -1,0 +1,151 @@
+namespace octavo_print
+
+const A4: Paper = Paper { width: 4800, height: 6800, dpi_x: 600, dpi_y: 600 }
+
+test "a page that fits is printed at its own size, in the middle" {
+    let p = place(432.0, 648.0, A4)
+    assert !p.turned && p.width == 3600i32 && p.height == 5400i32
+    assert p.x == 600i32 && p.y == 700i32
+    assert p.scale > 4.16 && p.scale < 4.17
+}
+
+test "a page too large for the sheet is made smaller" {
+    let p = place(595.0, 842.0, A4)
+    assert p.width == 4800i32 && p.height < 6800i32 && p.height > 6780i32 && p.x == 0i32
+    assert p.scale < 300.0 / 72.0
+}
+
+test "a wide page is turned on a tall sheet, and not on a wide one" {
+    let p = place(842.0, 595.0, A4)
+    assert p.turned && p.width == 4800i32
+    let wide = Paper { width: 6800, height: 4800, dpi_x: 600, dpi_y: 600 }
+    assert !place(842.0, 595.0, wide).turned
+    assert place(595.0, 842.0, wide).turned
+}
+
+test "a printer of few dots is drawn at its own, and unlike dots are kept apart" {
+    let p = place(72.0, 72.0, Paper { width: 1000, height: 1000, dpi_x: 150, dpi_y: 300 })
+    assert p.width == 150i32 && p.height == 300i32
+    assert p.scale > 2.08 && p.scale < 2.09
+}
+
+test "a picture is turned a quarter clockwise" {
+    let picture = octavo.Bitmap { width: 3, height: 2, pixels: [1, 2, 3, 4, 5, 6] }
+    let t = turned(picture)
+    assert t.width == 2u32 && t.height == 3u32
+    assert t.pixels == [4, 1, 5, 2, 6, 3]
+}
+
+test "the ranges of the dialog are pages that the document has" {
+    assert pages_of([1, 3], 10) == [0, 1, 2]
+    assert pages_of([5, 5, 2, 3], 10) == [4, 1, 2]
+    assert pages_of([9, 40], 10) == [8, 9]
+    assert pages_of([4, 2, 11, 12, 0, 0], 10).is_empty()
+}
+
+/// The printer that Windows comes with, which prints into a file.
+const TO_PDF: str = "Microsoft Print to PDF"
+
+/// The file at `path` once the spooler has finished writing it.
+fn printed(path: str) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Fs } {
+    let last: u64 = 0
+    for _ in 0..300 {
+        let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+        if there {
+            let data: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+            if data.len() > 0 && data.len() == last { return .Some(data) }
+            last = data.len()
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    .None
+}
+
+/// Whether two colours are the same but for the little a printer's driver
+/// shifts them by.
+fn near(a: u32, b: u32) -> bool {
+    for shift in [24u32, 16u32, 8u32] {
+        let (x, y) = ((a >> shift) & 255u32, (b >> shift) & 255u32)
+        if std.num.max(x, y) - std.num.min(x, y) > 8u32 { return false }
+    }
+    true
+}
+
+// Where the printer is not there, off Windows and on some servers of it, there
+// is nothing to try.
+test "a sheet sent to a printer comes out as it was drawn" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-print")?
+        defer tmp.close_quiet()
+        let file = "${tmp.path()}/out.pdf"
+        provide { Native } {
+            if Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32 {
+                provide { Printer.System } {
+                    let .Some(paper) = Printer.begin("Octavo test") else { assert false; return }
+                    // Red on the left half, white on the right.
+                    let pixels: Vec<u32> = []
+                    for y in 0..200 { for x in 0..100 { pixels.push(if x < 50 { 0xFF0000FFu32 } else { 0xFFFFFFFFu32 }) } }
+                    let place = Placed { scale: 1.0, turned: false, x: 0i32, y: 0i32, width: paper.width.to_i32(), height: paper.height.to_i32() }
+                    assert Printer.page(octavo.Bitmap { width: 100, height: 200, pixels }, place)
+                    assert Printer.end(true)
+                    let .Some(data) = printed(file) else { assert false; return }
+                    provide { octavo.SystemFonts.None } {
+                        let document = octavo.Document.open(move data)?
+                        assert document.page_count() == 1
+                        let picture = document.render(0, 0.25)
+                        let (w, h) = (picture.width.to_u64(), picture.height.to_u64())
+                        assert near(picture.pixels[h / 2 * w + w / 4], 0xFF0000FFu32)
+                        assert near(picture.pixels[h / 2 * w + 3 * w / 4], 0xFFFFFFFFu32)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a job that is thrown away leaves no pages behind" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-print")?
+        defer tmp.close_quiet()
+        let file = "${tmp.path()}/out.pdf"
+        provide { Native } {
+            if Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32 {
+                provide { Printer.System } {
+                    Printer.choose(TO_PDF, 1)
+                    assert Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32
+                    let .Some(_) = Printer.begin("Octavo test") else { assert false; return }
+                    let _ = Printer.end(false)
+                    let data: Vec<u8> = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => [] }
+                    assert data.len() == 0 || !std.text.from_utf8_lossy(data).contains("/Type /Page")
+                }
+            }
+        }
+    }
+}
+
+test "a sheet of one colour goes through whole" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-print")?
+        defer tmp.close_quiet()
+        let file = "${tmp.path()}/out.pdf"
+        provide { Native } {
+            if Native.use_named(std.bytes.of_str(TO_PDF), std.bytes.of_str(file)) != 0i32 {
+                provide { Printer.System } {
+                    let .Some(paper) = Printer.begin("Octavo test") else { assert false; return }
+                    // Red is one byte and two alike: what packs worst.
+                    let pixels: Vec<u32> = Vec.filled(200 * 200, 0xFF0000FFu32)
+                    let place = Placed { scale: 1.0, turned: false, x: 0i32, y: 0i32, width: paper.width.to_i32(), height: paper.height.to_i32() }
+                    assert Printer.page(octavo.Bitmap { width: 200, height: 200, pixels }, place)
+                    assert Printer.end(true)
+                    let .Some(data) = printed(file) else { assert false; return }
+                    provide { octavo.SystemFonts.None } {
+                        let document = octavo.Document.open(move data)?
+                        let picture = document.render(0, 0.25)
+                        let (w, h) = (picture.width.to_u64(), picture.height.to_u64())
+                        assert near(picture.pixels[h / 2 * w + w / 2], 0xFF0000FFu32)
+                    }
+                }
+            }
+        }
+    }
+}

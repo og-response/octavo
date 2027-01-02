@@ -1,0 +1,157 @@
+/// «Print»: the system asks for the printer and the pages, and the pages go to
+/// it one at a step, as the window shows them.
+namespace octavo_app
+
+/// A job on its way to the printer.
+struct Printing {
+    pages: Vec<u64>
+    title: str
+    /// The printer and the copies, where the system was not asked for them.
+    to: Option<(str, u32)>
+    /// How many sheets the printer has taken.
+    next: u64 = 0
+    /// The sheet it prints on, once the job is started.
+    paper: Option<octavo_print.Paper> = .None
+    /// The window was told of the sheet that is printed next.
+    told: bool = false
+    stop: bool = false
+}
+
+/// A document whose user is to be asked what to print.
+struct PrintAsk {
+    tab: u64
+    count: u64
+    at: u64
+    title: str
+}
+
+/// Show the dialog of the system for each of `asked`, until that is closed:
+/// what is chosen goes to the worker, and a dialog that is left, to the window.
+fn choose_printers(asked: std.sync.Channel<PrintAsk>, jobs: std.sync.Channel<Job>, told: std.sync.Channel<Answer>) needs { octavo_print.Native, ovel_window.Waker } {
+    while true {
+        let .Ok(want) = (try asked.recv()) else { return }
+        let chosen = octavo_print.ask(want.count, want.at)
+        if chosen is .Pages(pages) {
+            let _ = jobs.send(Job { tab: want.tab, ask: .Some(.Print { pages: [p for p in pages], title: want.title.clone(), to: .None }) })
+        } else {
+            let say: Told = match chosen {
+                .Own(printer) => .AskPrinter(printer.clone())
+                .Unavailable => .NotPrinted(.Some("The print dialog could not be opened."))
+                _ => .NotPrinted(.None)
+            }
+            if told.send(Answer { tab: want.tab, told: say }) is .Ok(_) { ovel_window.wake() }
+        }
+    }
+}
+
+/// What is said when a job ends.
+fn printed_words(sheets: u64, stopped: bool) -> str {
+    if stopped { return "Printing was stopped" }
+    if sheets == 1 { "1 page was sent to the printer" } else { "$sheets pages were sent to the printer" }
+}
+
+fn Worker.start_printing(mut w: Worker, move pages: Vec<u64>, title: str, move to: Option<(str, u32)>) {
+    w.printing = .Some(Printing { pages, title: title.clone(), to })
+}
+
+/// Nothing that the window waits for more than a long job is left.
+fn Worker.is_quiet(w: Worker) -> bool { w.report is .None && w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.wanted.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
+
+fn Worker.prints_next(w: Worker) -> bool { w.printing is .Some(_) && w.is_quiet() }
+
+/// Start the job, print one more page, or send what was printed.
+fn Worker.print(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, octavo_print.Printer } {
+    let .Some(job) = std.mem.replace(mut w.printing, .None) else { return .None }
+    if job.stop {
+        if job.paper is .Some(_) { let _ = octavo_print.Printer.end(false) }
+        return .Some(.Printed { sheets: job.next, stopped: true })
+    }
+    if job.paper is .None {
+        if job.to is .Some((name, copies)) { octavo_print.Printer.choose(name, copies) }
+        job.paper = octavo_print.Printer.begin(job.title)
+        if job.paper is .None { return .Some(.Refused("The printer could not be started.")) }
+    }
+    let total = job.pages.len()
+    if job.next >= total {
+        if !octavo_print.Printer.end(true) { return .Some(.Refused("The printer did not take the job.")) }
+        return .Some(.Printed { sheets: total, stopped: false })
+    }
+    if !job.told {
+        job.told = true
+        let done = job.next
+        w.printing = .Some(move job)
+        return .Some(.Printing { done, total })
+    }
+    let paper = job.paper?
+    let page = job.pages[job.next]
+    let .Some(document) = std.mem.replace(mut w.document, .None) else {
+        let _ = octavo_print.Printer.end(false)
+        return .Some(.Refused("There is no document to print."))
+    }
+    let size = document.page_size(page)
+    let place = octavo_print.place(size.width, size.height, paper)
+    let picture = document.render(page, place.scale)
+    w.document = .Some(document)
+    let sheet = if place.turned { octavo_print.turned(picture) } else { picture }
+    if !octavo_print.Printer.page(sheet, place) {
+        let _ = octavo_print.Printer.end(false)
+        return .Some(.Refused("The printer stopped taking pages."))
+    }
+    job.next += 1
+    job.told = false
+    w.printing = .Some(move job)
+    .None
+}
+
+/// `print` for the document that is next, or the end of a job whose document
+/// was closed.
+fn Desks.print(mut d: Desks) -> Option<Answer> needs { octavo.SystemFonts, octavo_print.Printer } {
+    if d.abandoned {
+        d.abandoned = false
+        let _ = octavo_print.Printer.end(false)
+        return .None
+    }
+    let next = d.next_up()?
+    let tab = d.list[next].tab
+    let told = d.list[next].w.print()?
+    .Some(Answer { tab, told })
+}
+
+fn Desks.prints_next(d: Desks) -> bool {
+    if d.abandoned { return true }
+    if d.next_up() is .Some(i) { d.list[i].w.prints_next() } else { false }
+}
+
+/// Ctrl+P and the rows: ask for a job, or stop the one that runs.
+fn Reader.print(mut r: Reader, mut host: ovel.host.HeadlessHost) {
+    if !r.has_pages() || r.asking_printer { return }
+    if r.printing { return r.wishes.push(.StopPrinting) }
+    if r.changing { return }
+    r.end_writing(mut host, true)
+    r.close_menus(mut host)
+    r.ask_worker(.Print { count: r.sheets.sizes.len(), at: r.at })
+}
+
+/// The dialog of the system was left without printing, or could not be shown.
+fn Reader.not_printed(mut r: Reader, mut host: ovel.host.HeadlessHost, why: Option<str>) {
+    r.printing = false
+    r.asking_printer = false
+    r.changing = false
+    r.flying = .None
+    if why is .Some(reason) { r.say(.Bad, reason, .None) }
+    r.drain()
+    r.proceed(mut host)
+}
+
+/// One job at a time, whichever document it is of.
+fn Tabs.prints_elsewhere(t: Tabs, id: u64) -> bool {
+    for i in 0..t.list.len() { if t.list[i].id != id && t.list[i].reader.printing { return true } }
+    false
+}
+
+/// End the job at the next step.
+fn Worker.stop_printing(mut w: Worker) {
+    let .Some(job) = std.mem.replace(mut w.printing, .None) else { return }
+    job.stop = true
+    w.printing = .Some(move job)
+}

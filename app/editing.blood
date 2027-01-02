@@ -129,7 +129,10 @@ fn Reader.save_as(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 }
 
 /// Changes that are not in the file, or may become some.
-fn Reader.unsaved(r: Reader) -> bool { r.dirty || r.changing || !r.queue.is_empty() }
+fn Reader.unsaved(r: Reader) -> bool {
+    // A job on its way to the printer holds the document, and changes nothing.
+    r.dirty || r.changing && !r.printing || !r.queue.is_empty()
+}
 
 /// Close or open once what is being written is written.
 fn Reader.wait_for(mut r: Reader, move after: After, say: str) {
@@ -151,6 +154,7 @@ fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
         if r.keeping || r.discard { return }
     }
     if r.unsaved() { return r.confirm_first(mut host, .Quit) }
+    if r.printing { return r.wait_for(.Quit, "Closing when this is printed…") }
     if r.saving || r.exporting { return r.wait_for(.Quit, "Closing when this is written…") }
     r.wishes.push(.Quit)
 }
@@ -159,6 +163,7 @@ fn Reader.ask_close(mut r: Reader, mut host: ovel.host.HeadlessHost) {
 fn Reader.ask_open(mut r: Reader, mut host: ovel.host.HeadlessHost, path: str) {
     r.end_writing(mut host, true)
     if r.unsaved() { return r.confirm_first(mut host, .Open(path.clone())) }
+    if r.printing { return r.wait_for(.Open(path.clone()), "Opening when this is printed…") }
     if r.saving || r.exporting { return r.wait_for(.Open(path.clone()), "Opening when this is written…") }
     r.open(mut host, path)
 }

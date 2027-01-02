@@ -46,6 +46,10 @@ enum Ask {
     Recognize
     /// End that, and keep what was read.
     StopRecognizing
+    /// Send these pages to the printer that was chosen, and end that.
+    /// `to` is the printer and the copies that the window asked for itself.
+    Print { pages: Vec<u64>, title: str, to: Option<(str, u32)> }
+    StopPrinting
     /// The blocks of text, or the links, of these pages.
     Blocks(u64)
     Links(u64)
@@ -70,6 +74,13 @@ enum Told {
     Exported(Result<Exported, str>)
     /// Pages that are recognized, of how many.
     Recognizing { done: u64, total: u64 }
+    /// Sheets that are printed, of how many.
+    Printing { done: u64, total: u64 }
+    Printed { sheets: u64, stopped: bool }
+    /// The dialog was left without a job, or could not be shown.
+    NotPrinted(Option<str>)
+    /// The window is to ask for the printer; this is the default one.
+    AskPrinter(str)
     /// A recognition ended: `read` pages got their text, `had` had it.
     Recognized { read: u64, had: u64 }
     Changed(Changed)
@@ -144,6 +155,7 @@ struct Worker {
     /// Where the recognition models are: a folder, or a program that carries them.
     models: str = ""
     recognizing: Option<Recognizing> = .None
+    printing: Option<Printing> = .None
     /// What is still to be said of a recognition that changed the document.
     report: Option<(u64, u64)> = .None
 }
@@ -218,6 +230,15 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Change(change) => .Some(w.change(change))
         .Recognize => w.start_recognizing()
         .StopRecognizing => w.stop_recognizing()
+        .Print { pages, title, to } => {
+            w.start_printing([p for p in pages], title, to.clone())
+            // The job is here: the window may stop it from now on.
+            .Some(.Printing { done: 0, total: pages.len() })
+        }
+        .StopPrinting => {
+            w.stop_printing()
+            .None
+        }
         .Picture(path) => {
             let read: Result<Vec<u8>, str> = try {
                 .Ok(std.sys.Fs.read(path)?)
@@ -264,6 +285,7 @@ fn Worker.forget(mut w: Worker) needs { std.sys.Fs } {
     w.stamp = 0
     w.wanted.clear()
     w.recognizing = .None
+    w.printing = .None
     w.report = .None
     w.document = .None
     w.lock = .None
@@ -430,7 +452,7 @@ fn Worker.go_on(mut w: Worker, go: (u64, u64, u64) -> bool) -> Option<Told> need
     w.look()
 }
 
-fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.wanted.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None && w.recognizing is .None && w.report is .None }
+fn Worker.is_idle(w: Worker) -> bool { w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.wanted.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None && w.recognizing is .None && w.report is .None && w.printing is .None }
 
 /// What a tab asks; `.None` when it is closed and its document can go.
 struct Job {
@@ -454,6 +476,8 @@ struct Desks {
     /// The one that asked last goes first.
     last: u64
     models: str = ""
+    /// A document was closed with a job half sent.
+    abandoned: bool = false
 }
 
 fn Desks.new() -> Desks { Desks { list: [], last: 0 } }
@@ -466,7 +490,10 @@ fn Desks.at(d: Desks, tab: u64) -> Option<u64> {
 fn Desks.take(mut d: Desks, move job: Job) -> Option<Answer> needs { octavo.SystemFonts, std.sys.Fs } {
     let Job { tab, ask } = move job
     let .Some(ask) = ask else {
-        if d.at(tab) is .Some(i) { d.list[i].w.forget() }
+        if d.at(tab) is .Some(i) {
+            if d.list[i].w.printing is .Some(half) && half.paper is .Some(_) { d.abandoned = true }
+            d.list[i].w.forget()
+        }
         let kept: Vec<Desk> = []
         while (try d.list.pop()) is .Ok(desk) { if desk.tab != tab { kept.push(move desk) } }
         d.list = kept
@@ -474,6 +501,8 @@ fn Desks.take(mut d: Desks, move job: Job) -> Option<Answer> needs { octavo.Syst
     }
     // It needs no document of its own.
     if ask is .Peek { path, percent } { return .Some(Answer { tab, told: .Peeked(peek(path, percent)) }) }
+    // The tab was closed while the dialog of the system was up.
+    if d.at(tab) is .None && ask is .Print { .. } { return .None }
     if d.at(tab) is .None {
         let w = Worker.new()
         w.models = d.models.clone()
@@ -513,12 +542,12 @@ fn export_key(tab: u64, number: u64) -> u64 { (tab << 32) | number }
 
 /// Answer until `asks` is closed. A new question comes before the next picture.
 /// `stop` names the export that the user called off while it was writing.
-fn work(asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, models: str) needs { octavo.SystemFonts, ovel_window.Waker, std.sys.Fs, std.tasks.Tasks } {
+fn work(asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, models: str) needs { octavo.SystemFonts, octavo_print.Printer, ovel_window.Waker, std.sys.Fs, std.tasks.Tasks } {
     let d = Desks.new()
     d.models = models.clone()
     while true {
         let answer: Option<Answer> = .None
-        if d.is_idle() {
+        if d.is_idle() && !d.abandoned {
             let ask = (try asks.recv()).ok()
             if ask is .Some(a) { answer = d.take(move a) } else { return }
         } else {
@@ -528,6 +557,8 @@ fn work(asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.s
                 answer = d.take(move a)
             } else if d.reads_next() {
                 answer = d.recognize()
+            } else if d.prints_next() {
+                answer = d.print()
             } else {
                 answer = d.go_on({ tab, number, done, total =>
                     if told.send(Answer { tab, told: .Exporting { done, total } }) is .Ok(_) { ovel_window.wake() }

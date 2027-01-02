@@ -46,7 +46,7 @@ jobs:
         run: |
           number=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' update/version.blood)
           [ -n "$number" ] || { echo "::error::update/version.blood names no version"; exit 1; }
-          for package in app bench cli engine export fonts ocr update; do
+          for package in app bench cli engine export fonts ocr print update; do
             grep -q "^    version: \"$number\"" "$package/package.blood" ||
               { echo "::error::$package/package.blood is not at version $number"; exit 1; }
           done
@@ -65,7 +65,7 @@ jobs:
         with: { persist-credentials: false, submodules: true }
       - uses: ./.github/actions/setup
       - run: blood check
-      - run: blood lint engine ocr fonts export app cli bench update
+      - run: blood lint engine ocr print fonts export app cli bench update
       # The bytes that the tests read the models out of are the packing
       # script's own.
       - run: |
@@ -88,7 +88,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, submodules: true }
       - uses: ./.github/actions/setup
-      - run: blood test engine ocr export app cli update
+      - run: blood test engine ocr print export app cli update
+        env:
+          # A runner's first page to a printer, or read by the models, is slow.
+          BLOOD_TEST_TIMEOUT_MS: 120000
 
   build:
     name: build (${{ matrix.name }})

@@ -421,7 +421,7 @@ fn Tabs.close_next(mut t: Tabs, mut screen: ovel.host.HeadlessHost) {
 
 /// Changes that are not written, or writing that goes on, or words that are
 /// still being typed.
-fn Reader.holds_work(r: Reader) -> bool { r.unsaved() || r.saving || r.exporting || r.writing is .Some(_) }
+fn Reader.holds_work(r: Reader) -> bool { r.unsaved() || r.saving || r.exporting || r.printing || r.writing is .Some(_) }
 
 /// Take what the worker tells tab `id`. Its own window is drawn in while
 /// another tab shows.
@@ -531,6 +531,14 @@ fn Tabs.route(mut t: Tabs, mut screen: ovel.host.HeadlessHost, id: u64, move wis
             t.close_next(mut screen)
         }
         .NewTab => out.push(Sent { tab: id, wish: .Choose })
+        .Print { count, at } => {
+            if t.prints_elsewhere(id) { return t.list[i].reader.not_printed(mut screen, .Some("Another document is being printed.")) }
+            out.push(Sent { tab: id, wish: .Print { count, at } })
+        }
+        .PrintOn { pages, printer, copies } => {
+            if t.prints_elsewhere(id) { return t.list[i].reader.not_printed(mut screen, .Some("Another document is being printed.")) }
+            out.push(Sent { tab: id, wish: .PrintOn { pages: [p for p in pages], printer: printer.clone(), copies } })
+        }
         .Quit => {
             let closing = t.closing
             let blank = t.list.len() == 1 && t.list[i].reader.is_blank()

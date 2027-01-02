@@ -1,0 +1,306 @@
+namespace octavo_app
+
+/// A printer that writes down what it is asked, a line a call, in the file
+/// `printed`. A job or a sheet fails where a file of that name says so.
+layer RecordingPrinter: octavo_print.Printer needs { std.sys.Fs } {
+    fn choose(name: str, copies: u32) { note_call("choose $name x$copies") }
+
+    fn begin(title: str) -> Option<octavo_print.Paper> {
+        note_call("begin $title")
+        if said("no-job") { return .None }
+        .Some(octavo_print.Paper { width: 400, height: 600, dpi_x: 144, dpi_y: 144 })
+    }
+
+    fn page(picture: octavo.Bitmap, place: octavo_print.Placed) -> bool {
+        note_call("page ${picture.width}x${picture.height} at ${place.width}x${place.height}")
+        !said("no-page")
+    }
+
+    fn end(done: bool) -> bool {
+        note_call("end $done")
+        !said("no-end")
+    }
+}
+
+fn said(name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(name) catch { std.sys.IoError { .. } => false } }
+
+fn calls() -> str needs { std.sys.Fs } {
+    let bytes: Vec<u8> = std.sys.Fs.read("printed") catch { std.sys.IoError { .. } => [] }
+    std.text.from_utf8_lossy(bytes).clone()
+}
+
+fn note_call(line: str) needs { std.sys.Fs } {
+    let all = calls().clone()
+    all.push("$line\n")
+    std.sys.Fs.write("printed", std.bytes.of_str(all)) catch { std.sys.IoError { .. } => assert false }
+}
+
+/// A worker with a document of two pages of 200 by 200 points open.
+fn Worker.with_two_pages(mut w: Worker) needs { octavo.SystemFonts, std.sys.Fs } {
+    std.sys.Fs.write("two.pdf", drawn_pages(["0 g 0 0 50 50 re f", ""])) catch { std.sys.IoError { .. } => assert false }
+    assert w.take(.Open("two.pdf")) is .Some(.Opened { .. })
+}
+
+/// The steps of a job until the window is told how it ended.
+fn Worker.print_all(mut w: Worker) -> Vec<Told> needs { octavo.SystemFonts, octavo_print.Printer, std.sys.Fs } {
+    let all: Vec<Told> = []
+    for _ in 0..20 {
+        let told = if w.prints_next() { w.print() } else { w.go_on({ _, _, _ => true }) }
+        if told is .Some(t) {
+            let last = t is .Printed { .. } | .Refused(_)
+            all.push(move t)
+            if last { return all }
+        }
+    }
+    assert false
+    all
+}
+
+test "the chosen pages go to the printer in their order" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+        let w = Worker.new()
+        w.with_two_pages()
+        assert w.take(.Print { pages: [1, 0], title: "two.pdf", to: .None }) is .Some(.Printing { done: 0, total: 2 })
+        let told = w.print_all()
+        assert told[told.len() - 1] is .Printed { sheets: 2, stopped: false }
+        assert told.len() == 3
+        assert told[0] is .Printing { done: 0, total: 2 }
+        assert told[1] is .Printing { done: 1, total: 2 }
+        // 200 points are 400 dots at 144 to the inch, as wide as the sheet.
+        assert calls() == "begin two.pdf\npage 400x400 at 400x400\npage 400x400 at 400x400\nend true\n"
+        assert w.is_idle()
+    }
+}
+
+test "a job that is stopped is thrown away" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+        let w = Worker.new()
+        w.with_two_pages()
+        let _ = w.take(.Print { pages: [0, 1], title: "two.pdf", to: .None })
+        assert w.print() is .Some(.Printing { .. })
+        assert w.print() is .None
+        assert w.take(.StopPrinting) is .None
+        assert w.print() is .Some(.Printed { sheets: 1, stopped: true })
+        assert calls().ends_with("end false\n") && w.printing is .None
+    }
+}
+
+test "a job that is stopped before it starts never reaches the printer" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+        let w = Worker.new()
+        w.with_two_pages()
+        let _ = w.take(.Print { pages: [0], title: "two.pdf", to: .None })
+        let _ = w.take(.StopPrinting)
+        assert w.print() is .Some(.Printed { sheets: 0, stopped: true })
+        assert calls() == ""
+        // With no job there is nothing to stop.
+        assert w.take(.StopPrinting) is .None
+        assert w.print() is .None
+    }
+}
+
+test "a printer that fails is told of, and its job thrown away" {
+    for (fault, reason, ends) in [("no-job", "could not be started", false), ("no-page", "stopped taking pages", true), ("no-end", "did not take the job", true)] {
+        provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+            std.sys.Fs.write(fault, std.bytes.of_str("x"))?
+            let w = Worker.new()
+            w.with_two_pages()
+            let _ = w.take(.Print { pages: [0], title: "two.pdf", to: .None })
+            let told = w.print_all()
+            let Option.Some(.Refused(said_why)) = told[told.len() - 1].copied_refusal() else { assert false; return }
+            assert said_why.contains(reason)
+            assert calls().contains("end ") == ends
+            assert w.is_idle()
+        }
+    }
+}
+
+fn Told.copied_refusal(t: Told) -> Option<Told> { if t is .Refused(r) { .Some(.Refused(r.clone())) } else { .None } }
+
+test "closing a document throws its half sent job away" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+        std.sys.Fs.write("two.pdf", drawn_pages(["", ""]))?
+        let d = Desks.new()
+        let _ = d.take(Job { tab: 1, ask: .Some(.Open("two.pdf")) })
+        let _ = d.take(Job { tab: 1, ask: .Some(.Print { pages: [0, 1], title: "two.pdf", to: .None }) })
+        for _ in 0..12 {
+            if d.prints_next() { let _ = d.print() } else if !d.is_idle() { let _ = d.go_on({ _, _, _, _ => true }) }
+            if calls().contains("page ") { break }
+        }
+        let _ = d.take(Job { tab: 1, ask: .None })
+        assert d.prints_next()
+        assert d.print() is .None
+        assert calls().ends_with("end false\n") && !d.prints_next()
+    }
+}
+
+test "Ctrl+P asks for a job, and nothing changes the document until it is out" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.wishes.clear()
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes == [.Print { count: 3, at: 0 }]
+    assert r.printing && r.changing
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    assert shows_text(h, "Printing page 1 of 3…")
+    r.wishes.clear()
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes == [.StopPrinting]
+    r.hear(mut h, .Printed { sheets: 1, stopped: true })
+    assert !r.printing && !r.changing
+    assert shows_text(h, "Printing was stopped")
+}
+
+test "leaving the dialog of the system leaves the window as it was" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.not_printed(mut h, .None)
+    assert !r.printing && !r.changing
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.not_printed(mut h, .Some("The print dialog could not be opened."))
+    assert r.notice is .Some(said) && said.mood == .Bad
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .Refused("The printer could not be started."))
+    assert !r.printing && !r.changing
+}
+
+test "Print is a row of the Tools card and of the File menu" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.press_key(mut h, 'e', ovel.input.MOD_CTRL)
+    r.settle(mut h)
+    r.wishes.clear()
+    assert r.press_text(mut h, "Print…")
+    assert r.wishes == [.Print { count: 2, at: 0 }]
+}
+
+test "what is said at the end tells how many pages went" {
+    assert printed_words(1, false) == "1 page was sent to the printer"
+    assert printed_words(4, false) == "4 pages were sent to the printer"
+    assert printed_words(2, true) == "Printing was stopped"
+}
+
+test "the window that asked hears when the system shows no dialog" {
+    provide { octavo_print.Native, ovel_window.Waker } {
+        let asked = std.sync.Channel.unbounded<PrintAsk>()
+        defer asked.release()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer jobs.release()
+        let told = std.sync.Channel.unbounded<Answer>()
+        defer told.release()
+        let _ = asked.send(PrintAsk { tab: 7, count: 3, at: 0, title: "a.pdf" })
+        asked.close()
+        choose_printers(asked, jobs, told)
+        assert jobs.try_recv() is .Err(_)
+        let .Ok(answer) = told.try_recv() else { assert false; return }
+        // Windows has no window to show it over; elsewhere there is none to show.
+        assert answer.tab == 7 && answer.told is .NotPrinted(.Some(_)) | .AskPrinter(_)
+    }
+}
+
+test "a job for a tab that was closed under the dialog is dropped" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs } {
+        let d = Desks.new()
+        assert d.take(Job { tab: 3, ask: .Some(.Print { pages: [0], title: "gone.pdf", to: .None }) }) is .None
+        assert d.is_idle()
+    }
+}
+
+test "what came of the dialog reaches the reader" {
+    let h = small_window()
+    let r = reading(mut h, 2)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .NotPrinted(.None))
+    assert !r.printing && !r.changing
+}
+
+test "where the system has no dialog the window asks for itself" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .AskPrinter("office"))
+    assert !r.printing && !r.changing && r.dialog == .Some(.Print { printer: "office" })
+    assert shows_text(h, "No name: the default printer")
+    r.n.dialog.fields[1].set_content(mut h.tree, "2-3")
+    r.n.dialog.fields[2].set_content(mut h.tree, "4")
+    r.wishes.clear()
+    r.apply_dialog(mut h)
+    assert r.dialog is .None && r.printing && r.changing
+    assert r.wishes == [.PrintOn { pages: [1, 2], printer: "office", copies: 4 }]
+}
+
+test "the print dialog says what is wrong with its answers" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.open_dialog(mut h, .Print { printer: "" })
+    for (pages, copies, reason) in [("9", "1", "Name pages as all, or such as 1-3,5."), ("all", "0", "The copies are from 1 to 999."), ("all", "x", "The copies are from 1 to 999.")] {
+        r.n.dialog.fields[1].set_content(mut h.tree, pages)
+        r.n.dialog.fields[2].set_content(mut h.tree, copies)
+        r.apply_dialog(mut h)
+        assert r.notice is .Some(said) && said.text == reason
+        assert !r.printing && r.dialog is .Some(_)
+    }
+}
+
+test "the printer that the window asked for is chosen before the job starts" {
+    provide { octavo.SystemFonts.None, std.sys.MemFs, RecordingPrinter } {
+        let w = Worker.new()
+        w.with_two_pages()
+        let _ = w.take(.Print { pages: [0], title: "two.pdf", to: .Some(("office", 2)) })
+        let _ = w.print_all()
+        assert calls().starts_with("choose office x2\nbegin two.pdf\n")
+    }
+}
+
+test "Ctrl+P does nothing more while the printer is being asked for" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.asking_printer
+    r.wishes.clear()
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes.is_empty()
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    assert !r.asking_printer
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    assert r.wishes == [.StopPrinting]
+}
+
+test "printing is not a change, and closing waits for it" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    assert !r.unsaved() && r.holds_work()
+    r.wishes.clear()
+    r.ask_close(mut h)
+    assert r.confirm is .None && r.wishes.is_empty()
+    assert r.notice is .Some(said) && said.text == "Closing when this is printed…"
+    r.hear(mut h, .Printed { sheets: 3, stopped: false })
+    assert r.wishes.contains(.Quit)
+}
+
+test "a second request to close gives up the job" {
+    let h = small_window()
+    let r = reading(mut h, 3)
+    r.press_key(mut h, 'p', ovel.input.MOD_CTRL)
+    r.hear(mut h, .Printing { done: 0, total: 3 })
+    r.wishes.clear()
+    r.ask_close(mut h)
+    r.ask_close(mut h)
+    assert r.wishes == [.Quit]
+}
+
+test "a second document cannot be printed while one is" {
+    let s = shell()
+    s.opened("a.pdf", 3)
+    let first = s.key('p', ovel.input.MOD_CTRL)
+    assert [x.wish.clone() for x in first].contains(.Print { count: 3, at: 0 })
+    s.opened("b.pdf", 2)
+    let second = s.key('p', ovel.input.MOD_CTRL)
+    assert ![x.wish.clone() for x in second].contains(.Print { count: 2, at: 0 })
+    let b = s.t.at
+    assert !s.t.list[b].reader.printing && !s.t.list[b].reader.asking_printer
+    assert s.t.list[b].reader.notice is .Some(said) && said.text == "Another document is being printed."
+}
