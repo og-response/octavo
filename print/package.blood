@@ -1,0 +1,26 @@
+/// Puts the pages of a document on paper: where each lands on the sheet, and
+/// the calls of the system's own printing.
+Package {
+    name: "octavo_print"
+    version: "0.0.4"
+    test_caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "octavo" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["octavo_print_*"]
+        windows: Link {
+            c_sources: ["windows.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DCOBJMACROS", "-DUNICODE", "-D_UNICODE", "-D_CRT_SECURE_NO_WARNINGS", "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00"]
+            libs: ["comdlg32", "gdi32", "ole32", "user32", "winspool"]
+        }
+        linux: Link {
+            c_sources: ["stub.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+        }
+        macos: Link {
+            c_sources: ["stub.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+        }
+    } }
+}

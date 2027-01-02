@@ -1,0 +1,65 @@
+/// Where a page lands on a sheet.
+namespace octavo_print
+
+/// The most dots to an inch a page is drawn at: more costs memory and time, and
+/// the printer stretches the picture to its own dots anyway.
+const MOST_DPI: u32 = 300u32
+
+/// The printable part of a sheet, in dots of the printer.
+@derive(Copy, Eq, Show)
+pub struct Paper {
+    pub width: u32
+    pub height: u32
+    pub dpi_x: u32
+    pub dpi_y: u32
+}
+
+/// How one page is put on the sheet: drawn with `scale` dots for a point,
+/// turned a quarter when it lies the other way than the sheet, and stretched to
+/// `width` by `height` dots of the printer at `x`, `y`.
+@derive(Copy)
+pub struct Placed {
+    pub scale: f64
+    pub turned: bool
+    pub x: i32
+    pub y: i32
+    pub width: i32
+    pub height: i32
+}
+
+/// A page of `width` by `height` points on `paper`: at its own size where that
+/// fits, smaller where it does not, and in the middle.
+pub fn place(width: f64, height: f64, paper: Paper) -> Placed {
+    let (across, down) = (std.num.max(paper.dpi_x, 1u32).to_f64(), std.num.max(paper.dpi_y, 1u32).to_f64())
+    let (paper_w, paper_h) = (paper.width.to_f64(), paper.height.to_f64())
+    let turned = (width > height) != (paper_w / across > paper_h / down)
+    let (w, h) = if turned { (height, width) } else { (width, height) }
+    let (full_w, full_h) = (w.max(1.0) * across / 72.0, h.max(1.0) * down / 72.0)
+    let k = (paper_w / full_w).min(paper_h / full_h).min(1.0)
+    let (dw, dh) = (std.f64.round(full_w * k).max(1.0), std.f64.round(full_h * k).max(1.0))
+    let scale = std.num.max(std.num.min(paper.dpi_x, MOST_DPI), 1u32).to_f64() / 72.0 * k
+    Placed { scale, turned, x: std.f64.round((paper_w - dw) / 2.0).to_i32(), y: std.f64.round((paper_h - dh) / 2.0).to_i32(), width: dw.to_i32(), height: dh.to_i32() }
+}
+
+/// The picture a quarter turn clockwise.
+pub fn turned(picture: octavo.Bitmap) -> octavo.Bitmap {
+    let (w, h) = (picture.width.to_u64(), picture.height.to_u64())
+    let pixels: Vec<u32> = Vec.with_capacity(w * h)
+    for x in 0..w {
+        for y in 0..h { pixels.push(picture.pixels[(h - 1 - y) * w + x]) }
+    }
+    octavo.Bitmap { width: picture.height, height: picture.width, pixels }
+}
+
+/// The pages, counted from 0, of ranges written as pairs of first and last page
+/// counted from 1: in the order they were asked for, and only those there are.
+pub fn pages_of(ranges: [i32], count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ranges.len() / 2 {
+        let first = std.num.max(ranges[2 * i], 1i32).to_u64()
+        let last = std.num.min(std.num.max(ranges[2 * i + 1], 0i32).to_u64(), count)
+        if first > last { continue }
+        for page in first..last + 1 { out.push(page - 1) }
+    }
+    out
+}
