@@ -101,3 +101,61 @@ test "a long text in the first column stays one row" {
     ]
     assert in_cells(page, [10, 100, 400], [90, 300])
 }
+
+test "what is above and below a table is read as text" {
+    let page = [
+        piece(10, 10, 690, 30), piece(10, 40, 400, 60),
+        piece(20, 110, 40, 130), piece(120, 110, 300, 130), piece(20, 210, 40, 230), piece(120, 210, 300, 230),
+        piece(10, 310, 690, 330), piece(10, 340, 400, 360),
+    ]
+    assert in_cells(page, [5, 100, 300, 500, 700], [90, 190, 290])
+}
+
+test "a number in the middle of a tall cell does not split the cell" {
+    let page: Vec<Box> = []
+    for r in 0i32..2 {
+        let y = 100 + 200 * r
+        page.push(piece(20, y + 80, 40, y + 100))
+        for k in 0i32..4 { page.push(piece(120, y + 10 + 40 * k, 300, y + 30 + 40 * k)) }
+    }
+    assert in_cells(page, [5, 100, 700], [90, 290, 490])
+}
+
+test "ruled columns of text are not cut at the gaps between paragraphs" {
+    let page: Vec<Box> = []
+    add_column(mut page, 20, 290, 20, 4)
+    add_column(mut page, 20, 290, 200, 3)
+    add_column(mut page, 330, 620, 20, 9)
+    assert in_cells(page, [5, 310, 650], [0, 600])
+}
+
+test "a tall piece beside the text does not join its lines together" {
+    let page = [piece(50, 0, 300, 20), piece(0, 0, 30, 64), piece(80, 24, 300, 44), piece(50, 48, 300, 68)]
+    assert in_text(page)
+}
+
+test "words of one line keep their places in a table without lines" {
+    let page: Vec<Box> = []
+    for r in 0i32..4 {
+        let y = 100 * r
+        page.push(piece(0, y, 30, y + 20))
+        page.push(piece(100, y, 200, y + 20))
+        if r == 1 {
+            page.push(piece(300, y, 340, y + 20))
+            page.push(piece(345, y - 2, 400, y + 18))
+        } else {
+            page.push(piece(300, y, 400, y + 20))
+        }
+        page.push(piece(500, y, 600, y + 20))
+    }
+    assert in_text(page)
+}
+
+test "a dense table without lines is still read row by row" {
+    let page: Vec<Box> = []
+    for r in 0i32..5 {
+        let y = 24 * r
+        for c in 0i32..4 { page.push(piece(150 * c, y, 150 * c + 60, y + 20)) }
+    }
+    assert in_text(page)
+}

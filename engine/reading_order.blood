@@ -12,48 +12,105 @@ pub fn reading_order(boxes: [Box]) -> Vec<u64> {
 }
 
 /// The order in a ruled table whose upright lines are at `xs` and level lines
-/// at `ys`: row by row, and each cell to its end before the next.
+/// at `ys`: row by row, and each cell to its end before the next. What lies
+/// above the first level line or below the last one is read as ordinary text.
 pub fn cell_order(boxes: [Box], xs: [i32], ys: [i32]) -> Vec<u64> {
-    let first = xs.len()
-    for b in boxes { first = std.num.min(first, column_of(b, xs)) }
-    let cuts = ys.to_vec()
-    let starts: Vec<u64> = []
-    for i in 0..boxes.len() { if column_of(boxes[i], xs) == first { starts.push(i) } }
-    starts.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
-    // Scans often lose the thin line between two rows, so a piece in the first
-    // column begins a row too, unless it only goes on from the piece above it.
-    let above: Option<i32> = .None
-    for i in starts {
-        let b = boxes[i]
-        let height = b.y1 - b.y0
-        let top = b.y0 - height * 2 / 5
-        let goes_on = if above is .Some(end) { b.y0 - end < height * 4 / 5 } else { false }
-        above = .Some(b.y1)
-        if goes_on { continue }
-        let lined = false
-        for y in cuts { if (top - y).abs() <= height * 3 / 2 { lined = true } }
-        if !lined { cuts.push(top) }
+    if ys.is_empty() { return reading_order(boxes) }
+    let level = ys.to_vec()
+    level.sort()
+    let before: Vec<u64> = []
+    let inside: Vec<u64> = []
+    let after: Vec<u64> = []
+    for i in 0..boxes.len() {
+        let middle = boxes[i].y0 + boxes[i].y1
+        if middle <= 2 * level[0] {
+            before.push(i)
+        } else if middle >= 2 * level[level.len() - 1] {
+            after.push(i)
+        } else {
+            inside.push(i)
+        }
     }
-    let keys: Vec<(u64, u64)> = []
-    for b in boxes {
-        let row: u64 = 0
-        for y in cuts { if b.y0 + b.y1 > 2 * y { row += 1 } }
-        keys.push((row, column_of(b, xs)))
-    }
-    let sorted: Vec<u64> = []
-    for i in 0..boxes.len() { sorted.push(i) }
-    sorted.sort_by { a, b => keys[a].cmp(keys[b]) }
     let out: Vec<u64> = []
-    let cell: Vec<u64> = []
+    read_region(boxes, before, mut out)
+    if !inside.is_empty() {
+        let cuts = row_cuts(boxes, inside, xs, level)
+        let keys: Vec<(u64, u64)> = []
+        for i in inside { keys.push((lines_above(boxes[i], cuts), column_of(boxes[i], xs))) }
+        by_cells(boxes, inside, keys, mut out)
+    }
+    read_region(boxes, after, mut out)
+    out
+}
+
+/// The level lines, and a line for each row whose own line the scan lost: a
+/// second number in the first column of one row shows where such a row begins.
+fn row_cuts(boxes: [Box], inside: [u64], xs: [i32], level: [i32]) -> Vec<i32> {
+    let cuts = level.to_vec()
+    let first = xs.len()
+    for i in inside { first = std.num.min(first, column_of(boxes[i], xs)) }
+    let column: Vec<u64> = []
+    for i in inside { if column_of(boxes[i], xs) == first { column.push(i) } }
+    // Only a narrow first column numbers rows. A wide one is running text, as
+    // on a framed page, and the gaps between its paragraphs part no cells.
+    let numbers = bounds_of(boxes, column)
+    let table = bounds_of(boxes, inside)
+    if 3 * (numbers.x1 - numbers.x0) > table.x1 - table.x0 { return cuts }
+    let starts = row_starts(boxes, column)
+    for k in 1..starts.len() {
+        let b = boxes[starts[k]]
+        if lines_above(boxes[starts[k - 1]], level) != lines_above(b, level) { continue }
+        let cut = b.y0 - (b.y1 - b.y0) * 2 / 5
+        // A row begins where nothing of the row before it goes on.
+        let crossed = false
+        for i in inside {
+            let q = boxes[i]
+            let slack = (q.y1 - q.y0) / 4
+            if q.y0 + slack < cut && cut < q.y1 - slack { crossed = true }
+        }
+        if !crossed { cuts.push(cut) }
+    }
+    cuts
+}
+
+/// Of the pieces of one column, from the top, those that do not only go on
+/// from the piece above them.
+fn row_starts(boxes: [Box], column: [u64]) -> Vec<u64> {
+    let sorted = column.to_vec()
+    sorted.sort_by { a, b => boxes[a].y0.cmp(boxes[b].y0) }
+    let starts: Vec<u64> = []
+    let end = 0
     for i in sorted {
-        if !cell.is_empty() && keys[cell[0]] != keys[i] {
+        let b = boxes[i]
+        if starts.is_empty() || b.y0 - end >= (b.y1 - b.y0) * 4 / 5 { starts.push(i) }
+        end = b.y1
+    }
+    starts
+}
+
+/// How many of `ys` are above the middle of `b`.
+fn lines_above(b: Box, ys: [i32]) -> u64 {
+    let n: u64 = 0
+    for y in ys { if b.y0 + b.y1 > 2 * y { n += 1 } }
+    n
+}
+
+/// Read `idx` cell by cell, `keys` being the row and column of each.
+fn by_cells(boxes: [Box], idx: [u64], keys: [(u64, u64)], mut out: Vec<u64>) {
+    let sorted: Vec<u64> = []
+    for k in 0..idx.len() { sorted.push(k) }
+    sorted.sort_by { a, b => keys[a].cmp(keys[b]) }
+    let cell: Vec<u64> = []
+    let at = (0u64, 0u64)
+    for k in sorted {
+        if !cell.is_empty() && keys[k] != at {
             take_lines(boxes, cell, mut out)
             cell = []
         }
-        cell.push(i)
+        at = keys[k]
+        cell.push(idx[k])
     }
     take_lines(boxes, cell, mut out)
-    out
 }
 
 /// How many upright lines are left of the middle of `b`.
@@ -74,7 +131,8 @@ fn take_lines(boxes: [Box], idx: [u64], mut out: Vec<u64>) {
             take_line(boxes, line, mut out)
             line = []
         }
-        if line.is_empty() { bottom = boxes[i].y1 }
+        // The shortest piece ends the line, so a tall one does not swallow the next.
+        bottom = if line.is_empty() { boxes[i].y1 } else { std.num.min(bottom, boxes[i].y1) }
         line.push(i)
     }
     take_line(boxes, line, mut out)
@@ -210,15 +268,12 @@ fn read_region(boxes: [Box], idx: [u64], mut out: Vec<u64>) {
 fn rows_of(boxes: [Box], idx: [u64], xs: [i32], height: i32, mut out: Vec<u64>) {
     let starts: Vec<i32> = []
     for i in idx { if column_of(boxes[i], xs) == 0 { starts.push(boxes[i].y0) } }
-    let keys: Vec<(u64, u64, i32, i32)> = []
+    let keys: Vec<(u64, u64)> = []
     for i in idx {
         let b = boxes[i]
         let row: u64 = 0
         for y in starts { if 2 * y <= b.y0 + b.y1 + height { row += 1 } }
-        keys.push((row, column_of(b, xs), b.y0, b.x0))
+        keys.push((row, column_of(b, xs)))
     }
-    let sorted: Vec<u64> = []
-    for k in 0..idx.len() { sorted.push(k) }
-    sorted.sort_by { a, b => keys[a].cmp(keys[b]) }
-    for k in sorted { out.push(idx[k]) }
+    by_cells(boxes, idx, keys, mut out)
 }
