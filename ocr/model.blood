@@ -1,0 +1,298 @@
+/// A model: its graph as a text of one node on each line, and its numbers.
+///
+/// - `c ID FROM RANK DIMS...`: a constant, the numbers from `FROM` on.
+/// - `i ID` and `o ID`: what goes in and what comes out.
+/// - `n OP INS IDS... OUTS IDS... NAME=VALUES...`: one operation.
+namespace octavo_ocr
+
+struct Node {
+    op: str
+    inputs: Vec<u64>
+    output: u64
+    /// `NAME` and its comma separated values.
+    attrs: Vec<(str, str)>
+    /// The values that no later node reads.
+    dead: Vec<u64>
+}
+
+pub struct Model {
+    nodes: Vec<Node>
+    /// The constants by their ids, empty at the ids that nodes fill.
+    values: Vec<Tensor>
+    constant: Vec<bool>
+    input: u64
+    output: u64
+}
+
+/// Largest id a graph may use.
+const IDS: u64 = 100_000
+
+fn number(f: [str], at: u64) -> u64 fails { std.Malformed, std.Overflow } {
+    if at >= f.len() { fail std.Malformed { at } }
+    let n = std.num.parse_u64(f[at])?
+    n
+}
+
+fn ident(f: [str], at: u64) -> u64 fails { std.Malformed, std.Overflow } {
+    let n = number(f, at)?
+    if n >= IDS { fail std.Malformed { at } }
+    n
+}
+
+fn float_at(bytes: [u8], at: u64) -> f32 {
+    let bits = bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+    std.f32.from_bits(bits)
+}
+
+fn Model.hold(mut m: Model, id: u64) {
+    while m.values.len() <= id {
+        m.values.push(Tensor { shape: [], data: [] })
+        m.constant.push(false)
+    }
+}
+
+/// `weights` are little-endian 32-bit floats.
+pub fn Model.load(graph: str, weights: [u8]) -> Model fails { std.Malformed, std.Overflow } {
+    let m = Model { nodes: [], values: [], constant: [], input: 0, output: 0 }
+    let line_no: u64 = 0
+    for line in graph.lines() {
+        line_no += 1
+        let f = line.split(" ")
+        if f.len() < 2 { continue }
+        if f[0] == "c" {
+            let id = ident(f, 1)?
+            let from = number(f, 2)?
+            let rank = number(f, 3)?
+            let shape: Vec<u64> = []
+            let n: u64 = 1
+            for k in 0..rank {
+                let d = number(f, 4 + k)?
+                if d > weights.len() { fail std.Malformed { at: line_no } }
+                shape.push(d)
+                n *= d
+                if n > weights.len() { fail std.Malformed { at: line_no } }
+            }
+            if from > weights.len() / 4 || n > weights.len() / 4 - from { fail std.Malformed { at: line_no } }
+            m.hold(id)
+            m.values[id] = Tensor { shape, data: [float_at(weights, (from + i) * 4) for i in 0..n] }
+            m.constant[id] = true
+        } else if f[0] == "i" {
+            m.input = ident(f, 1)?
+            m.hold(m.input)
+        } else if f[0] == "o" {
+            m.output = ident(f, 1)?
+            m.hold(m.output)
+        } else if f[0] == "n" {
+            let ins = number(f, 2)?
+            let inputs: Vec<u64> = []
+            for k in 0..ins { inputs.push(ident(f, 3 + k)?) }
+            if number(f, 3 + ins)? != 1 || inputs.is_empty() { fail std.Malformed { at: line_no } }
+            let output = ident(f, 4 + ins)?
+            let attrs: Vec<(str, str)> = []
+            for k in 5 + ins..f.len() {
+                let pair = f[k].split("=")
+                if pair.len() == 2 { attrs.push((pair[0].clone(), pair[1].clone())) }
+            }
+            for id in inputs { m.hold(id) }
+            m.hold(output)
+            m.nodes.push(Node { op: f[1].clone(), inputs, output, attrs, dead: [] })
+        } else {
+            fail std.Malformed { at: line_no }
+        }
+    }
+    m.tidy()?
+    m
+}
+
+/// Follow `Identity` nodes back to what they repeat, see that every node has
+/// its inputs by the time it runs, and note where each value is last read.
+fn Model.tidy(mut m: Model) fails { std.Malformed } {
+    let name: Vec<u64> = [i for i in 0..m.values.len()]
+    let ready = m.constant.clone()
+    ready[m.input] = true
+    let kept: Vec<Node> = []
+    for k in 0..m.nodes.len() {
+        let inputs: Vec<u64> = [name[at] for at in m.nodes[k].inputs]
+        for id in inputs { if !ready[id] { fail std.Malformed { at: k } } }
+        let output = m.nodes[k].output
+        if m.nodes[k].op == "Identity" {
+            name[output] = inputs[0]
+        } else {
+            ready[output] = true
+            kept.push(Node { op: m.nodes[k].op.clone(), inputs, output, attrs: m.nodes[k].attrs.clone(), dead: [] })
+        }
+    }
+    m.output = name[m.output]
+    if !ready[m.output] { fail std.Malformed { at: m.output } }
+    let read = m.constant.clone()
+    read[m.output] = true
+    let k = kept.len()
+    while k > 0 {
+        k -= 1
+        let last: Vec<u64> = []
+        for id in kept[k].inputs {
+            if !read[id] {
+                read[id] = true
+                last.push(id)
+            }
+        }
+        kept[k].dead = last
+    }
+    m.nodes = kept
+}
+
+/// The values of the attribute `name`, or those of `fallback`.
+fn Node.list(n: Node, name: str, fallback: str) -> Vec<f32> fails { std.Malformed } {
+    let text = fallback.clone()
+    for a in n.attrs { if a.0 == name { text = a.1.clone() } }
+    let out: Vec<f32> = []
+    for part in text.split(",") {
+        let v = std.num.parse_f64(part) ?? -1000000.0
+        if v == -1000000.0 { fail std.Malformed { at: n.output } }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+/// Attribute `name` as `n` numbers that count something.
+fn Node.counts(node: Node, name: str, fallback: str, n: u64) -> Vec<u64> fails { std.Malformed } {
+    let list = node.list(name, fallback)?
+    if list.len() != n { fail std.Malformed { at: node.output } }
+    let out: Vec<u64> = []
+    for v in list {
+        if v < 0.0 { fail std.Malformed { at: node.output } }
+        out.push(v.to_u64())
+    }
+    out
+}
+
+fn axis_of(axis: f32, rank: u64) -> u64 fails { std.Malformed } {
+    let r = rank.to_f32()
+    let a = if axis < 0.0 { axis + r } else { axis }
+    if a < 0.0 || a >= r { fail std.Malformed { at: rank } }
+    a.to_u64()
+}
+
+fn Node.run(n: Node, v: [Tensor]) -> Tensor needs { std.tasks.Tasks } fails { std.Malformed } {
+    let i = n.inputs.clone()
+    let a = i[0]
+    let needed: u64 = if n.op == "BatchNormalization" { 5 } else if n.op == "Slice" { 4 } else if takes_two(n.op) { 2 } else { 1 }
+    if i.len() < needed { fail std.Malformed { at: n.output } }
+    if n.op == "Conv" || n.op == "ConvTranspose" {
+        let s = n.counts("strides", "1,1", 2)?
+        let p = n.counts("pads", "0,0,0,0", 4)?
+        let group = n.counts("group", "1", 1)?[0]
+        if v[a].shape.len() != 4 || v[i[1]].shape.len() != 4 || group == 0 { fail std.Malformed { at: n.output } }
+        let out = if n.op == "Conv" {
+            convolve(v[a], v[i[1]], group, Steps { sy: s[0], sx: s[1], py: p[0], px: p[1], pb: p[2], pr: p[3] })
+        } else {
+            if group != 1 || p[0] + p[1] + p[2] + p[3] != 0 { fail std.Malformed { at: n.output } }
+            convolve_up(v[a], v[i[1]], s[0], s[1])
+        }
+        if i.len() > 2 {
+            if by_channel(out, v[i[2]].with([1, out.shape[1], 1, 1]), false) is .Some(shifted) { return shifted.duplicate() }
+        }
+        return out
+    }
+    if n.op == "Add" || n.op == "Mul" {
+        let times = n.op == "Mul"
+        if by_channel(v[a], v[i[1]], times) is .Some(out) { return out.duplicate() }
+        if by_channel(v[i[1]], v[a], times) is .Some(out) { return out.duplicate() }
+        if times { return combine(v[a], v[i[1]]) { x, y => x * y } }
+        return combine(v[a], v[i[1]]) { x, y => x + y }
+    }
+    if n.op == "Sub" { return combine(v[a], v[i[1]]) { x, y => x - y } }
+    if n.op == "Div" { return combine(v[a], v[i[1]]) { x, y => x / y } }
+    if n.op == "Pow" { return combine(v[a], v[i[1]]) { x, y => std.f32.pow(x, y) } }
+    if n.op == "Sqrt" { return each(v[a]) { x => std.f32.sqrt(x) } }
+    if n.op == "Relu" { return each(v[a]) { x => if x > 0.0 { x } else { 0.0 } } }
+    if n.op == "Sigmoid" { return each(v[a]) { x => 1.0 / (1.0 + std.f32.exp(-x)) } }
+    if n.op == "HardSigmoid" {
+        let k = n.list("alpha", "0.2")?[0]
+        let b = n.list("beta", "0.5")?[0]
+        return each(v[a]) { x => clip01(x * k + b) }
+    }
+    if n.op == "HardSwish" { return each(v[a]) { x => x * clip01(x * 0.16666667 + 0.5) } }
+    if n.op == "MatMul" { return matmul(v[a], v[i[1]]) }
+    if n.op == "BatchNormalization" { return normalize(v[a], v[i[1]], v[i[2]], v[i[3]], v[i[4]], n.list("epsilon", "0.00001")?[0]) }
+    if n.op == "Reshape" { return reshape(v[a], v[i[1]]) }
+    if n.op == "Shape" { return Tensor { shape: [v[a].shape.len()], data: [d.to_f32() for d in v[a].shape] } }
+    if n.op == "Transpose" { return transpose(v[a], n.counts("perm", "0", v[a].shape.len())?) }
+    if n.op == "Softmax" { return softmax(v[a], axis_of(n.list("axis", "-1")?[0], v[a].shape.len())?) }
+    if n.op == "ReduceMean" { return mean_last(v[a]) }
+    if n.op == "GlobalAveragePool" { return pool(v[a], v[a].shape[2], v[a].shape[3], 1, 1) }
+    if n.op == "AveragePool" {
+        let k = n.counts("kernel_shape", "1,1", 2)?
+        let s = n.counts("strides", "1,1", 2)?
+        return pool(v[a], k[0], k[1], s[0], s[1])
+    }
+    if n.op == "Resize" {
+        // The scales are the last input given.
+        let scales = v[i[i.len() - 1]].data.clone()
+        if scales.len() != 4 || v[a].shape.len() != 4 { fail std.Malformed { at: n.output } }
+        return enlarge(v[a], scales[2], scales[3])
+    }
+    if n.op == "Concat" {
+        let axis = axis_of(n.list("axis", "0")?[0], v[a].shape.len())?
+        let out = v[a].duplicate()
+        for k in 1..i.len() { out = join(out, v[i[k]], axis) }
+        return out
+    }
+    if n.op == "Slice" {
+        let out = v[a].duplicate()
+        for k in 0..v[i[1]].data.len() {
+            let axis = axis_of(if i.len() > 3 { v[i[3]].data[k] } else { k.to_f32() }, out.shape.len())?
+            let step = if i.len() > 4 { v[i[4]].data[k].to_u64() } else { 1 }
+            if step == 0 { fail std.Malformed { at: n.output } }
+            out = slice(out, axis, v[i[1]].data[k], v[i[2]].data[k], step)
+        }
+        return out
+    }
+    if n.op == "Squeeze" {
+        let gone: Vec<u64> = []
+        if i.len() > 1 { for x in v[i[1]].data { gone.push(axis_of(x, v[a].shape.len())?) } }
+        let shape: Vec<u64> = []
+        for d in 0..v[a].shape.len() {
+            let drop = if i.len() > 1 { gone.contains(d) } else { v[a].shape[d] == 1 }
+            if !drop { shape.push(v[a].shape[d]) }
+        }
+        return v[a].with(shape)
+    }
+    if n.op == "Unsqueeze" {
+        let rank = v[a].shape.len() + v[i[1]].data.len()
+        let new: Vec<u64> = []
+        for x in v[i[1]].data { new.push(axis_of(x, rank)?) }
+        let shape: Vec<u64> = []
+        let from: u64 = 0
+        for d in 0..rank {
+            if new.contains(d) {
+                shape.push(1)
+            } else {
+                shape.push(v[a].shape[from])
+                from += 1
+            }
+        }
+        return v[a].with(shape)
+    }
+    fail std.Malformed { at: n.output }
+}
+
+fn clip01(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// What the model answers to `input`.
+pub fn Model.run(m: Model, move input: Tensor) -> Tensor needs { std.tasks.Tasks } fails { std.Malformed } {
+    let values: Vec<Tensor> = [t.duplicate() for t in m.values]
+    values[m.input] = input
+    for n in m.nodes {
+        let made = n.run(values)?
+        values[n.output] = made
+        // A large page would not fit in memory with every value kept.
+        for id in n.dead { values[id] = Tensor { shape: [], data: [] } }
+    }
+    values[m.output].duplicate()
+}
+
+/// Whether the operation reads a second value.
+fn takes_two(op: str) -> bool {
+    op == "Conv" || op == "ConvTranspose" || op == "Add" || op == "Sub" || op == "Mul" || op == "Div" || op == "Pow" || op == "MatMul" || op == "Reshape" || op == "Resize" || op == "Unsqueeze"
+}
