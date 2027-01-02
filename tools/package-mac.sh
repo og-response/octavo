@@ -19,6 +19,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp out/octavo-app out/octavo "$app/Contents/MacOS/"
 cp LICENSE "$app/Contents/Resources/"
+cp -R models "$app/Contents/Resources/octavo-models"
 sed "s/@VERSION@/$version/g" tools/mac/Info.plist > "$app/Contents/Info.plist"
 
 mkdir "$work/octavo.iconset"
