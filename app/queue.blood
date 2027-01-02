@@ -21,7 +21,7 @@ fn Reader.dispatch(mut r: Reader, move wish: Wish) {
         r.changing = true
         r.recognizing = true
         r.flying = .Some(.Hidden([]))
-    } else if wish is .Print { .. } {
+    } else if wish is .Print { .. } | .PrintOn { .. } {
         // The document stays as it is until the last sheet is out.
         r.changing = true
         r.printing = true

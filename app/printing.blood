@@ -6,6 +6,8 @@ namespace octavo_app
 struct Printing {
     pages: Vec<u64>
     title: str
+    /// The printer and the copies, where the system was not asked for them.
+    to: Option<(str, u32)>
     /// How many sheets the printer has taken.
     next: u64 = 0
     /// The sheet it prints on, once the job is started.
@@ -30,10 +32,14 @@ fn choose_printers(asked: std.sync.Channel<PrintAsk>, jobs: std.sync.Channel<Job
         let .Ok(want) = (try asked.recv()) else { return }
         let chosen = octavo_print.ask(want.count, want.at)
         if chosen is .Pages(pages) {
-            let _ = jobs.send(Job { tab: want.tab, ask: .Some(.Print { pages: [p for p in pages], title: want.title.clone() }) })
+            let _ = jobs.send(Job { tab: want.tab, ask: .Some(.Print { pages: [p for p in pages], title: want.title.clone(), to: .None }) })
         } else {
-            let why: Option<str> = if chosen is .Unavailable { .Some("The print dialog could not be opened.") } else { .None }
-            if told.send(Answer { tab: want.tab, told: .NotPrinted(why) }) is .Ok(_) { ovel_window.wake() }
+            let say: Told = match chosen {
+                .Own(printer) => .AskPrinter(printer.clone())
+                .Unavailable => .NotPrinted(.Some("The print dialog could not be opened."))
+                _ => .NotPrinted(.None)
+            }
+            if told.send(Answer { tab: want.tab, told: say }) is .Ok(_) { ovel_window.wake() }
         }
     }
 }
@@ -44,8 +50,8 @@ fn printed_words(sheets: u64, stopped: bool) -> str {
     if sheets == 1 { "1 page was sent to the printer" } else { "$sheets pages were sent to the printer" }
 }
 
-fn Worker.start_printing(mut w: Worker, move pages: Vec<u64>, title: str) {
-    w.printing = .Some(Printing { pages, title: title.clone() })
+fn Worker.start_printing(mut w: Worker, move pages: Vec<u64>, title: str, move to: Option<(str, u32)>) {
+    w.printing = .Some(Printing { pages, title: title.clone(), to })
 }
 
 /// Nothing that the window waits for more than a long job is left.
@@ -61,6 +67,7 @@ fn Worker.print(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, octav
         return .Some(.Printed { sheets: job.next, stopped: true })
     }
     if job.paper is .None {
+        if job.to is .Some((name, copies)) { octavo_print.Printer.choose(name, copies) }
         job.paper = octavo_print.Printer.begin(job.title)
         if job.paper is .None { return .Some(.Refused("The printer could not be started.")) }
     }

@@ -154,6 +154,10 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                     let title = if tabs.index_of(tab) is .Some(i) { name_of(tabs.list[i].reader.path) } else { "Octavo" }
                     let _ = print_asks.send(PrintAsk { tab, count, at, title: title.clone() })
                 }
+                .PrintOn { pages, printer, copies } => {
+                    let title = if tabs.index_of(tab) is .Some(i) { name_of(tabs.list[i].reader.path) } else { "Octavo" }
+                    let _ = asks.send(Job { tab, ask: .Some(.Print { pages: [p for p in pages], title: title.clone(), to: .Some((printer.clone(), copies)) }) })
+                }
                 .StopPrinting => { let _ = asks.send(Job { tab, ask: .Some(.StopPrinting) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
                 .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }

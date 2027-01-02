@@ -48,6 +48,8 @@ enum Wish {
     /// shows page `at`, and end the job.
     Print { count: u64, at: u64 }
     StopPrinting
+    /// Send these pages to the printer of this name, so many times.
+    PrintOn { pages: Vec<u64>, printer: str, copies: u32 }
     Undo
     Redo
     Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
@@ -742,6 +744,10 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.proceed(mut host)
         }
         .NotPrinted(why) => r.not_printed(mut host, why.clone())
+        .AskPrinter(printer) => {
+            r.not_printed(mut host, .None)
+            r.open_dialog(mut host, .Print { printer: printer.clone() })
+        }
         .Printing { done, total } => r.say(.Busy, "Printing page ${done + 1} of $total…", .None)
         .Printed { sheets, stopped } => {
             r.say(.Done, printed_words(sheets, stopped), .None)

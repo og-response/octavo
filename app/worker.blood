@@ -47,7 +47,8 @@ enum Ask {
     /// End that, and keep what was read.
     StopRecognizing
     /// Send these pages to the printer that was chosen, and end that.
-    Print { pages: Vec<u64>, title: str }
+    /// `to` is the printer and the copies that the window asked for itself.
+    Print { pages: Vec<u64>, title: str, to: Option<(str, u32)> }
     StopPrinting
     /// The blocks of text, or the links, of these pages.
     Blocks(u64)
@@ -78,6 +79,8 @@ enum Told {
     Printed { sheets: u64, stopped: bool }
     /// The dialog was left without a job, or could not be shown.
     NotPrinted(Option<str>)
+    /// The window is to ask for the printer; this is the default one.
+    AskPrinter(str)
     /// A recognition ended: `read` pages got their text, `had` had it.
     Recognized { read: u64, had: u64 }
     Changed(Changed)
@@ -227,8 +230,8 @@ fn Worker.take(mut w: Worker, move ask: Ask) -> Option<Told> needs { octavo.Syst
         .Change(change) => .Some(w.change(change))
         .Recognize => w.start_recognizing()
         .StopRecognizing => w.stop_recognizing()
-        .Print { pages, title } => {
-            w.start_printing([p for p in pages], title)
+        .Print { pages, title, to } => {
+            w.start_printing([p for p in pages], title, to.clone())
             .None
         }
         .StopPrinting => {
