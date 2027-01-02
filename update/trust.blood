@@ -4,7 +4,7 @@ namespace octavo_update
 
 /// The public half of the key that signs releases, as 64 hex digits.
 /// `tools/new-update-key.sh` writes this line.
-pub const RELEASE_KEY: str = ""
+pub const RELEASE_KEY: str = "2915d679369b443fbaabec9810dc6758af0a1b8afc9017dd1044ddff280dabaa"
 
 /// Whether `signature`, 64 bytes in base64, is the one that the owner of `key`
 /// made for exactly these bytes.
