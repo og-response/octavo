@@ -1,0 +1,60 @@
+namespace octavo
+
+fn one_white_page() -> Vec<u8> {
+    pdf_of([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ])
+}
+
+fn hidden(text: str, x: f64, y: f64, length: f64) -> HiddenLine { HiddenLine { text: text.clone(), x, y, ux: 1.0, uy: 0.0, length, size: 12.0 } }
+
+/// The letters are written and read with the same widths, those of the sample.
+fn with_hidden(lines: [HiddenLine]) -> Document fails { Unreadable, EditError } {
+    let e = Editor.open(one_white_page())?
+    provide { SampleFont } { e.add_hidden_text(0, lines)? }
+    Document.open(e.save()?)?
+}
+
+test "hidden text is not seen, and is found" {
+    let d = with_hidden([hidden("Hello scan", 20.0, 40.0, 150.0), hidden("second", 20.0, 70.0, 30.0)])?
+    provide { SystemFonts.None } {
+        for px in d.render(0, 1.0).pixels { assert px == 0xFFFF_FFFF }
+        let text = d.read_text(0)
+        assert text.find(Needle.new("scan")).len() == 1
+        assert text.find(Needle.new("second")).len() == 1
+    }
+}
+
+test "a hidden line fills the length it is given, in the direction it runs" {
+    let down = HiddenLine { text: "AA", x: 180.0, y: 10.0, ux: 0.0, uy: 1.0, length: 60.0, size: 10.0 }
+    let d = with_hidden([hidden("AAAA", 20.0, 40.0, 150.0), down])?
+    provide { SampleFont } {
+        let text = d.read_text(0)
+        let found = text.find(Needle.new("AAAA"))
+        assert found.len() == 1
+        let first = text.letters[found[0].from].area
+        let last = text.letters[found[0].to - 1].area
+        assert close_to(first.x0, 20.0, 0.5) && close_to(last.x1, 170.0, 0.5)
+        assert first.y0 < 40.0 && first.y1 > 30.0
+        let turned = text.find(Needle.new("AA")).len()
+        assert turned >= 1
+        let low = 0.0f64
+        for l in text.letters { if l.area.x0 > 175.0 { low = low.max(l.area.y1) } }
+        assert close_to(low, 70.0, 0.5)
+    }
+}
+
+test "no lines change nothing, and a size that cannot be is refused" {
+    let e = Editor.open(one_white_page())?
+    provide { SystemFonts.None } {
+        e.add_hidden_text(0, [])?
+        assert !e.is_changed()
+        let bad = hidden("x", 0.0, 0.0, 10.0)
+        bad.size = -1.0
+        let refused = false
+        try { e.add_hidden_text(0, [bad])? } catch { EditError { .. } => { refused = true } }
+        assert refused
+    }
+}
