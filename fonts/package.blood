@@ -1,7 +1,7 @@
 /// The fonts of this computer, for PDFs that leave theirs out.
 Package {
     name: "octavo_fonts"
-    version: "0.0.2"
+    version: "0.0.3"
     caps: [.Fs]
     deps: [
         Dep { name: "octavo" }

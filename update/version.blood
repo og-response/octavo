@@ -2,7 +2,7 @@ namespace octavo_update
 
 /// The version of this build. The release workflow checks that it is the one
 /// of the packages.
-pub const VERSION: str = "0.0.2"
+pub const VERSION: str = "0.0.3"
 
 /// Whether `candidate` is later than `current`. What is not three numbers with
 /// dots between them, with or without a `v` before them, is never later.
