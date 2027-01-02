@@ -1,0 +1,48 @@
+namespace octavo_ocr
+
+fn weights(values: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in values {
+        let bits = std.f32.to_bits(v)
+        for k in 0u32..4 { out.push(((bits >> (8 * k)) & 0xFF).to_u8()) }
+    }
+    out
+}
+
+/// A finder that takes dark dots for text.
+fn dark_finder() -> Model fails { std.Malformed, std.Overflow } {
+    Model.load("c 1 0 4 1 3 1 1\ni 0\nn Conv 2 0 1 1 2\nn Sigmoid 1 2 1 3\no 3\n", weights([-4.0, -4.0, -4.0]))?
+}
+
+/// A reader that says "a" for each dark step of eight dots and nothing for a
+/// light one.
+fn dark_reader() -> Model fails { std.Malformed, std.Overflow } {
+    let values: Vec<f32> = Vec.filled(2 * 3 * 48 * 8, 0.0)
+    // It looks only at the middle of the line, as a strip is cut wider than it.
+    for c in 0u64..3 { for y in 20u64..28 { for x in 0u64..8 { values[(3 + c) * 48 * 8 + y * 8 + x] = -10.0 / 192.0 } } }
+    values.push(2.0)
+    let graph = "c 1 0 4 2 3 48 8\nc 5 2304 1 1\ni 0\nn Conv 2 0 1 1 2 strides=48,8\nn Squeeze 2 2 5 1 3\nn Transpose 1 3 1 4 perm=0,2,1\nn Softmax 1 4 1 6 axis=2\no 6\n"
+    let all = weights(values)
+    // The list of the axis to take out is the number after the weights.
+    Model.load(graph, all)?
+}
+
+test "a page is read line by line in order" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            let r = Reader.new(dark_finder()?, dark_reader()?, "a\n")
+            let page = Photo.new(800, 736)
+            black(mut page, 100, 400, 500, 430)
+            black(mut page, 100, 200, 300, 230)
+            let lines = r.read(page)?
+            assert lines.len() == 2
+            assert lines[0].area.y0 < 210 && lines[1].area.y0 > 350
+            assert lines[0].text.len() >= 1 && lines[0].sure > 0.5
+            assert r.read(Photo.new(800, 736))?.is_empty()
+            assert r.read(Photo.new(0, 0))?.is_empty()
+        } catch {
+            std.Malformed { at } => assert false
+            std.Overflow {} => assert false
+        }
+    }
+}

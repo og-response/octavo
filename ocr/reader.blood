@@ -1,0 +1,43 @@
+/// Reads a whole page: finds its lines, reads each, and puts them in the order
+/// a person reads them.
+namespace octavo_ocr
+
+pub struct Reader {
+    finder: Model
+    reader: Model
+    /// The characters the reading model tells apart, one for each class.
+    chars: Vec<str>
+}
+
+pub struct Line {
+    pub text: str
+    pub strip: Strip
+    /// The upright box around the line, in dots of the page.
+    pub area: octavo.Box
+    pub sure: f32
+}
+
+/// Lines the model is less sure of than this are specks and stains.
+const SURE: f32 = 0.5
+
+pub fn Reader.new(move finder: Model, move reader: Model, chars: str) -> Reader {
+    Reader { finder, reader, chars: ["$line" for line in chars.lines()] }
+}
+
+/// The lines of `page` in reading order.
+pub fn Reader.read(r: Reader, page: Photo) -> Vec<Line> needs { std.tasks.Tasks } fails { std.Malformed } {
+    let found: Vec<Line> = []
+    for s in lines_of(r.finder, page)? {
+        let (text, sure) = read_line(r.reader, r.chars, page, s)?
+        if text.is_empty() || sure < SURE { continue }
+        found.push(Line { text, strip: s, area: s.bounds(page.width, page.height), sure })
+    }
+    let boxes: Vec<octavo.Box> = [line.area for line in found]
+    let rules = octavo.Rules.find(page.gray(), page.width, page.height)
+    let order = if rules.is_table() { octavo.cell_order(boxes, rules.xs, rules.ys) } else { octavo.reading_order(boxes) }
+    let out: Vec<Line> = []
+    for i in order {
+        out.push(Line { text: found[i].text.clone(), strip: found[i].strip, area: found[i].area, sure: found[i].sure })
+    }
+    out
+}
