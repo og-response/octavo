@@ -89,6 +89,9 @@ jobs:
         with: { persist-credentials: false, submodules: true }
       - uses: ./.github/actions/setup
       - run: blood test engine ocr print export app cli update
+        env:
+          # A runner's first page to a printer, or read by the models, is slow.
+          BLOOD_TEST_TIMEOUT_MS: 120000
 
   build:
     name: build (${{ matrix.name }})
