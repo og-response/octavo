@@ -221,3 +221,35 @@ test "a written file is taken only with its pages" {
     ])
     assert with_pages(empty, [3, 4]) is .None
 }
+
+/// How wide and how tall the black on a page of `e` is.
+fn black_extent_of(mut e: Editor, page: u64) -> (u64, u64) fails { Unreadable, EditError } {
+    let d = Document.open(e.save()?)?
+    let b = provide { SystemFonts.None } { d.render(page, 1.0) }
+    let (x0, y0, x1, y1) = (b.width, b.height, 0u32, 0u32)
+    for y in 0..b.height {
+        for x in 0..b.width {
+            if b.pixels[(y * b.width + x).to_u64()] != 0x0000_00FF { continue }
+            x0 = std.num.min(x0, x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, x + 1)
+            y1 = std.num.max(y1, y + 1)
+        }
+    }
+    ((x1 - x0).to_u64(), (y1 - y0).to_u64())
+}
+
+test "what is added while a turn is set stands turned, and upright after it" {
+    let black = Color.rgb(0, 0, 0)
+    let turned = Editor.open(three_pages())?
+    turned.turn(90.0, 40.0, 20.0)
+    turned.add_line(2, 20.0, 20.0, 60.0, 20.0, black, 4.0)?
+    let (across, down) = black_extent_of(mut turned, 2)?
+    assert down > 30 && across < 10
+    let upright = Editor.open(three_pages())?
+    upright.turn(90.0, 40.0, 20.0)
+    upright.turn(0.0, 0.0, 0.0)
+    upright.add_line(2, 20.0, 20.0, 60.0, 20.0, black, 4.0)?
+    let (wide, high) = black_extent_of(mut upright, 2)?
+    assert wide > 30 && high < 10
+}
