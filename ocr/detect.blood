@@ -1,0 +1,215 @@
+/// Where the lines of text are: the model gives each dot its chance of being
+/// text, and each patch of likely dots becomes a narrow rectangle.
+namespace octavo_ocr
+
+/// A rectangle around a line of text, possibly at an angle.
+@derive(Copy, Show)
+pub struct Strip {
+    pub cx: f32
+    pub cy: f32
+    /// A step of length 1 in the direction the text runs.
+    pub ux: f32
+    pub uy: f32
+    pub length: f32
+    pub height: f32
+}
+
+/// The upright box around a strip, kept inside a page of `width` by `height`.
+pub fn Strip.bounds(s: Strip, width: u64, height: u64) -> octavo.Box {
+    let half_x = (std.f32.abs(s.ux) * s.length + std.f32.abs(s.uy) * s.height) / 2.0
+    let half_y = (std.f32.abs(s.uy) * s.length + std.f32.abs(s.ux) * s.height) / 2.0
+    octavo.Box {
+        x0: inside(s.cx - half_x, width)
+        y0: inside(s.cy - half_y, height)
+        x1: inside(s.cx + half_x, width)
+        y1: inside(s.cy + half_y, height)
+    }
+}
+
+fn inside(v: f32, size: u64) -> i32 {
+    let top = size.to_f32()
+    let kept = if v < 0.0 { 0.0 } else if v > top { top } else { v }
+    (kept + 0.5).to_u64().to_i32()
+}
+
+/// The size a page is looked at: its short side at least 736 dots, its long
+/// side at most 2000, both in whole blocks of 32.
+fn looked_at(width: u64, height: u64) -> (u64, u64) {
+    let (short, long) = (std.num.min(width, height).to_f32(), std.num.max(width, height).to_f32())
+    let ratio: f32 = 1.0
+    if short < 736.0 { ratio = 736.0 / short }
+    if long * ratio > 2000.0 { ratio = 2000.0 / long }
+    (blocks(width, ratio), blocks(height, ratio))
+}
+
+/// A dot is text above this chance, and a patch is a line if its mean is above
+/// the second one.
+const DOT: f32 = 0.3
+const PATCH: f32 = 0.5
+
+/// The model sees each line a little narrower than it is: its rectangle grows
+/// by this share of its area over its outline.
+const GROW: f32 = 1.6
+
+/// The lines of text of `page`.
+pub fn lines_of(finder: Model, page: Photo) -> Vec<Strip> needs { std.tasks.Tasks } fails { std.Malformed } {
+    if page.width == 0 || page.height == 0 { return [] }
+    let (w, h) = looked_at(page.width, page.height)
+    let seen = page.resized(w, h)
+    let chances = finder.run(seen.tensor(w))?
+    if chances.data.len() != w * h { fail std.Malformed { at: chances.data.len() } }
+    strips(chances.data, w, h, page.width, page.height)
+}
+
+/// The rectangles of the patches of a `w` by `h` map, measured on a page of
+/// `to_w` by `to_h`.
+fn strips(chances: [f32], w: u64, h: u64, to_w: u64, to_h: u64) -> Vec<Strip> {
+    // Each likely dot reaches one dot right and down, which closes small gaps.
+    let text = Vec.filled(w * h, false)
+    for y in 0..h {
+        for x in 0..w {
+            if chances[y * w + x] > DOT {
+                for dy in 0..std.num.min(2, h - y) { for dx in 0..std.num.min(2, w - x) { text[(y + dy) * w + x + dx] = true } }
+            }
+        }
+    }
+    let seen = Vec.filled(w * h, false)
+    let out: Vec<Strip> = []
+    for start in 0..w * h {
+        if !text[start] || seen[start] { continue }
+        let edge = outline(text, mut seen, w, h, start)
+        let rect = tightest(hull(edge))
+        if lower(rect.length, rect.height) < 3.0 { continue }
+        if mean_inside(rect, chances, w, h) < PATCH { continue }
+        let more = rect.length * rect.height * GROW / (rect.length + rect.height)
+        rect.length += more
+        rect.height += more
+        if lower(rect.length, rect.height) < 5.0 { continue }
+        let line = upright(rect).scaled(to_w.to_f32() / w.to_f32(), to_h.to_f32() / h.to_f32())
+        if line.length > 3.0 && line.height > 3.0 { out.push(line) }
+    }
+    out
+}
+
+/// The dots at the border of the patch that holds `start`.
+fn outline(text: [bool], mut seen: Vec<bool>, w: u64, h: u64, start: u64) -> Vec<(f32, f32)> {
+    let edge: Vec<(f32, f32)> = []
+    let todo: Vec<u64> = [start]
+    seen[start] = true
+    while todo.try_pop() is .Some(at) {
+        let (x, y) = (at % w, at / w)
+        let border = x == 0 || y == 0 || x + 1 == w || y + 1 == h || !text[at - 1] || !text[at + 1] || !text[at - w] || !text[at + w]
+        if border { edge.push((x.to_f32(), y.to_f32())) }
+        for ny in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, h) {
+            for nx in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, w) {
+                let next = ny * w + nx
+                if text[next] && !seen[next] {
+                    seen[next] = true
+                    todo.push(next)
+                }
+            }
+        }
+    }
+    edge
+}
+
+fn turn(o: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 { (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0) }
+
+/// The corners of the smallest shape without dents around `dots`.
+fn hull(dots: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let sorted = dots.to_vec()
+    sorted.sort_by { a, b => (a.0.to_i64(), a.1.to_i64()).cmp((b.0.to_i64(), b.1.to_i64())) }
+    if sorted.len() < 3 { return sorted }
+    let out: Vec<(f32, f32)> = []
+    for pass in 0u64..2 {
+        let from = out.len()
+        for k in 0..sorted.len() {
+            let p = sorted[if pass == 0 { k } else { sorted.len() - 1 - k }]
+            while out.len() >= from + 2 && turn(out[out.len() - 2], out[out.len() - 1], p) <= 0.0 { let _ = out.try_pop() }
+            out.push(p)
+        }
+        // The last corner of one side is the first of the other.
+        let _ = out.try_pop()
+    }
+    out
+}
+
+/// The rectangle of least area around a hull: one of its sides lies along it.
+fn tightest(corners: [(f32, f32)]) -> Strip {
+    let best = Strip { cx: 0.0, cy: 0.0, ux: 1.0, uy: 0.0, length: 0.0, height: 0.0 }
+    let least: f32 = -1.0
+    for k in 0..corners.len() {
+        let (a, b) = (corners[k], corners[(k + 1) % corners.len()])
+        let size = std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+        if size == 0.0 { continue }
+        let (ux, uy) = ((b.0 - a.0) / size, (b.1 - a.1) / size)
+        let (low, high, near, far) = (1.0e9f32, -1.0e9f32, 1.0e9f32, -1.0e9f32)
+        for p in corners {
+            let along = p.0 * ux + p.1 * uy
+            let across = p.1 * ux - p.0 * uy
+            low = lower(low, along)
+            high = higher(high, along)
+            near = lower(near, across)
+            far = higher(far, across)
+        }
+        let area = (high - low) * (far - near)
+        if least < 0.0 || area < least {
+            least = area
+            let (m, n) = ((low + high) / 2.0, (near + far) / 2.0)
+            best = Strip { cx: m * ux - n * uy, cy: m * uy + n * ux, ux, uy, length: high - low, height: far - near }
+        }
+    }
+    best
+}
+
+/// The mean chance of the dots within a rectangle.
+fn mean_inside(s: Strip, chances: [f32], w: u64, h: u64) -> f32 {
+    let area = s.bounds(w - 1, h - 1)
+    let sum: f32 = 0.0
+    let n: u64 = 0
+    for y in area.y0.to_u64()..area.y1.to_u64() + 1 {
+        for x in area.x0.to_u64()..area.x1.to_u64() + 1 {
+            let (dx, dy) = (x.to_f32() - s.cx, y.to_f32() - s.cy)
+            if std.f32.abs(dx * s.ux + dy * s.uy) > s.length / 2.0 + 0.5 { continue }
+            if std.f32.abs(dy * s.ux - dx * s.uy) > s.height / 2.0 + 0.5 { continue }
+            sum += chances[y * w + x]
+            n += 1
+        }
+    }
+    if n == 0 { 0.0 } else { sum / n.to_f32() }
+}
+
+/// The same rectangle with its text running rightwards, or upwards where it is
+/// much taller than wide.
+fn upright(s: Strip) -> Strip {
+    let (ux, uy, length, height) = (s.ux, s.uy, s.length, s.height)
+    if std.f32.abs(uy) > std.f32.abs(ux) {
+        let (vx, vy) = (-uy, ux)
+        ux = vx
+        uy = vy
+        length = s.height
+        height = s.length
+    }
+    if ux < 0.0 {
+        ux = -ux
+        uy = -uy
+    }
+    if height >= 1.5 * length {
+        return Strip { cx: s.cx, cy: s.cy, ux: uy, uy: -ux, length: height, height: length }
+    }
+    Strip { cx: s.cx, cy: s.cy, ux, uy, length, height }
+}
+
+fn Strip.scaled(s: Strip, fx: f32, fy: f32) -> Strip {
+    let (ax, ay) = (s.ux * fx, s.uy * fy)
+    let (bx, by) = (-s.uy * fx, s.ux * fy)
+    let along = std.f32.sqrt(ax * ax + ay * ay)
+    Strip { cx: s.cx * fx, cy: s.cy * fy, ux: ax / along, uy: ay / along, length: s.length * along, height: s.height * std.f32.sqrt(bx * bx + by * by) }
+}
+
+fn lower(a: f32, b: f32) -> f32 { if b < a { b } else { a } }
+
+fn higher(a: f32, b: f32) -> f32 { if b > a { b } else { a } }
+
+/// A side of `side` dots made `ratio` times as long, in whole blocks.
+fn blocks(side: u64, ratio: f32) -> u64 { std.num.max(((side.to_f32() * ratio / 32.0) + 0.5).to_u64(), 1) * 32 }

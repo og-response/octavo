@@ -1,0 +1,69 @@
+/// The picture of a page as the models take it.
+namespace octavo_ocr
+
+/// Three bytes a dot: red, green, blue.
+pub struct Photo {
+    pub width: u64
+    pub height: u64
+    pub rgb: Vec<u8>
+}
+
+pub fn Photo.new(width: u64, height: u64) -> Photo {
+    Photo { width, height, rgb: Vec.filled(width * height * 3, 255) }
+}
+
+pub fn Photo.of(page: octavo.Bitmap) -> Photo {
+    let out = Photo.new(page.width.to_u64(), page.height.to_u64())
+    for i in 0..page.pixels.len() {
+        let px = page.pixels[i]
+        out.rgb[3 * i] = (px >> 24).to_u8()
+        out.rgb[3 * i + 1] = ((px >> 16) & 0xFF).to_u8()
+        out.rgb[3 * i + 2] = ((px >> 8) & 0xFF).to_u8()
+    }
+    out
+}
+
+pub fn Photo.gray(p: Photo) -> Vec<u8> {
+    [((p.rgb[3 * i].to_u32() * 299 + p.rgb[3 * i + 1].to_u32() * 587 + p.rgb[3 * i + 2].to_u32() * 114 + 500) / 1000).to_u8() for i in 0..p.width * p.height]
+}
+
+/// The four dots around a place, mixed by how near each is. Places outside the
+/// picture take its edge.
+fn Photo.sample(p: Photo, x: f32, y: f32, mut out: Vec<u8>, at: u64) {
+    let (right, bottom) = ((p.width - 1).to_f32(), (p.height - 1).to_f32())
+    let cx = if x < 0.0 { 0.0 } else if x > right { right } else { x }
+    let cy = if y < 0.0 { 0.0 } else if y > bottom { bottom } else { y }
+    let (x0, y0) = (cx.to_u64(), cy.to_u64())
+    let (x1, y1) = (std.num.min(x0 + 1, p.width - 1), std.num.min(y0 + 1, p.height - 1))
+    let (fx, fy) = (cx - x0.to_f32(), cy - y0.to_f32())
+    for c in 0u64..3 {
+        let top = p.rgb[(y0 * p.width + x0) * 3 + c].to_f32() * (1.0 - fx) + p.rgb[(y0 * p.width + x1) * 3 + c].to_f32() * fx
+        let low = p.rgb[(y1 * p.width + x0) * 3 + c].to_f32() * (1.0 - fx) + p.rgb[(y1 * p.width + x1) * 3 + c].to_f32() * fx
+        out[at + c] = (top * (1.0 - fy) + low * fy + 0.5).to_u64().to_u8()
+    }
+}
+
+pub fn Photo.resized(p: Photo, width: u64, height: u64) -> Photo {
+    let out = Photo.new(width, height)
+    let (sx, sy) = (p.width.to_f32() / width.to_f32(), p.height.to_f32() / height.to_f32())
+    for y in 0..height {
+        for x in 0..width {
+            p.sample((x.to_f32() + 0.5) * sx - 0.5, (y.to_f32() + 0.5) * sy - 0.5, mut out.rgb, (y * width + x) * 3)
+        }
+    }
+    out
+}
+
+/// The picture as the input of a model: blue, green and red planes, from -1 to
+/// 1, filled with zeros out to `width`.
+fn Photo.tensor(p: Photo, width: u64) -> Tensor {
+    let t = Tensor.zeros([1, 3, p.height, width])
+    for c in 0u64..3 {
+        for y in 0..p.height {
+            for x in 0..std.num.min(p.width, width) {
+                t.data[(c * p.height + y) * width + x] = p.rgb[(y * p.width + x) * 3 + 2 - c].to_f32() / 127.5 - 1.0
+            }
+        }
+    }
+    t
+}
