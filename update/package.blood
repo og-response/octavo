@@ -2,7 +2,7 @@
 /// and puts it in the place of the programs that run.
 Package {
     name: "octavo_update"
-    version: "0.0.3"
+    version: "0.0.4"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Env, .Stdio]
     deps: [

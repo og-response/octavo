@@ -3,7 +3,7 @@
 /// hands it the models' bytes.
 Package {
     name: "octavo_ocr"
-    version: "0.0.3"
+    version: "0.0.4"
     caps: []
     test_caps: [.Scheduler]
     deps: [

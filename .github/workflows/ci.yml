@@ -46,7 +46,7 @@ jobs:
         run: |
           number=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' update/version.blood)
           [ -n "$number" ] || { echo "::error::update/version.blood names no version"; exit 1; }
-          for package in app bench cli engine export fonts update; do
+          for package in app bench cli engine export fonts ocr update; do
             grep -q "^    version: \"$number\"" "$package/package.blood" ||
               { echo "::error::$package/package.blood is not at version $number"; exit 1; }
           done
