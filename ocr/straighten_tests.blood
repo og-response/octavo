@@ -1,0 +1,86 @@
+namespace octavo_ocr
+
+/// Lines of "words": short black bars in rows.
+fn lined_page() -> Photo {
+    let p = Photo.new(600, 500)
+    for row in 0u64..10 {
+        let y = 90 + row * 32
+        for word in 0u64..5 { black(mut p, 110 + word * 80, y, 170 + word * 80, y + 10) }
+    }
+    p
+}
+
+/// `p` with its lines running at `angle` degrees.
+fn askew(p: Photo, angle: f64) -> Photo { Turn.new(p.width, p.height, -angle).page(p) }
+
+test "the lean of the lines is found, level, askew and on its side" {
+    let level = lined_page()
+    assert leans(level).0 == 0.0
+    for angle in [5.0f64, -3.0, 7.5, 90.0, 94.0] {
+        let found = leans(askew(level, angle)).0
+        // A page on its side may lie either way: that is told apart by reading.
+        let off = std.f64.abs(found - angle)
+        assert off <= 0.75 || std.f64.abs(off - 180.0) <= 0.75
+    }
+    assert leans(Photo.new(300, 200)) == (0.0, 90.0)
+    assert leans(Photo.new(0, 0)) == (0.0, 90.0)
+}
+
+test "the lines that are found tell whether a page is on its side" {
+    let along = Strip { cx: 0.0, cy: 0.0, ux: 1.0, uy: 0.0, length: 100.0, height: 10.0 }
+    let down = Strip { cx: 0.0, cy: 0.0, ux: 0.0, uy: 1.0, length: 300.0, height: 10.0 }
+    assert !on_its_side([]) && !on_its_side([along, along, along, along, down])
+    assert on_its_side([along, down])
+}
+
+test "a page whose columns gather more than its lines is still found on its side" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            let r = Reader.new(dark_finder()?, dark_reader()?, "a\n")
+            let page = Photo.new(800, 736)
+            for row in 0u64..4 { black(mut page, 150, 160 + row * 120, 650, 190 + row * 120) }
+            let lines = r.read(askew(page, 90.0))?
+            assert lines.len() == 4
+            for line in lines { assert std.f32.abs(line.strip.uy) > 0.99 }
+        } catch {
+            std.Malformed { at } => assert false
+            std.Overflow {} => assert false
+        }
+    }
+}
+
+test "a strip of a turned page is found back where it lies on the page" {
+    let t = Turn.new(400, 200, 90.0)
+    assert t.to_w == 200.0 && t.to_h == 400.0
+    let s = t.strip(Strip { cx: 100.0, cy: 200.0, ux: 1.0, uy: 0.0, length: 50.0, height: 10.0 })
+    assert close(s.cx, 200.0) && close(s.cy, 100.0)
+    assert std.f32.abs(s.ux) < 0.001 && s.uy > 0.999 && s.length == 50.0
+}
+
+test "turning a page puts the colour of its paper round it" {
+    let p = Photo.new(100, 60)
+    for i in 0..p.rgb.len() { p.rgb[i] = 200 }
+    let turned = Turn.new(100, 60, 5.0).page(p)
+    assert turned.width > 100 && turned.height > 60
+    for v in turned.rgb { assert v == 200 }
+}
+
+test "the lines of a page askew are read, and told where they lie on it" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            let r = Reader.new(dark_finder()?, dark_reader()?, "a\n")
+            let page = Photo.new(800, 736)
+            for row in 0u64..4 { black(mut page, 150, 160 + row * 120, 650, 190 + row * 120) }
+            let lines = r.read(askew(page, 5.0))?
+            assert lines.len() == 4
+            for line in lines {
+                // tan of 5 degrees
+                assert std.f32.abs(line.strip.uy / line.strip.ux - 0.0875) < 0.02
+            }
+            assert lines[0].strip.cy < lines[3].strip.cy
+        } catch {
+            std.Malformed { at } => assert false
+            std.Overflow {} => assert false
+        }
+    }
+}

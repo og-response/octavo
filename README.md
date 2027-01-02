@@ -80,7 +80,7 @@ The first build fetches the libraries of TLS and of signatures. On Windows run i
 
 `ocr/` reads the text of a page picture: it finds the lines, reads each and puts them in reading order, columns and tables included. In the window it is **Recognize text**, in the Tools card and in the Edit menu: pages that are pictures get their text laid over them unseen, so it can be found, selected and copied, and saved with the file. A page that has text already is left as it is, and Undo takes the layer away. The two models, one that finds lines and one that reads them, are in `models/`, with their licence, and travel with releases as `octavo-models/`. `tools/export_model.py` makes such files from an ONNX file.
 
-Known limits: a page that lies sideways or askew is not straightened first, and a page takes several seconds.
+A scan that is askew by up to 8 degrees, on its side or upside down is turned upright before it is read, and the page itself stays as it was. Known limits: a page takes several seconds.
 
 ## The website
 

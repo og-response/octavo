@@ -24,25 +24,81 @@ pub fn Reader.new(move finder: Model, move reader: Model, chars: str) -> Reader 
     Reader { finder, reader, chars: ["$line" for line in chars.lines()] }
 }
 
-/// The lines of `page` in reading order.
+/// Lines this many are read both ways to tell whether a page is upside down,
+/// and this much surer the other way has to be.
+const TRIED: u64 = 6
+const OVER: f32 = 1.2
+
+/// The lines of `page` in reading order. A page that is askew, on its side or
+/// upside down is turned upright first; the lines are told where they lie on
+/// the page as it is.
 pub fn Reader.read(r: Reader, page: Photo) -> Vec<Line> needs { std.tasks.Tasks } fails { std.Malformed } {
-    let strips = lines_of(r.finder, page)?
+    let (angle, other) = leans(page)
+    let (upright, strips) = r.find(page, angle)?
+    if on_its_side(strips) {
+        angle = other
+        let (side, found) = r.find(page, angle)?
+        upright = side
+        strips = found
+    }
+    let lines = r.read_strips(upright, strips)?
+    if r.upside_down(upright, lines)? {
+        let (upright, strips) = r.find(page, angle + 180.0)?
+        let turned = r.read_strips(upright, strips)?
+        return ordered(upright, turned, .Some(Turn.new(page.width, page.height, angle + 180.0)), page)
+    }
+    ordered(upright, lines, if angle == 0.0 { .None } else { .Some(Turn.new(page.width, page.height, angle)) }, page)
+}
+
+/// The page turned by `angle`, and where its lines are.
+fn Reader.find(r: Reader, page: Photo, angle: f64) -> (Photo, Vec<Strip>) needs { std.tasks.Tasks } fails { std.Malformed } {
+    let upright = if angle == 0.0 { Photo { width: page.width, height: page.height, rgb: page.rgb.clone() } } else { Turn.new(page.width, page.height, angle).page(page) }
+    let strips = lines_of(r.finder, upright)?
+    (upright, strips)
+}
+
+/// What the lines of `upright` say, in no order.
+fn Reader.read_strips(r: Reader, upright: Photo, strips: [Strip]) -> Vec<Line> needs { std.tasks.Tasks } fails { std.Malformed } {
     // A page has many lines and each is read on its own, so they share the processors.
-    let said = std.tasks.par_map_dynamic(strips, 1) { s => r.try_line(page, s) }
+    let said = std.tasks.par_map_dynamic(strips, 1) { s => r.try_line(upright, s) }
     let found: Vec<Line> = []
     for i in 0..strips.len() {
         let (text, sure, wrong) = said[i].clone()
         if wrong is .Some(at) { fail std.Malformed { at } }
-        if text.is_empty() || sure < SURE { continue }
+        if text.is_empty() { continue }
         let s = strips[i]
-        found.push(Line { text, strip: s, area: s.bounds(page.width, page.height), sure })
+        found.push(Line { text, strip: s, area: s.bounds(upright.width, upright.height), sure })
     }
-    let boxes: Vec<octavo.Box> = [line.area for line in found]
-    let rules = octavo.Rules.find(page.gray(), page.width, page.height)
+    found
+}
+
+/// Whether the longest lines read better from their other end.
+fn Reader.upside_down(r: Reader, page: Photo, lines: [Line]) -> bool needs { std.tasks.Tasks } fails { std.Malformed } {
+    let longest: Vec<(i64, u64)> = [(-(lines[i].strip.length.to_i64()), i) for i in 0..lines.len()]
+    longest.sort()
+    let (as_is, other) = (0.0f32, 0.0f32)
+    for k in 0..std.num.min(longest.len(), TRIED) {
+        let line = lines[longest[k].1]
+        let s = line.strip
+        let (_, sure) = read_line(r.reader, r.chars, page, Strip { cx: s.cx, cy: s.cy, ux: -s.ux, uy: -s.uy, length: s.length, height: s.height })?
+        as_is += line.sure
+        other += sure
+    }
+    other > as_is * OVER
+}
+
+/// The lines that are surely text, in the order a person reads them, placed on
+/// the page as it was before `turn`.
+fn ordered(upright: Photo, lines: [Line], turn: Option<Turn>, page: Photo) -> Vec<Line> {
+    let sure: Vec<u64> = [i for i in 0..lines.len() if lines[i].sure >= SURE]
+    let boxes: Vec<octavo.Box> = [lines[i].area for i in sure]
+    let rules = octavo.Rules.find(upright.gray(), upright.width, upright.height)
     let order = if rules.is_table() { octavo.cell_order(boxes, rules.xs, rules.ys) } else { octavo.reading_order(boxes) }
     let out: Vec<Line> = []
     for i in order {
-        out.push(Line { text: found[i].text.clone(), strip: found[i].strip, area: found[i].area, sure: found[i].sure })
+        let line = lines[sure[i]]
+        let strip = if turn is .Some(t) { t.strip(line.strip) } else { line.strip }
+        out.push(Line { text: line.text.clone(), strip, area: strip.bounds(page.width, page.height), sure: line.sure })
     }
     out
 }

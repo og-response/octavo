@@ -1,0 +1,170 @@
+/// Finds how far a page lies from upright, and turns it back: a scan is often
+/// a little askew, and now and then on its side or upside down.
+namespace octavo_ocr
+
+/// The farthest a page is looked for askew, and the steps it is tried in, in
+/// degrees.
+const ASKEW: f64 = 8.0
+const STEP: f64 = 0.25
+/// A page askew by less than this is read as it is.
+const LEVEL: f64 = 0.3
+/// The longest side of what the lean is measured on, and how far from the
+/// colour of the paper ink is.
+const MEASURE: u64 = 800
+const INK: i64 = 40
+
+/// A page turned about its middle: `angle` degrees is how its lines run on the
+/// page as it was, clockwise from left to right.
+@derive(Copy)
+struct Turn {
+    cos: f32
+    sin: f32
+    /// The sides of the page as it was and as it is turned.
+    from_w: f32
+    from_h: f32
+    to_w: f32
+    to_h: f32
+}
+
+fn Turn.new(width: u64, height: u64, angle: f64) -> Turn {
+    let (sin, cos) = std.f64.sin_cos(angle * std.f64.PI / 180.0)
+    let (sin, cos) = (sin.to_f32(), cos.to_f32())
+    let (w, h) = (width.to_f32(), height.to_f32())
+    // Wide and high enough to lose no corner. A quarter turn is exact.
+    let to_w = std.f32.ceil(w * std.f32.abs(cos) + h * std.f32.abs(sin) - 0.01)
+    let to_h = std.f32.ceil(w * std.f32.abs(sin) + h * std.f32.abs(cos) - 0.01)
+    Turn { cos, sin, from_w: w, from_h: h, to_w, to_h }
+}
+
+/// Where a place of the turned page is on the page as it was.
+fn Turn.back(t: Turn, x: f32, y: f32) -> (f32, f32) {
+    let (dx, dy) = (x - t.to_w / 2.0, y - t.to_h / 2.0)
+    (t.from_w / 2.0 + dx * t.cos - dy * t.sin, t.from_h / 2.0 + dx * t.sin + dy * t.cos)
+}
+
+/// A strip found on the turned page, as it lies on the page as it was.
+fn Turn.strip(t: Turn, s: Strip) -> Strip {
+    let (cx, cy) = t.back(s.cx, s.cy)
+    Strip { cx, cy, ux: s.ux * t.cos - s.uy * t.sin, uy: s.ux * t.sin + s.uy * t.cos, length: s.length, height: s.height }
+}
+
+/// The page upright. What comes in from outside it has the colour of paper.
+fn Turn.page(t: Turn, page: Photo) -> Photo {
+    let out = Photo.new(t.to_w.to_u64(), t.to_h.to_u64())
+    let paper = middle_colour(page)
+    for y in 0..out.height {
+        for x in 0..out.width {
+            let (px, py) = t.back(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let at = (y * out.width + x) * 3
+            if px < 0.0 || py < 0.0 || px >= t.from_w || py >= t.from_h {
+                for c in 0u64..3 { out.rgb[at + c] = paper[c] }
+            } else {
+                page.sample(px - 0.5, py - 0.5, mut out.rgb, at)
+            }
+        }
+    }
+    out
+}
+
+/// The value that half of `counts` lie under.
+fn median(counts: [u64]) -> u64 {
+    let all: u64 = 0
+    for n in counts { all += n }
+    let seen: u64 = 0
+    for v in 0..counts.len() {
+        seen += counts[v]
+        if seen * 2 >= all { return v }
+    }
+    0
+}
+
+fn middle_colour(page: Photo) -> [u8; 3] {
+    let out: [u8; 3] = [255, 255, 255]
+    for c in 0u64..3 {
+        let counts: Vec<u64> = Vec.filled(256, 0)
+        for i in 0..page.width * page.height { counts[page.rgb[3 * i + c].to_u64()] += 1 }
+        out[c] = median(counts).to_u8()
+    }
+    out
+}
+
+/// The places of the ink in the middle of the page, where edges of the paper
+/// and of the scanner do not reach.
+fn ink_of(page: Photo) -> Vec<(f32, f32)> {
+    let gray = page.gray()
+    let counts: Vec<u64> = Vec.filled(256, 0)
+    for g in gray { counts[g.to_u64()] += 1 }
+    let paper = median(counts).to_i64()
+    let step = std.num.max(std.num.max(page.width, page.height) / MEASURE, 1)
+    let ink: Vec<(f32, f32)> = []
+    let y = page.height * 15 / 100
+    while y < page.height * 85 / 100 {
+        let x = page.width * 15 / 100
+        while x < page.width * 85 / 100 {
+            let away = gray[y * page.width + x].to_i64() - paper
+            if away > INK || away < -INK { ink.push(((x / step).to_f32(), (y / step).to_f32())) }
+            x += step
+        }
+        y += step
+    }
+    ink
+}
+
+/// How much the ink gathers in rows that run at `angle`: lines of text do, and
+/// leave the room between them empty.
+fn rows_at(ink: [(f32, f32)], angle: f64) -> f64 {
+    let (sin, cos) = std.f64.sin_cos(angle * std.f64.PI / 180.0)
+    let (sin, cos) = (sin.to_f32(), cos.to_f32())
+    let rows: Vec<i64> = Vec.filled(MEASURE * 6, 0)
+    let middle = (MEASURE * 3).to_f32()
+    for (x, y) in ink {
+        let row = std.f32.floor(y * cos - x * sin + middle + 0.5)
+        if row >= 0.0 && row < 2.0 * middle { rows[row.to_u64()] += 1 }
+    }
+    let sum: i64 = 0
+    for i in 1..rows.len() {
+        let d = rows[i] - rows[i - 1]
+        sum += d * d
+    }
+    sum.to_f64()
+}
+
+/// The best angle within `ASKEW` of `base`, and how well rows gather at it. Of
+/// angles that do as well, the nearest to `base`.
+fn best_near(ink: [(f32, f32)], base: f64) -> (f64, f64) {
+    let (best, angle) = (rows_at(ink, base), base)
+    let away = STEP
+    while away <= ASKEW {
+        for tried in [base - away, base + away] {
+            let score = rows_at(ink, tried)
+            if score > best {
+                best = score
+                angle = tried
+            }
+        }
+        away += STEP
+    }
+    (angle, best)
+}
+
+/// How the lines of `page` run, in degrees: the likelier of near 0 and near 90,
+/// for a page that lies on its side, and then the other. The columns of a page
+/// gather ink as its lines do, so which of the two it is the lines that are
+/// found on it tell. Which end of a line is its start is not told either.
+fn leans(page: Photo) -> (f64, f64) {
+    if page.width == 0 || page.height == 0 { return (0.0, 90.0) }
+    let ink = ink_of(page)
+    let (level, rows) = best_near(ink, 0.0)
+    let (side, columns) = best_near(ink, 90.0)
+    let level = if std.f64.abs(level) < LEVEL { 0.0 } else { level }
+    if columns > 2.0 * rows { (side, level) } else { (level, side) }
+}
+
+/// Whether most of what was found on a page runs from top to bottom.
+fn on_its_side(strips: [Strip]) -> bool {
+    let (along, down) = (0.0f32, 0.0f32)
+    for s in strips {
+        if std.f32.abs(s.uy) > std.f32.abs(s.ux) { down += s.length } else { along += s.length }
+    }
+    down > along
+}
