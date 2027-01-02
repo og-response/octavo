@@ -79,3 +79,12 @@ test "an operation the engine does not know is an error, not a crash" {
         assert answer("i 0\nn Add 1 0 1 1\no 1\n", [], [1], [1.0]) == []
     }
 }
+
+test "a graph that names nothing is refused, and does not stop the program" {
+    for graph in ["", "nonsense", "no graph at all\n"] {
+        let refused = try { let _ = Model.load(graph, [])?; false } catch {
+            std.Malformed { .. } | std.Overflow { .. } => true
+        }
+        assert refused
+    }
+}
