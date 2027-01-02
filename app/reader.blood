@@ -41,6 +41,9 @@ enum Wish {
     /// Open a file that was written, with the program the system has for it.
     OpenFile(str)
     Change(Change)
+    /// Read the pages that are pictures, and end that.
+    Recognize
+    StopRecognizing
     Undo
     Redo
     Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
@@ -185,6 +188,8 @@ struct Reader {
     can_redo: bool
     /// A change, or a save, is on its way.
     changing: bool
+    /// The pages that are pictures are being read.
+    recognizing: bool = false
     saving: bool
     /// The version that the pictures are of.
     stamp: u64
@@ -730,7 +735,22 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.hear_changed(mut host, move c)
             r.proceed(mut host)
         }
+        .Recognizing { done, total } => r.say(.Busy, "Reading page ${done + 1} of $total…", .None)
+        .Recognized { read, had } => {
+            r.recognizing = false
+            // A change of its own has answered already when a page was read.
+            if read == 0 {
+                r.changing = false
+                r.flying = .None
+            }
+            r.say(.Done, recognized_words(read, had), .None)
+            if read == 0 {
+                r.drain()
+                r.proceed(mut host)
+            }
+        }
         .Refused(reason) => {
+            r.recognizing = false
             let typed: Option<Change> = if r.changing { r.flying.clone() } else { .None }
             r.changing = false
             r.after = .None

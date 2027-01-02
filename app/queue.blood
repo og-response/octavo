@@ -15,7 +15,13 @@ fn Reader.ask_worker(mut r: Reader, move wish: Wish) {
 }
 
 fn Reader.dispatch(mut r: Reader, move wish: Wish) {
-    if wish is .Change(c) {
+    if wish is .Recognize {
+        // It changes the document at its end: what else changes it waits. It
+        // moves no page.
+        r.changing = true
+        r.recognizing = true
+        r.flying = .Some(.Hidden([]))
+    } else if wish is .Change(c) {
         r.changing = true
         // How many pages a file brings is not known: what waits is told as after an undo.
         r.flying = if c is .InsertFile { .. } { .None } else { .Some(c.clone()) }
@@ -145,6 +151,8 @@ fn wish_after(wish: Wish, by: Option<Change>, last: u64) -> Option<Wish> {
                 // After an undo or a redo nobody knows which page was meant.
                 .AddLink { .. } => return .None
                 .InsertFile { at, path, pages } => .InsertFile { at: std.num.min(at, last + 1), path: path.clone(), pages: pages.clone() }
+                // The window never asks for it: the worker makes it.
+                .Hidden(pages) => .Hidden([p.clone() for p in pages])
             }
             .Some(.Change(next))
         }

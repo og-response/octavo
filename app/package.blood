@@ -3,11 +3,13 @@ Package {
     name: "octavo_app"
     version: "0.0.3"
     entry: "octavo_app.main"
+    test_caps: [.Scheduler]
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "octavo" }
         Dep { name: "octavo_export", caps: [.Fs] }
         Dep { name: "octavo_fonts", caps: [.Fs] }
+        Dep { name: "octavo_ocr" }
         Dep { name: "octavo_update", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
