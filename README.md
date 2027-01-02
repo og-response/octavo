@@ -67,13 +67,19 @@ The checks:
 
 ```powershell
 blood check
-blood lint engine fonts export app cli bench update
-blood test engine export app cli update
+blood lint engine ocr fonts export app cli bench update
+blood test engine ocr export app cli update
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.
 
 The first build fetches the libraries of TLS and of signatures. On Windows run it from PowerShell: Blood unpacks them with the first `tar` on PATH, and the one of Git's shell does not read zip files.
+
+## Reading scanned pages
+
+`ocr/` reads the text of a page picture: it finds the lines, reads each and puts them in reading order, columns and tables included. The window does not use it yet. It runs two models, one that finds lines and one that reads them, each as `graph.txt` and `weights.bin`; the reading one also needs `chars.txt`. No model files are in this repository. `tools/export_model.py` makes them from an ONNX file.
+
+Known limits: a page that lies sideways or askew is not straightened first, and a page takes several seconds.
 
 ## The website
 
