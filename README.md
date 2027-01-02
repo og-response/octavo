@@ -20,7 +20,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text: all pages, the one you read, or the ones you pick, with progress, Cancel, and Open when it is done.
-- **Recognize text** on scanned pages, on this computer: Ukrainian and English.
+- **Recognize text** on scanned pages, on this computer: Ukrainian and English; Russian reads too, though ы and ъ may come out as ь.
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
