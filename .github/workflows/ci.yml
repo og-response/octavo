@@ -66,6 +66,12 @@ jobs:
       - uses: ./.github/actions/setup
       - run: blood check
       - run: blood lint engine ocr fonts export app cli bench update
+      # The bytes that the tests read the models out of are the packing
+      # script's own.
+      - run: |
+          printf 'a program' > packed.bin
+          python3 tools/pack_models.py packed.bin tools/testdata/models
+          cmp packed.bin tools/testdata/carried.bin
 
   test:
     name: test (${{ matrix.name }})
@@ -106,6 +112,11 @@ jobs:
           exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
           blood build octavo_app.main --release -o "out/octavo-app$exe"
           blood build octavo_cli.main --release -o "out/octavo$exe"
+          # An update replaces the program files only, so the window program
+          # carries the recognition models. A macOS app is replaced as a whole
+          # and has them in its resources, where they leave its signature alone.
+          python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          [ "$RUNNER_OS" = macOS ] || $python tools/pack_models.py "out/octavo-app$exe"
 
       - name: Try the command line
         run: |
@@ -171,14 +182,13 @@ jobs:
         run: |
           mkdir -p dist
           cp LICENSE README.md out/
-          rm -rf out/octavo-models && cp -R models out/octavo-models
           case $RUNNER_OS in
-            Windows) (cd out && "$SYSTEMROOT/System32/tar.exe" -a -cf "../dist/octavo-$VERSION-${{ matrix.name }}.zip" octavo-app.exe octavo.exe octavo-models LICENSE README.md) ;;
+            Windows) (cd out && "$SYSTEMROOT/System32/tar.exe" -a -cf "../dist/octavo-$VERSION-${{ matrix.name }}.zip" octavo-app.exe octavo.exe LICENSE README.md) ;;
             macOS)
               # A certificate that was not taken can't sign.
               [ -n "${APPLE_API_KEY_PATH:-}" ] || unset MACOS_SIGNING_IDENTITY
               tools/package-mac.sh "$VERSION" ;;
-            *) tar -czf "dist/octavo-$VERSION-${{ matrix.name }}.tar.gz" -C out octavo-app octavo octavo-models LICENSE README.md ;;
+            *) tar -czf "dist/octavo-$VERSION-${{ matrix.name }}.tar.gz" -C out octavo-app octavo LICENSE README.md ;;
           esac
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

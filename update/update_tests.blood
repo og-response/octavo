@@ -101,28 +101,6 @@ test "swap: the new programs take the place of the old, which are kept aside" {
     }
 }
 
-test "swap: the models come with the programs, and another folder is left alone" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("octavo-models-swap")?
-        defer tmp.close_quiet()
-        let root = tmp.path()
-        std.sys.Fs.make_dir_all("$root/new/octavo-models")?
-        std.sys.Fs.make_dir_all("$root/octavo-models")?
-        std.sys.Fs.make_dir_all("$root/models")?
-        std.sys.Fs.write("$root/models/mine", std.bytes.of_str("mine"))?
-        std.sys.Fs.write("$root/octavo-app", std.bytes.of_str("old window"))?
-        std.sys.Fs.write("$root/octavo-models/read.bin", std.bytes.of_str("old model"))?
-        std.sys.Fs.write("$root/new/octavo-app", std.bytes.of_str("new window"))?
-        std.sys.Fs.write("$root/new/octavo-models/read.bin", std.bytes.of_str("new model"))?
-        assert swap_files("$root/new", root, false) is .Ok(_)
-        assert read("$root/octavo-models/read.bin")?.eq("new model")
-        assert read("$root/octavo-models.old/read.bin")?.eq("old model")
-        sweep(.Automatic { asset: "", method: .Folder(root.clone()) }, .Linux)
-        assert !std.sys.Fs.exists("$root/octavo-models.old")?
-        assert read("$root/models/mine")?.eq("mine")
-    }
-}
-
 test "swap: a download without the window program changes nothing" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("octavo-none")?

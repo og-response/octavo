@@ -141,7 +141,7 @@ struct Worker {
     stamp: u64
     /// Pages of which text blocks or links are to be listed.
     wanted: Vec<Listed>
-    /// The folder of the recognition models.
+    /// Where the recognition models are: a folder, or a program that carries them.
     models: str = ""
     recognizing: Option<Recognizing> = .None
     /// What is still to be said of a recognition that changed the document.

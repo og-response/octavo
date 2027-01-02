@@ -106,7 +106,7 @@ fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel
     tabs.furnish()
     let _ = update_asks.send(.Checks(tabs.update_checks))
     scope {
-        let models = models_folder(own_path() ?? "")
+        let models = models_place(own_path() ?? "")
         let worker = fork { work(asks, told, stop, models) }
         defer worker.join_ok()
         read(mut window, mut tabs, asks, told, stop, update_asks, news)

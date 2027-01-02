@@ -46,16 +46,16 @@ fn Worker.page_words(mut w: Worker, page: u64) -> str needs { octavo.SystemFonts
     text.string(0, text.letters.len())
 }
 
-test "the models are looked for beside the program, in the app's resources and in the sources" {
+test "the models are looked for beside the program, in the app's resources, in the sources and in the program" {
     provide { std.sys.MemFs } {
-        assert models_folder("/apps/octavo/octavo-app").eq("/apps/octavo/octavo-models")
+        assert models_place("/apps/octavo/octavo-app").eq("/apps/octavo/octavo-app")
         for place in ["/src/models", "/app/Contents/MacOS/../Resources/octavo-models", "C:/here/octavo-models"] {
             std.sys.Fs.make_dir_all(place)?
             for name in MODEL_FILES { std.sys.Fs.write("$place/$name", std.bytes.of_str("x"))? }
         }
-        assert models_folder("/src/octavo_app").eq("/src/models")
-        assert models_folder("/app/Contents/MacOS/octavo-app").eq("/app/Contents/MacOS/../Resources/octavo-models")
-        assert models_folder("C:\\here\\octavo-app.exe").eq("C:/here/octavo-models")
+        assert models_place("/src/octavo_app").eq("/src/models")
+        assert models_place("/app/Contents/MacOS/octavo-app").eq("/app/Contents/MacOS/../Resources/octavo-models")
+        assert models_place("C:\\here\\octavo-app.exe").eq("C:/here/octavo-models")
     }
 }
 
@@ -189,4 +189,58 @@ test "a recognition that cannot start frees the window" {
     r.ask_worker(.Recognize)
     r.hear(mut h, .Refused("The text recognition models are missing."))
     assert !r.recognizing && !r.changing
+}
+
+/// `program` with `files` after it, as `tools/pack_models.py` writes them.
+fn carrying(program: str, files: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(program) { out.push(b) }
+    for f in files { for b in f { out.push(b) } }
+    for f in files { for k in 0..8 { out.push((f.len() >> (8 * k).to_u32() & 255).to_u8()) } }
+    for b in std.bytes.of_str(CARRIED) { out.push(b) }
+    out
+}
+
+test "the models that the packing script puts after a program are found there" {
+    provide { std.sys.Host } {
+        let files = model_files("tools/testdata/carried.bin")
+        let Result.Ok(found) = files else { assert false; return }
+        assert found.len() == MODEL_FILES.len()
+        for i in 0..MODEL_FILES.len() { assert std.text.from_utf8_lossy(found[i]) == "${MODEL_FILES[i]} of the test" }
+    }
+}
+
+test "a program without models, or with a wrong end, carries none" {
+    let one: Vec<u8> = [1]
+    let whole = carrying("a program", [one.clone(), one.clone(), one.clone(), one.clone(), one.clone()])
+    assert carried_models(whole) is .Some(_)
+    assert carried_models(std.bytes.of_str("a program")) is .None
+    assert carried_models(std.bytes.of_str(CARRIED)) is .None
+    // A length that reaches back past the start of the file.
+    let long = whole.clone()
+    long[long.len() - CARRIED.len() - 1] = 255
+    assert carried_models(long) is .None
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("octavo-app", std.bytes.of_str("a program"))?
+        let Result.Err(reason) = model_files("octavo-app") else { assert false; return }
+        assert reason.contains("full download")
+    }
+}
+
+test "a program that carries the models reads a scan with no folder of them" {
+    provide { octavo.SystemFonts.None, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("octavo-carried")?
+        defer tmp.close_quiet()
+        let files: Vec<Vec<u8>> = [std.sys.Fs.read("models/$name")? for name in MODEL_FILES]
+        let program = "${tmp.path()}/octavo-app"
+        std.sys.Fs.write(program, carrying("a program", files))?
+        let w = Worker.new()
+        w.with_pages(tmp.path(), [FFEP])
+        w.models = models_place(program)
+        assert w.models.eq(program)
+        assert w.take(.Recognize) is .None
+        let told = w.recognize_all()
+        assert told[told.len() - 1] is .Recognized { read: 1, .. }
+        assert w.page_words(0).contains("FF")
+    }
 }
