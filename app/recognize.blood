@@ -16,15 +16,21 @@ const LETTERS: f64 = 0.7
 const ROOM: f64 = 0.2
 const BASELINE_DOWN: f64 = 0.23
 
-/// Where the models are for the program at `exe`: beside it, as an archive
-/// unpacks, in the resources of a macOS app, or in the sources it was built in.
-fn models_folder(exe: str) -> str needs { std.sys.Fs } {
+/// What a program file ends with when the models are at its end, as
+/// `tools/pack_models.py` writes them: the five files, the length of each as
+/// eight bytes, and this.
+const CARRIED: str = "OCTAVOM1"
+
+/// Where the models are for the program at `exe`: in a folder beside it or in
+/// the resources of a macOS app, in the sources it was built in, or else in the
+/// program itself, which is how an update brings them.
+fn models_place(exe: str) -> str needs { std.sys.Fs } {
     let parts = exe.replace("\\", "/")
     let dir: str = if (try parts.rfind("/")) is .Ok(at) { "${parts[0..at]}" } else { "." }
     for place in ["$dir/octavo-models", "$dir/../Resources/octavo-models", "$dir/models"] {
         if has_models(place) { return place.clone() }
     }
-    "$dir/octavo-models"
+    exe.clone()
 }
 
 fn has_models(folder: str) -> bool needs { std.sys.Fs } {
@@ -35,15 +41,54 @@ fn has_models(folder: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// The reader of `folder`, or what to tell the user.
-fn load_reader(folder: str) -> Result<octavo_ocr.Reader, str> needs { std.sys.Fs } {
-    if !has_models(folder) { return .Err("The text recognition models are missing. The full download of Octavo has them.") }
+/// The files of the models that a program file carries, in the order of
+/// `MODEL_FILES`.
+fn carried_models(program: [u8]) -> Option<Vec<Vec<u8>>> {
+    let tail = 8 * MODEL_FILES.len() + CARRIED.len()
+    if program.len() < tail || !std.bytes.ends_with(program, std.bytes.of_str(CARRIED)) { return .None }
+    let end = program.len() - tail
+    let lengths: Vec<u64> = []
+    let total: u64 = 0
+    for i in 0..MODEL_FILES.len() {
+        let length: u64 = 0
+        for k in 0..8 { length |= program[end + 8 * i + k].to_u64() << (8 * k).to_u32() }
+        if length > end - total { return .None }
+        total += length
+        lengths.push(length)
+    }
+    let at = end - total
+    let files: Vec<Vec<u8>> = []
+    for length in lengths {
+        files.push(program[at..at + length].to_vec())
+        at += length
+    }
+    .Some(files)
+}
+
+/// The files of the models at `place`, a folder or a program that carries them.
+fn model_files(place: str) -> Result<Vec<Vec<u8>>, str> needs { std.sys.Fs } {
+    let missing = "The text recognition models are missing. The full download of Octavo has them."
     try {
-        let finder = octavo_ocr.Model.load(std.sys.Fs.read_text("$folder/find.txt")?, std.sys.Fs.read("$folder/find.bin")?)?
-        let reader = octavo_ocr.Model.load(std.sys.Fs.read_text("$folder/read.txt")?, std.sys.Fs.read("$folder/read.bin")?)?
-        .Ok(octavo_ocr.Reader.new(move finder, move reader, std.sys.Fs.read_text("$folder/chars.txt")?))
+        if has_models(place) {
+            let files: Vec<Vec<u8>> = []
+            for name in MODEL_FILES { files.push(std.sys.Fs.read("$place/$name")?) }
+            return .Ok(files)
+        }
+        if !std.sys.Fs.exists(place)? { return .Err(missing.clone()) }
+        if carried_models(std.sys.Fs.read(place)?) is .Some(files) { .Ok(files) } else { .Err(missing.clone()) }
     } catch {
         std.sys.IoError { .. } => .Err("The text recognition models can't be read.")
+    }
+}
+
+/// The reader of `place`, or what to tell the user.
+fn load_reader(place: str) -> Result<octavo_ocr.Reader, str> needs { std.sys.Fs } {
+    let files = match model_files(place) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    try {
+        let finder = octavo_ocr.Model.load(std.text.from_utf8_lossy(files[0]), files[1])?
+        let reader = octavo_ocr.Model.load(std.text.from_utf8_lossy(files[2]), files[3])?
+        .Ok(octavo_ocr.Reader.new(move finder, move reader, std.text.from_utf8_lossy(files[4])))
+    } catch {
         std.Malformed { .. } | std.Overflow { .. } => .Err("The text recognition models are damaged.")
     }
 }
