@@ -590,7 +590,7 @@ fn Reader.writer_key(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, 
     }
     let ctrl = (mods & (ovel.input.MOD_CTRL | ovel.input.MOD_META)) != 0
     // Saving works from here too, and so does what is about tabs.
-    if ctrl && (key == 's' || key == 'S' || key == 'w' || key == 'W' || key == 'q' || key == 'Q') { return false }
+    if ctrl && (key == 's' || key == 'S' || key == 'p' || key == 'P' || key == 'w' || key == 'W' || key == 'q' || key == 'Q') { return false }
     // A space comes as text.
     if key == ovel.input.KEY_SPACE { return true }
     let reply = r.n.writer.on_key(mut host.tree, r.n.writer.box_id, key, mods)
@@ -680,6 +680,7 @@ fn Reader.shortcut(mut r: Reader, mut host: ovel.host.HeadlessHost, key: u32, sh
         'z' => { if shift { r.redo() } else { r.undo() } }
         'y' => r.redo()
         'o' => r.wishes.push(.Choose)
+        'p' => r.print(mut host)
         'w' => r.close_tab(mut host)
         't' => r.wishes.push(.Choose)
         'q' => r.wishes.push(.Exit)

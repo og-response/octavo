@@ -68,8 +68,8 @@ The checks:
 
 ```powershell
 blood check
-blood lint engine ocr fonts export app cli bench update
-blood test engine ocr export app cli update
+blood lint engine ocr print fonts export app cli bench update
+blood test engine ocr print export app cli update
 ```
 
 To measure: `blood build octavo_bench.main -o octavo_bench.exe`, then `.\octavo_bench.exe 1.5 report.pdf`.

@@ -44,6 +44,10 @@ enum Wish {
     /// Read the pages that are pictures, and end that.
     Recognize
     StopRecognizing
+    /// Ask the system for a printer, for a document of `count` pages that
+    /// shows page `at`, and end the job.
+    Print { count: u64, at: u64 }
+    StopPrinting
     Undo
     Redo
     Save { path: str, fresh: bool, flatten: bool, allow: Allowed = Allowed {} }
@@ -190,6 +194,8 @@ struct Reader {
     changing: bool
     /// The pages that are pictures are being read.
     recognizing: bool = false
+    /// Pages are on their way to a printer.
+    printing: bool = false
     saving: bool
     /// The version that the pictures are of.
     stamp: u64
@@ -735,6 +741,11 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
             r.hear_changed(mut host, move c)
             r.proceed(mut host)
         }
+        .Printing { done, total } => r.say(.Busy, "Printing page ${done + 1} of $total…", .None)
+        .Printed { sheets, stopped } => {
+            r.say(.Done, printed_words(sheets, stopped), .None)
+            r.not_printed(mut host, .None)
+        }
         .Recognizing { done, total } => r.say(.Busy, "Reading page ${done + 1} of $total…", .None)
         .Recognized { read, had } => {
             r.recognizing = false
@@ -751,6 +762,7 @@ fn Reader.hear(mut r: Reader, mut host: ovel.host.HeadlessHost, move told: Told)
         }
         .Refused(reason) => {
             r.recognizing = false
+            r.printing = false
             let typed: Option<Change> = if r.changing { r.flying.clone() } else { .None }
             r.changing = false
             r.after = .None

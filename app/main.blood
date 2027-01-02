@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
             // The libraries of TLS and of signatures can only be named here.
             let updates = fork { keep_up(update_asks, news) }
             defer updates.join_ok()
-            provide { ovel_window.Native, octavo_fonts.Installed } { run(move ui, path, update_asks, news) }
+            provide { ovel_window.Native, octavo_fonts.Installed, octavo_print.Native, octavo_print.Printer.System } { run(move ui, path, update_asks, news) }
             update_asks.close()
         }
     }
@@ -68,7 +68,7 @@ fn clock() -> (i64, i64) needs { std.sys.Clock } {
 }
 
 /// Show the window, and end the program when the user closes it. Returns when there is no window.
-fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { octavo.SystemFonts, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+fn run(move ui: ovel.font.Font, path: Option<str>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { octavo.SystemFonts, octavo_print.Native, octavo_print.Printer, ovel_window.Native, ovel_window.Waker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let spec = ovel.host.WindowSpec { width: 1100, height: 820, clear_rgba: theme_of(true).bg, transparent_glass: false }
     // Its own title bar holds the menus and the tabs, where the system allows it.
     let .Some(window) = ovel_window.WindowHost.open_frameless(spec, "Octavo", .Active) else { return }
@@ -128,7 +128,7 @@ fn keep_list(mut tabs: Tabs) needs { std.sys.Env, std.sys.Fs } {
     if data_folder() is .Some(folder) { let _ = change_recent(folder, ops) }
 }
 
-fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { ovel_window.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Channel<Job>, told: std.sync.Channel<Answer>, stop: std.sync.Atomic<u64>, update_asks: std.sync.Channel<UpdateAsk>, news: std.sync.Channel<UpdateNews>) needs { ovel_window.Native, octavo_print.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let last = std.perf.now_ns()
     while true {
         let sends = tabs.take(mut window.host)
@@ -144,6 +144,19 @@ fn read(mut window: ovel_window.WindowHost, mut tabs: Tabs, asks: std.sync.Chann
                 .Change(c) => { let _ = asks.send(Job { tab, ask: .Some(.Change(c.clone())) }) }
                 .Recognize => { let _ = asks.send(Job { tab, ask: .Some(.Recognize) }) }
                 .StopRecognizing => { let _ = asks.send(Job { tab, ask: .Some(.StopRecognizing) }) }
+                .Print { count, at } => {
+                    // The dialog stays on this thread; the window has its own.
+                    let asked = octavo_print.ask(count, at)
+                    if asked is .Pages(pages) {
+                        let title = if tabs.index_of(tab) is .Some(i) { name_of(tabs.list[i].reader.path) } else { "Octavo" }
+                        let _ = asks.send(Job { tab, ask: .Some(.Print { pages: [p for p in pages], title: title.clone() }) })
+                    } else if tabs.index_of(tab) == .Some(tabs.at) {
+                        let at = tabs.at
+                        let why: Option<str> = if asked is .Unavailable { .Some("The print dialog could not be opened.") } else { .None }
+                        tabs.list[at].reader.not_printed(mut window.host, why)
+                    }
+                }
+                .StopPrinting => { let _ = asks.send(Job { tab, ask: .Some(.StopPrinting) }) }
                 .Undo => { let _ = asks.send(Job { tab, ask: .Some(.Undo) }) }
                 .Redo => { let _ = asks.send(Job { tab, ask: .Some(.Redo) }) }
                 .Save { path, fresh, flatten, allow } => { let _ = asks.send(Job { tab, ask: .Some(.Save { path: path.clone(), fresh, flatten, allow }) }) }
