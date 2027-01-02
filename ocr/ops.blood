@@ -72,22 +72,37 @@ fn affine(mut data: [f32], from: u64, len: u64, k: f32, b: f32) {
 /// Add or multiply where `b` holds one number for the whole of `a`, or one for
 /// each channel: the fast way for the two cases the models are full of.
 pub fn by_channel(a: Tensor, b: Tensor, times: bool) -> Option<Tensor> {
+    if !one_or_channels(a, b) { return .None }
+    let out = a.duplicate()
+    shift(mut out, b, times)
+    .Some(out)
+}
+
+/// Whether `b` is one of the two cases of `by_channel` for `a`.
+fn one_or_channels(a: Tensor, b: Tensor) -> bool {
     let one = b.data.len() == 1 && b.shape.len() <= a.shape.len()
     let channels = a.shape.len() == 4 && b.shape.len() == 4 && b.data.len() == a.shape[1] && b.shape[1] == a.shape[1]
-    if !one && !channels { return .None }
-    let out = a.duplicate()
-    let run = out.data.len() / b.data.len()
+    one || channels
+}
+
+/// `by_channel` in the room of `a`.
+fn shift(mut a: Tensor, b: Tensor, times: bool) {
+    let run = a.data.len() / b.data.len()
     for c in 0..b.data.len() {
         let y = b.data[c]
-        affine(mut out.data, c * run, run, if times { y } else { 1.0 }, if times { 0.0 } else { y })
+        affine(mut a.data, c * run, run, if times { y } else { 1.0 }, if times { 0.0 } else { y })
     }
-    .Some(out)
 }
 
 pub fn each(a: Tensor, f: f32 -> f32) -> Tensor {
     let out = a.duplicate()
-    for i in 0..out.data.len() { out.data[i] = f(out.data[i]) }
+    over(mut out, f)
     out
+}
+
+/// `each` in the room of `a`.
+fn over(mut a: Tensor, f: f32 -> f32) {
+    for i in 0..a.data.len() { a.data[i] = f(a.data[i]) }
 }
 
 pub fn matmul(a: Tensor, b: Tensor) -> Tensor needs { std.tasks.Tasks } {

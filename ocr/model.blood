@@ -175,7 +175,7 @@ fn axis_of(axis: f32, rank: u64) -> u64 fails { std.Malformed } {
     a.to_u64()
 }
 
-fn Node.run(n: Node, v: [Tensor]) -> Tensor needs { std.tasks.Tasks } fails { std.Malformed } {
+fn Node.run(n: Node, mut v: Vec<Tensor>) -> Tensor needs { std.tasks.Tasks } fails { std.Malformed } {
     let i = n.inputs.clone()
     let a = i[0]
     let needed: u64 = if n.op == "BatchNormalization" { 5 } else if n.op == "Slice" { 4 } else if takes_two(n.op) { 2 } else { 1 }
@@ -192,29 +192,47 @@ fn Node.run(n: Node, v: [Tensor]) -> Tensor needs { std.tasks.Tasks } fails { st
             convolve_up(v[a], v[i[1]], s[0], s[1])
         }
         if i.len() > 2 {
-            if by_channel(out, v[i[2]].with([1, out.shape[1], 1, 1]), false) is .Some(shifted) { return shifted.duplicate() }
+            let bias = v[i[2]].with([1, out.shape[1], 1, 1])
+            if one_or_channels(out, bias) { shift(mut out, bias, false) }
         }
         return out
     }
     if n.op == "Add" || n.op == "Mul" {
         let times = n.op == "Mul"
-        if by_channel(v[a], v[i[1]], times) is .Some(out) { return out.duplicate() }
-        if by_channel(v[i[1]], v[a], times) is .Some(out) { return out.duplicate() }
+        let b = i[1]
+        for (x, k) in [(a, b), (b, a)] {
+            if !one_or_channels(v[x], v[k]) { continue }
+            let by = v[k].duplicate()
+            let out = n.claim(mut v, x)
+            shift(mut out, by, times)
+            return out
+        }
         if times { return combine(v[a], v[i[1]]) { x, y => x * y } }
         return combine(v[a], v[i[1]]) { x, y => x + y }
     }
     if n.op == "Sub" { return combine(v[a], v[i[1]]) { x, y => x - y } }
     if n.op == "Div" { return combine(v[a], v[i[1]]) { x, y => x / y } }
     if n.op == "Pow" { return combine(v[a], v[i[1]]) { x, y => std.f32.pow(x, y) } }
-    if n.op == "Sqrt" { return each(v[a]) { x => std.f32.sqrt(x) } }
-    if n.op == "Relu" { return each(v[a]) { x => if x > 0.0 { x } else { 0.0 } } }
-    if n.op == "Sigmoid" { return each(v[a]) { x => 1.0 / (1.0 + std.f32.exp(-x)) } }
+    if n.op == "Sqrt" || n.op == "Relu" || n.op == "Sigmoid" || n.op == "HardSwish" {
+        let out = n.claim(mut v, a)
+        if n.op == "Sqrt" {
+            over(mut out) { x => std.f32.sqrt(x) }
+        } else if n.op == "Relu" {
+            over(mut out) { x => if x > 0.0 { x } else { 0.0 } }
+        } else if n.op == "Sigmoid" {
+            over(mut out) { x => 1.0 / (1.0 + std.f32.exp(-x)) }
+        } else {
+            over(mut out) { x => x * clip01(x * 0.16666667 + 0.5) }
+        }
+        return out
+    }
     if n.op == "HardSigmoid" {
         let k = n.list("alpha", "0.2")?[0]
         let b = n.list("beta", "0.5")?[0]
-        return each(v[a]) { x => clip01(x * k + b) }
+        let out = n.claim(mut v, a)
+        over(mut out) { x => clip01(x * k + b) }
+        return out
     }
-    if n.op == "HardSwish" { return each(v[a]) { x => x * clip01(x * 0.16666667 + 0.5) } }
     if n.op == "MatMul" { return matmul(v[a], v[i[1]]) }
     if n.op == "BatchNormalization" { return normalize(v[a], v[i[1]], v[i[2]], v[i[3]], v[i[4]], n.list("epsilon", "0.00001")?[0]) }
     if n.op == "Reshape" { return reshape(v[a], v[i[1]]) }
@@ -281,12 +299,18 @@ fn Node.run(n: Node, v: [Tensor]) -> Tensor needs { std.tasks.Tasks } fails { st
 
 fn clip01(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
 
+/// The value `id` for a step that works in the room of it: the value itself
+/// when nothing reads it after this step, else a copy.
+fn Node.claim(n: Node, mut v: Vec<Tensor>, id: u64) -> Tensor {
+    if n.dead.contains(id) { std.mem.replace(mut v[id], Tensor { shape: [], data: [] }) } else { v[id].duplicate() }
+}
+
 /// What the model answers to `input`.
 pub fn Model.run(m: Model, move input: Tensor) -> Tensor needs { std.tasks.Tasks } fails { std.Malformed } {
     let values: Vec<Tensor> = [t.duplicate() for t in m.values]
     values[m.input] = input
     for n in m.nodes {
-        let made = n.run(values)?
+        let made = n.run(mut values)?
         values[n.output] = made
         // A large page would not fit in memory with every value kept.
         for id in n.dead { values[id] = Tensor { shape: [], data: [] } }
