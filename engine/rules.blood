@@ -47,24 +47,37 @@ pub fn Rules.find(gray: [u8], width: u64, height: u64) -> Rules {
 
 /// Which dots are darker than the mean of the square around them.
 fn ink_of(gray: [u8], width: u64, height: u64) -> Vec<bool> {
-    // `sums[y][x]` is the total of all dots above and left of (x, y).
-    let w = width + 1
-    let sums = Vec.filled(w * (height + 1), 0u64)
-    for y in 0..height {
-        let row: u64 = 0
-        for x in 0..width {
-            row += gray[y * width + x].to_u64()
-            sums[(y + 1) * w + x + 1] = sums[y * w + x + 1] + row
-        }
-    }
+    // The total of each column over the rows now in reach, so that no table of
+    // sums as large as the page is held.
+    let column = Vec.filled(width, 0u64)
     let ink = Vec.filled(width * height, false)
+    let from: u64 = 0
+    let to: u64 = 0
     for y in 0..height {
         let top = if y > AROUND { y - AROUND } else { 0 }
         let bottom = std.num.min(y + AROUND + 1, height)
+        while to < bottom {
+            for x in 0..width { column[x] += gray[to * width + x].to_u64() }
+            to += 1
+        }
+        while from < top {
+            for x in 0..width { column[x] -= gray[from * width + x].to_u64() }
+            from += 1
+        }
+        let total: u64 = 0
+        let first: u64 = 0
+        let end: u64 = 0
         for x in 0..width {
             let left = if x > AROUND { x - AROUND } else { 0 }
             let right = std.num.min(x + AROUND + 1, width)
-            let total = sums[bottom * w + right] + sums[top * w + left] - sums[top * w + right] - sums[bottom * w + left]
+            while end < right {
+                total += column[end]
+                end += 1
+            }
+            while first < left {
+                total -= column[first]
+                first += 1
+            }
             let dots = (bottom - top) * (right - left)
             ink[y * width + x] = (gray[y * width + x].to_u64() + DARKER) * dots < total
         }
