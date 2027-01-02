@@ -108,6 +108,8 @@ pub fn Model.load(graph: str, weights: [u8]) -> Model fails { std.Malformed, std
 /// its inputs by the time it runs, and note where each value is last read.
 fn Model.tidy(mut m: Model) fails { std.Malformed } {
     let name: Vec<u64> = [i for i in 0..m.values.len()]
+    // A graph that names no value at all has no input to run on.
+    if m.values.is_empty() { fail std.Malformed { at: 0 } }
     let ready = m.constant.clone()
     ready[m.input] = true
     let kept: Vec<Node> = []
