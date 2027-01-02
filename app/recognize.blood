@@ -1,0 +1,165 @@
+/// «Recognize text»: the pages that are pictures are read, and what they say is
+/// laid over them unseen, so that it can be found, selected and copied.
+namespace octavo_app
+
+/// The files of the models, in their folder.
+const MODEL_FILES: [str; 5] = ["find.txt", "find.bin", "read.txt", "read.bin", "chars.txt"]
+
+/// The longest side of the picture of a page that is read, and the most dots
+/// there are for a point of it.
+const READ_SIDE: f64 = 2000.0
+const READ_SCALE: f64 = 2.8
+
+/// Of the height of a found line: the size of its letters, the empty room at
+/// either end, and how far the baseline lies under its middle.
+const LETTERS: f64 = 0.7
+const ROOM: f64 = 0.2
+const BASELINE_DOWN: f64 = 0.23
+
+/// Where the models are for the program at `exe`: beside it, as an archive
+/// unpacks, in the resources of a macOS app, or in the sources it was built in.
+fn models_folder(exe: str) -> str needs { std.sys.Fs } {
+    let parts = exe.replace("\\", "/")
+    let dir: str = if (try parts.rfind("/")) is .Ok(at) { "${parts[0..at]}" } else { "." }
+    for place in ["$dir/octavo-models", "$dir/../Resources/octavo-models", "$dir/models"] {
+        if has_models(place) { return place.clone() }
+    }
+    "$dir/octavo-models"
+}
+
+fn has_models(folder: str) -> bool needs { std.sys.Fs } {
+    for name in MODEL_FILES {
+        let there = std.sys.Fs.exists("$folder/$name") catch { std.sys.IoError { .. } => false }
+        if !there { return false }
+    }
+    true
+}
+
+/// The reader of `folder`, or what to tell the user.
+fn load_reader(folder: str) -> Result<octavo_ocr.Reader, str> needs { std.sys.Fs } {
+    if !has_models(folder) { return .Err("The text recognition models are missing. The full download of Octavo has them.") }
+    try {
+        let finder = octavo_ocr.Model.load(std.sys.Fs.read_text("$folder/find.txt")?, std.sys.Fs.read("$folder/find.bin")?)?
+        let reader = octavo_ocr.Model.load(std.sys.Fs.read_text("$folder/read.txt")?, std.sys.Fs.read("$folder/read.bin")?)?
+        .Ok(octavo_ocr.Reader.new(move finder, move reader, std.sys.Fs.read_text("$folder/chars.txt")?))
+    } catch {
+        std.sys.IoError { .. } => .Err("The text recognition models can't be read.")
+        std.Malformed { .. } | std.Overflow { .. } => .Err("The text recognition models are damaged.")
+    }
+}
+
+/// A found line in points of its page, which was read with `scale` dots for each.
+fn hidden_line(text: str, s: octavo_ocr.Strip, scale: f64) -> octavo.HiddenLine {
+    let (ux, uy) = (s.ux.to_f64(), s.uy.to_f64())
+    let (cx, cy) = (s.cx.to_f64(), s.cy.to_f64())
+    let height = s.height.to_f64()
+    let length = (s.length.to_f64() - 2.0 * ROOM * height).max(height * LETTERS)
+    // Half the length back along the line, and down to where letters stand.
+    let x = cx - ux * length / 2.0 - uy * height * BASELINE_DOWN
+    let y = cy - uy * length / 2.0 + ux * height * BASELINE_DOWN
+    octavo.HiddenLine { text: text.clone(), x: x / scale, y: y / scale, ux, uy, length: length / scale, size: height * LETTERS / scale }
+}
+
+/// A recognition under way: one page at a step, so that the window goes on.
+struct Recognizing {
+    reader: octavo_ocr.Reader
+    /// The page that is read next.
+    next: u64 = 0
+    found: Vec<HiddenPage>
+    /// Pages that had their text already.
+    had: u64 = 0
+    /// The window was told of the page that is read next.
+    told: bool = false
+}
+
+/// What is said when a recognition ends: `read` pages got their text.
+fn recognized_words(read: u64, had: u64) -> str {
+    if read == 1 { return "The text of 1 page can now be found and copied" }
+    if read > 1 { return "The text of $read pages can now be found and copied" }
+    if had > 0 { "These pages already have their text" } else { "No text was found" }
+}
+
+fn Worker.start_recognizing(mut w: Worker) -> Option<Told> needs { std.sys.Fs } {
+    match load_reader(w.models) {
+        .Ok(reader) => {
+            w.recognizing = .Some(Recognizing { reader, found: [] })
+            .None
+        }
+        .Err(reason) => .Some(.Refused(reason.clone()))
+    }
+}
+
+/// Whether the next step of this document is to read a page: nothing that the
+/// window waits for more is left.
+fn Worker.reads_next(w: Worker) -> bool { w.recognizing is .Some(_) && w.report is .None && w.done == w.list.len() && w.copying is .None && w.unread.is_empty() && w.wanted.is_empty() && !w.outline && w.thumbs.is_empty() && w.search.left == 0 && w.exporting is .None }
+
+/// `recognize` for the document that is next, if it is its turn.
+fn Desks.recognize(mut d: Desks) -> Option<Answer> needs { octavo.SystemFonts, std.sys.Fs, std.tasks.Tasks } {
+    let next = d.next_up()?
+    let tab = d.list[next].tab
+    let told = d.list[next].w.recognize()?
+    .Some(Answer { tab, told })
+}
+
+fn Desks.reads_next(d: Desks) -> bool { if d.next_up() is .Some(i) { d.list[i].w.reads_next() } else { false } }
+
+/// Read one more page, or put what was read into the document.
+fn Worker.recognize(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs, std.tasks.Tasks } {
+    let .Some(job) = std.mem.replace(mut w.recognizing, .None) else { return .None }
+    if job.next >= w.pages() { return w.finish_recognizing(move job) }
+    if !job.told {
+        job.told = true
+        let (done, total) = (job.next, w.pages())
+        w.recognizing = .Some(move job)
+        return .Some(.Recognizing { done, total })
+    }
+    let page = job.next
+    job.next += 1
+    job.told = false
+    let had_text = if w.text_of(page) is .Some(text) { !text.letters.is_empty() } else { true }
+    if had_text {
+        job.had += 1
+        w.recognizing = .Some(move job)
+        return .None
+    }
+    let .Some(document) = std.mem.replace(mut w.document, .None) else { return .None }
+    let size = document.page_size(page)
+    let scale = (READ_SIDE / size.width.max(size.height).max(1.0)).min(READ_SCALE)
+    let picture = document.render(page, scale)
+    w.document = .Some(document)
+    let read: Result<Vec<octavo.HiddenLine>, str> = try {
+        let lines: Vec<octavo.HiddenLine> = []
+        for line in job.reader.read(octavo_ocr.Photo.of(picture))? { lines.push(hidden_line(line.text, line.strip, scale)) }
+        .Ok(lines)
+    } catch {
+        std.Malformed { .. } => .Err("The text recognition models are damaged.")
+    }
+    match read {
+        .Ok(lines) => {
+            if !lines.is_empty() { job.found.push(HiddenPage { page, lines: [l.clone() for l in lines] }) }
+            w.recognizing = .Some(move job)
+            .None
+        }
+        .Err(reason) => .Some(.Refused(reason.clone()))
+    }
+}
+
+/// End the recognition with what it has read so far.
+fn Worker.stop_recognizing(mut w: Worker) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
+    let .Some(job) = std.mem.replace(mut w.recognizing, .None) else { return .None }
+    w.finish_recognizing(move job)
+}
+
+fn Worker.finish_recognizing(mut w: Worker, move job: Recognizing) -> Option<Told> needs { octavo.SystemFonts, std.sys.Fs } {
+    let (read, had) = (job.found.len(), job.had)
+    if read == 0 { return .Some(.Recognized { read, had }) }
+    // The change is answered first, and what is said of it follows.
+    let answer = w.change(.Hidden([p.clone() for p in job.found]))
+    if answer is .Changed(_) { w.report = .Some((read, had)) }
+    .Some(answer)
+}
+
+/// The button: start a recognition, or end the one that runs.
+fn Reader.recognize(mut r: Reader) {
+    if r.recognizing { r.wishes.push(.StopRecognizing) } else { r.ask_worker(.Recognize) }
+}

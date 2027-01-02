@@ -19,6 +19,8 @@ enum Act {
     SelectAll
     Find
     EraseItem
+    /// Read the pages that are pictures, or end that.
+    Recognize
     RotateLeft
     RotateRight
     DeletePages
@@ -96,6 +98,7 @@ fn menu_items(which: u64) -> Vec<Item3> {
             cmd(.Copy, "Copy", "Ctrl+C"),
             cmd(.SelectAll, "Select all", "Ctrl+A"),
             cmd(.Find, "Find…", "Ctrl+F"),
+            cmd(.Recognize, "Recognize text", ""),
             rule(),
             cmd(.EraseItem, "× Delete added item", "Del"),
             cmd(.RotateLeft, "Rotate page left", ""),
@@ -264,6 +267,7 @@ fn Reader.can(r: Reader, act: Act) -> bool {
         .Export(_) => pages && !r.exporting
         .Copy => r.selection is .Some(_)
         .EraseItem => r.picked_item() is .Some(_)
+        .Recognize => pages && !r.changing
         .RotateLeft | .RotateRight => pages && !r.changing && !r.targets().is_empty()
         .DeletePages => pages && !r.changing && !r.targets().is_empty() && r.targets().len() < r.sheets.sizes.len()
         _ => pages
@@ -336,6 +340,7 @@ fn Reader.run_act(mut r: Reader, mut host: ovel.host.HeadlessHost, act: Act) {
         .SelectAll => r.select_all()
         .Find => r.open_find(mut host)
         .EraseItem => r.erase()
+        .Recognize => r.recognize()
         .RotateLeft => r.rotate_pages(false)
         .RotateRight => r.rotate_pages(true)
         .DeletePages => r.delete_pages()

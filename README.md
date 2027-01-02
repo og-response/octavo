@@ -20,6 +20,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text: all pages, the one you read, or the ones you pick, with progress, Cancel, and Open when it is done.
+- **Recognize text** on scanned pages, on this computer: Ukrainian and English.
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
 - **Careful with your files**: it asks before it writes over another program's changes, replaces a read-only file or breaks a signature.
 
@@ -77,7 +78,7 @@ The first build fetches the libraries of TLS and of signatures. On Windows run i
 
 ## Reading scanned pages
 
-`ocr/` reads the text of a page picture: it finds the lines, reads each and puts them in reading order, columns and tables included. The window does not use it yet. It runs two models, one that finds lines and one that reads them, each as `graph.txt` and `weights.bin`; the reading one also needs `chars.txt`. No model files are in this repository. `tools/export_model.py` makes them from an ONNX file.
+`ocr/` reads the text of a page picture: it finds the lines, reads each and puts them in reading order, columns and tables included. In the window it is **Recognize text**, in the Tools card and in the Edit menu: pages that are pictures get their text laid over them unseen, so it can be found, selected and copied, and saved with the file. A page that has text already is left as it is, and Undo takes the layer away. The two models, one that finds lines and one that reads them, are in `models/`, with their licence, and travel with releases as `octavo-models/`. `tools/export_model.py` makes such files from an ONNX file.
 
 Known limits: a page that lies sideways or askew is not straightened first, and a page takes several seconds.
 

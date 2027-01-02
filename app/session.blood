@@ -4,6 +4,13 @@
 namespace octavo_app
 
 /// A change that the user makes.
+/// What one page was read to say.
+@derive(Eq, Show)
+struct HiddenPage {
+    page: u64
+    lines: Vec<octavo.HiddenLine>
+}
+
 @derive(Eq, Show)
 enum Change {
     Rotate { pages: Vec<u64>, degrees: i64 }
@@ -32,6 +39,8 @@ enum Change {
     RemoveLink { page: u64, n: u64, stamp: u64 }
     /// Put pages of the PDF at `path` before place `at`; none names them all.
     InsertFile { at: u64, path: str, pages: Vec<u64> }
+    /// Lay the recognized text over pages that are pictures.
+    Hidden(Vec<HiddenPage>)
 }
 
 @derive(Eq, Show)
@@ -269,6 +278,10 @@ fn moved_items(move items: Vec<Item>, change: Change) -> Vec<Item> {
 
 fn change_document(mut e: octavo.Editor, change: Change) -> u64 needs { octavo.SystemFonts } fails { octavo.EditError } {
     match change {
+        .Hidden(pages) => {
+            for p in pages { e.add_hidden_text(p.page, p.lines)? }
+            0
+        }
         .Rotate { pages, degrees } => {
             for page in pages { e.rotate(page, degrees)? }
             if pages.is_empty() { 0 } else { pages[0] }

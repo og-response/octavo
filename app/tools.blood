@@ -75,6 +75,8 @@ enum Deed {
     Erase
     NextField
     Find
+    /// Read the pages that are pictures, or end that.
+    Recognize
     Organize
     /// Change the text of the pages, or their links.
     EditText
@@ -377,6 +379,7 @@ fn Reader.entries(r: Reader, tool: Tool) -> Vec<Entry> {
             head("Document"),
             keyed(.Organize, .Pictures, "Organize pages", "", true),
             keyed(.Find, .Lines, "Find text", "Ctrl+F", true),
+            keyed(.Recognize, .Lines, if r.recognizing { "Stop recognizing" } else { "Recognize text" }, "", r.recognizing || !r.changing),
             keyed(.Save, .Save, "Save", "Ctrl+S", r.dirty),
             keyed(.SaveAs, .Document, "Save as…", "", true),
         ]
@@ -721,6 +724,7 @@ fn Reader.run_deed(mut r: Reader, mut host: ovel.host.HeadlessHost, deed: Deed) 
     match deed {
         .Gap | .Head => {}
         .Find => r.open_find(mut host)
+        .Recognize => r.recognize()
         .Organize => r.organize(mut host)
         .EditText => r.set_mode(mut host, if r.mode == .Text { .Read } else { .Text })
         .EditLinks => r.set_mode(mut host, if r.mode == .Links { .Read } else { .Links })
