@@ -13,9 +13,9 @@ name: ci
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", LICENSE]
+    paths-ignore: ["**.md", "docs/**", "site/**", LICENSE]
   pull_request:
-    paths-ignore: ["**.md", "docs/**", LICENSE]
+    paths-ignore: ["**.md", "docs/**", "site/**", LICENSE]
   workflow_dispatch:
 
 permissions:
