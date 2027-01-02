@@ -19,6 +19,7 @@ Octavo reads, edits, fills, signs and exports PDF files in one window. The PDF e
 - **Edit** the text that a page already has, add text, pictures, links, watermarks, headers and footers.
 - **Fill and sign** forms, place check marks, dates and a signature.
 - **Order pages**: drag, rotate, delete, extract, and insert from other files.
+- **Print** with Ctrl+P: on Windows through the system's dialog, on macOS and Linux through CUPS, with the printer, the pages and the copies asked in the window.
 - **Export** to Word, PowerPoint, PNG, HTML, RTF and plain text: all pages, the one you read, or the ones you pick, with progress, Cancel, and Open when it is done.
 - **Recognize text** on scanned pages, on this computer: Ukrainian and English; Russian reads too, though ы and ъ may come out as ь.
 - **Open locked and damaged files**: with their password, and repaired when the table of their objects is broken.
