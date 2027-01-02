@@ -15,7 +15,7 @@ fn placed(wishes: [Wish]) -> Vec<Item> {
 test "a drawn stroke becomes one item with the color that was chosen" {
     let h = small_window()
     let r = drawing_reader(mut h)
-    r.set_ink(2)
+    r.set_ink(INKS[2])
     r.take_tool(mut h, .Draw)
     r.press_at(mut h, 300.0, 300.0)
     r.on_event(mut h, .PointerMove { x: 360.0, y: 340.0 })
@@ -23,7 +23,7 @@ test "a drawn stroke becomes one item with the color that was chosen" {
     assert h.tree.shown(r.n.style.lines[0])
     r.on_event(mut h, .PointerUp { x: 420.0, y: 300.0, button: .Left, mods: 0 })
     let items = placed(r.wishes)
-    assert items.len() == 1 && items[0].color == 2 && items[0].x1 > items[0].x0
+    assert items.len() == 1 && items[0].color == INKS[2] && items[0].x1 > items[0].x0
     assert !h.tree.shown(r.n.style.lines[0])
 }
 

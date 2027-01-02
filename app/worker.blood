@@ -41,7 +41,7 @@ enum Ask {
     Extract { path: str, pages: Vec<u64>, fresh: bool, source: str, allow: Allowed = Allowed {} }
     Picture(str)
     /// Draw the picture of a signature in one of the inks.
-    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u8 }
+    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u32 }
     /// The blocks of text, or the links, of these pages.
     Blocks(u64)
     Links(u64)

@@ -56,7 +56,7 @@ enum Wish {
     /// Open a web or mail address with the system.
     Follow(str)
     /// Draw the picture of a kept signature, which `key` names.
-    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u8 }
+    Sample { initials: bool, key: str, bytes: Vec<u8>, color: u32 }
     /// Keep a signature for the next run; no bytes forget it.
     Keep { initials: bool, bytes: Vec<u8> }
     /// Close the window: nothing would be lost.
@@ -276,7 +276,9 @@ struct Reader {
     /// The drawing that is made, in points of its page.
     pen: Vec<Dab>
     /// What new items look like.
-    ink: u8
+    ink: u32
+    /// The next press on a page takes its color from there.
+    picking: bool = false
     face: u8
     size: f64
     /// The pages are shown as a grid to put in order.
@@ -447,7 +449,7 @@ fn Reader.new(mut host: ovel.host.HeadlessHost, dark: bool) -> Reader {
         hand: false
         panning: .None
         pen: []
-        ink: 0
+        ink: 0x000000FF
         face: 0
         size: TEXT_SIZE
         organizing: false

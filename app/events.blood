@@ -288,6 +288,7 @@ fn Reader.press(mut r: Reader, mut host: ovel.host.HeadlessHost, hit: u32, was: 
             host.input.capture(r.n.view, 0.0)
             return
         }
+        if r.picking { return r.take_ink(mut host, x, y) }
         if r.press_content(mut host, x, y) { return }
         if r.press_fill(mut host, x, y) { return }
         r.press_link(host, x, y)
@@ -654,6 +655,10 @@ fn Reader.answer(mut r: Reader, reply: ovel.controls.KeyReply) -> bool {
 fn Reader.leave(mut r: Reader, mut host: ovel.host.HeadlessHost) {
     if host.input.focused == r.n.field.box_id { return host.input.focus(NONE) }
     if r.find.open { return r.close_find(mut host) }
+    if r.picking {
+        r.picking = false
+        return
+    }
     if r.chosen_part is .Some(_) {
         r.chosen_part = .None
         return

@@ -1,0 +1,76 @@
+/// Turning what is put on a page, and taking its ink from the page.
+namespace octavo_app
+
+fn box_item(angle: f64) -> Item {
+    Item { id: 1, page: 0, art: .Mark(octavo.Mark.Check), x0: 10.0, y0: 20.0, x1: 50.0, y1: 40.0, angle }
+}
+
+fn close(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
+
+test "turn: a quarter turn takes the top left corner to the top right" {
+    let (x, y) = box_item(90.0).corners()[0]
+    assert close(x, 40.0) && close(y, 10.0)
+    let b = box_item(90.0).bounds()
+    assert close(b.x0, 20.0) && close(b.y0, 10.0) && close(b.x1, 40.0) && close(b.y1, 50.0)
+}
+
+test "turn: the grip goes around the middle and settles on the eighths" {
+    // From over the middle to its right.
+    let quarter = spun(box_item(0.0), 30.0, 5.0, 60.0, 30.0)
+    assert close(quarter.angle, 90.0) && quarter.x0 == 10.0 && quarter.y1 == 40.0
+    // A hair off the start stays upright.
+    assert spun(box_item(0.0), 30.0, 5.0, 30.5, 5.0).angle == 0.0
+    // To the left of the start it counts on from the full turn.
+    let back = spun(box_item(0.0), 30.0, 5.0, 25.0, 5.0)
+    assert back.angle > 300.0 && back.angle < 360.0
+}
+
+test "turn: a turned item grows along its own sides and keeps the other corner" {
+    let item = box_item(90.0)
+    let (fx, fy) = item.corners()[0]
+    // The corner opposite the top left one goes down, which is its own side to the right.
+    let grown = resized(item, 4, 0.0, 10.0)
+    assert grown.angle == 90.0 && close(grown.frame().width(), 50.0) && close(grown.frame().height(), 20.0)
+    let (gx, gy) = grown.corners()[0]
+    assert close(gx, fx) && close(gy, fy)
+}
+
+test "turn: what is turned is written turned" {
+    provide { std.sys.Host, octavo_fonts.Installed } {
+        let e = octavo.Editor.open(blank_page(100.0, 100.0))?
+        let check = Item { id: 3, page: 0, art: .Mark(octavo.Mark.Check), x0: 20.0, y0: 20.0, x1: 80.0, y1: 80.0 }
+        draw_item(mut e, check, [])?
+        let first = octavo.Document.open(e.save()?)?
+        let flat = first.render(0, 1.0)
+        let other = octavo.Editor.open(blank_page(100.0, 100.0))?
+        let tilted = check.clone()
+        tilted.angle = 180.0
+        draw_item(mut other, tilted, [])?
+        let second = octavo.Document.open(other.save()?)?
+        let after = second.render(0, 1.0)
+        let differ = false
+        let half_turned = true
+        for y in 20..80u64 {
+            for x in 20..80u64 {
+                let at = y * flat.width.to_u64() + x
+                if flat.pixels[at] != after.pixels[at] { differ = true }
+                // Turned by half, each point lands across the middle.
+                let (ax, ay) = (99 - x, 99 - y)
+                let there = after.pixels[ay * flat.width.to_u64() + ax]
+                if (flat.pixels[at] >> 24) == 0 && (there >> 24) > 128 { half_turned = false }
+            }
+        }
+        assert differ && half_turned
+    }
+}
+
+test "inks: the color is taken from the middle of a stroke near the pointer" {
+    let white: u32 = 0xFFFFFFFF
+    let pixels: Vec<u32> = [white for _ in 0..400]
+    assert ink_near(pixels, 20, 20, 10, 10) is .None
+    pixels[10 * 20 + 13] = 0x8899CCFF
+    pixels[10 * 20 + 14] = 0x22409AFF
+    assert ink_near(pixels, 20, 20, 10, 10) == .Some(0x22409AFF)
+    // Farther than the reach is not taken.
+    assert ink_near(pixels, 20, 20, 2, 2) is .None
+}

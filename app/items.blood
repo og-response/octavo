@@ -25,12 +25,15 @@ struct Item {
     y0: f64
     x1: f64
     y1: f64
-    /// Which of `INKS` it has.
-    color: u8 = 0
+    /// Its ink, `0xRRGGBBAA`.
+    color: u32 = 0x000000FF
     /// Sans, serif or mono.
     face: u8 = 0
     /// The width of a drawing in points; 0 takes it from the size of its box.
     pen: f64 = 0.0
+    /// How far it is turned around its middle, in degrees clockwise. A line has
+    /// its ends instead.
+    angle: f64 = 0.0
 }
 
 /// A point of a drawn signature, in the unit square of its box.
@@ -60,16 +63,50 @@ fn Item.frame(i: Item) -> octavo.Rect {
     octavo.Rect { x0: i.x0.min(i.x1), y0: i.y0.min(i.y1), x1: i.x0.max(i.x1), y1: i.y0.max(i.y1) }
 }
 
+/// `x`, `y` turned by `degrees`, clockwise as the page shows, around `cx`, `cy`.
+fn turned(x: f64, y: f64, cx: f64, cy: f64, degrees: f64) -> (f64, f64) {
+    if degrees == 0.0 { return (x, y) }
+    let (sin, cos) = std.f64.sin_cos(degrees * std.f64.PI / 180.0)
+    (cx + cos * (x - cx) - sin * (y - cy), cy + sin * (x - cx) + cos * (y - cy))
+}
+
+fn Item.middle(i: Item) -> (f64, f64) { ((i.x0 + i.x1) / 2.0, (i.y0 + i.y1) / 2.0) }
+
+/// The corners of its box as it stands, from the top left, row by row.
+fn Item.corners(i: Item) -> Vec<(f64, f64)> {
+    let f = i.frame()
+    let (cx, cy) = i.middle()
+    [turned(f.x0, f.y0, cx, cy, i.angle), turned(f.x1, f.y0, cx, cy, i.angle), turned(f.x0, f.y1, cx, cy, i.angle), turned(f.x1, f.y1, cx, cy, i.angle)]
+}
+
+/// The upright box around it as it stands.
+fn Item.bounds(i: Item) -> octavo.Rect {
+    let c = i.corners()
+    let (x0, y0, x1, y1) = (c[0].0, c[0].1, c[0].0, c[0].1)
+    for (x, y) in c {
+        x0 = x0.min(x)
+        y0 = y0.min(y)
+        x1 = x1.max(x)
+        y1 = y1.max(y)
+    }
+    octavo.Rect { x0, y0, x1, y1 }
+}
+
 /// Draw `item` on its page.
 fn draw_item(mut e: octavo.Editor, item: Item, assets: [Asset]) needs { octavo.SystemFonts } fails { octavo.EditError } {
     let black = ink_of(item.color)
     let page = item.page
+    let (cx, cy) = item.middle()
+    e.turn(if item.art is .Line { 0.0 } else { item.angle }, cx, cy)
     match item.art {
         .Text { text, .. } => e.add_text(page, item.x0, item.y0, text, item.style())?
         .Mark(mark) => e.add_mark(page, mark, item.frame(), black)?
         .Line => e.add_line(page, item.x0, item.y0, item.x1, item.y1, black, LINE_WIDTH)?
         .Ink(k) => {
-            if k >= assets.len() { return }
+            if k >= assets.len() {
+                e.turn(0.0, 0.0, 0.0)
+                return
+            }
             let r = item.frame()
             if assets[k] is .Picture(bytes) {
                 e.add_image(page, r, bytes)?
@@ -88,6 +125,7 @@ fn draw_item(mut e: octavo.Editor, item: Item, assets: [Asset]) needs { octavo.S
             }
         }
     }
+    e.turn(0.0, 0.0, 0.0)
 }
 
 /// The box of a text as wide as its font makes it.

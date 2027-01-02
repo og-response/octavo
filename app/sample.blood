@@ -79,7 +79,7 @@ fn Reader.show_sample(mut r: Reader, mut host: ovel.host.HeadlessHost, initials:
 }
 
 /// Draw a kept signature on a page of its own size, with nothing behind the ink.
-fn sample_picture(bytes: [u8], color: u8) -> Option<octavo.Bitmap> needs { octavo.SystemFonts } {
+fn sample_picture(bytes: [u8], color: u32) -> Option<octavo.Bitmap> needs { octavo.SystemFonts } {
     let signature = decode_signature(bytes)?
     let item = Item { id: 0, page: 0, art: .Ink(0), x0: 4.0, y0: 4.0, x1: 144.0, y1: 4.0, color, face: 0 }
     let assets: Vec<Asset> = []

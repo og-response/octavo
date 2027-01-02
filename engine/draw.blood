@@ -247,6 +247,7 @@ fn Editor.append_stream(mut e: Editor, i: u64, body: [u8], move resources: Vec<N
     if !of_page {
         let m = e.from_view(i)
         push_op(mut out, [m.a, m.b, m.c, m.d, m.e, m.f], "cm")
+        if e.turned is .Some(t) { push_op(mut out, [t.a, t.b, t.c, t.d, t.e, t.f], "cm") }
     }
     out.push_bytes(body)
     out.push_str("Q\n")
@@ -292,6 +293,17 @@ fn push_path(mut out: std.bytes.Bytes, path: [Segment]) -> bool {
         if !(s is .Close) { started = true }
     }
     started
+}
+
+/// Turn what is added from now on by `degrees`, clockwise as the page shows,
+/// around the point `x`, `y`. A turn of 0 ends it.
+pub fn Editor.turn(mut e: Editor, degrees: f64, x: f64, y: f64) {
+    if degrees == 0.0 {
+        e.turned = .None
+        return
+    }
+    let (sin, cos) = std.f64.sin_cos(degrees * std.f64.PI / 180.0)
+    e.turned = .Some(Matrix { a: cos, b: sin, c: -sin, d: cos, e: x - cos * x + sin * y, f: y - sin * x - cos * y })
 }
 
 /// Paint a path on page `i`.
