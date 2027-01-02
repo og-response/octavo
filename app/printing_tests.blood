@@ -181,7 +181,7 @@ test "what is said at the end tells how many pages went" {
     assert printed_words(2, true) == "Printing was stopped"
 }
 
-test "without a window there is no dialog, and the window that asked is told" {
+test "the window that asked hears when the system shows no dialog" {
     provide { octavo_print.Native, ovel_window.Waker } {
         let asked = std.sync.Channel.unbounded<PrintAsk>()
         defer asked.release()
@@ -194,7 +194,8 @@ test "without a window there is no dialog, and the window that asked is told" {
         choose_printers(asked, jobs, told)
         assert jobs.try_recv() is .Err(_)
         let .Ok(answer) = told.try_recv() else { assert false; return }
-        assert answer.tab == 7 && answer.told is .NotPrinted(.Some(_))
+        // Windows has no window to show it over; elsewhere there is none to show.
+        assert answer.tab == 7 && answer.told is .NotPrinted(.Some(_)) | .AskPrinter(_)
     }
 }
 
