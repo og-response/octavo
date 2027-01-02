@@ -1,0 +1,93 @@
+namespace octavo_ocr
+
+fn numbers(n: u64, from: u64) -> Vec<f32> { [((i * 37 + from) % 11).to_f32() - 5.0 for i in 0..n] }
+
+fn near_all(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if std.f32.abs(a[i] - b[i]) > 0.001 { return false } }
+    true
+}
+
+fn Steps.plain() -> Steps { Steps { sy: 1, sx: 1, py: 0, px: 0, pb: 0, pr: 0 } }
+
+/// The convolution written the slow and obvious way.
+fn slow_convolve(x: Tensor, w: Tensor, group: u64, s: Steps) -> Vec<f32> {
+    let (inc, h, width) = (x.shape[1], x.shape[2], x.shape[3])
+    let (outc, per, kh, kw) = (w.shape[0], w.shape[1], w.shape[2], w.shape[3])
+    let oh = (h + s.py + s.pb - kh) / s.sy + 1
+    let ow = (width + s.px + s.pr - kw) / s.sx + 1
+    let out: Vec<f32> = []
+    for oc in 0..outc {
+        for y in 0..oh {
+            for i in 0..ow {
+                let sum: f32 = 0.0
+                for c in 0..per {
+                    let ic = oc / (outc / group) * (inc / group) + c
+                    for ky in 0..kh {
+                        for kx in 0..kw {
+                            let (r, q) = (y * s.sy + ky, i * s.sx + kx)
+                            if r < s.py || q < s.px || r - s.py >= h || q - s.px >= width { continue }
+                            sum += x.data[(ic * h + r - s.py) * width + q - s.px] * w.data[((oc * per + c) * kh + ky) * kw + kx]
+                        }
+                    }
+                }
+                out.push(sum)
+            }
+        }
+    }
+    out
+}
+
+fn same_as_slow(inc: u64, h: u64, width: u64, outc: u64, k: u64, group: u64, s: Steps) -> bool needs { std.tasks.Tasks } {
+    let x = Tensor { shape: [1, inc, h, width], data: numbers(inc * h * width, 3) }
+    let w = Tensor { shape: [outc, inc / group, k, k], data: numbers(outc * (inc / group) * k * k, 8) }
+    near_all(convolve(x, w, group, s).data, slow_convolve(x, w, group, s))
+}
+
+test "the matrix product fills the blocks and the edges left of them" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for (m, k, n) in [(1u64, 1u64, 1u64), (5, 3, 19), (9, 70, 40), (12, 40, 800)] {
+            let a = numbers(m * k, 1)
+            let b = numbers(k * n, 2)
+            let c: Vec<f32> = Vec.filled(m * n + 2, 0.5)
+            gemm(a, 0, b, 0, mut c, 2, m, k, n)
+            assert c[0] == 0.5 && c[1] == 0.5
+            for i in 0..m {
+                for j in 0..n {
+                    let sum: f32 = 0.5
+                    for p in 0..k { sum += a[i * k + p] * b[p * n + j] }
+                    assert std.f32.abs(c[2 + i * n + j] - sum) < 0.001
+                }
+            }
+        }
+    }
+}
+
+test "convolutions with padding, steps and groups match the slow way" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let padded = Steps { sy: 1, sx: 1, py: 1, px: 1, pb: 1, pr: 1 }
+        let halving = Steps { sy: 2, sx: 2, py: 1, px: 1, pb: 1, pr: 1 }
+        assert same_as_slow(3, 7, 21, 4, 1, 1, Steps.plain())
+        assert same_as_slow(3, 7, 21, 4, 3, 1, padded)
+        assert same_as_slow(3, 8, 22, 5, 3, 1, halving)
+        assert same_as_slow(6, 9, 23, 6, 3, 6, padded)
+        assert same_as_slow(6, 9, 23, 6, 5, 6, Steps { sy: 2, sx: 1, py: 2, px: 2, pb: 2, pr: 2 })
+        assert same_as_slow(4, 6, 19, 8, 1, 2, Steps.plain())
+    }
+}
+
+test "a picture too large for one round of patches is convolved in parts" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert same_as_slow(8, 300, 200, 2, 3, 1, Steps { sy: 1, sx: 1, py: 1, px: 1, pb: 1, pr: 1 })
+    }
+}
+
+test "a transposed convolution spreads each dot over its square" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let x = Tensor { shape: [1, 1, 1, 2], data: [1.0, 10.0] }
+        let w = Tensor { shape: [1, 1, 2, 2], data: [1.0, 2.0, 3.0, 4.0] }
+        let out = convolve_up(x, w, 2, 2)
+        assert out.shape == [1, 1, 2, 4]
+        assert near_all(out.data, [1.0, 2.0, 10.0, 20.0, 3.0, 4.0, 30.0, 40.0])
+    }
+}

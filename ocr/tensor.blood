@@ -1,0 +1,231 @@
+/// Arrays of numbers and the two things the models spend their time on:
+/// multiplying matrices and convolutions.
+namespace octavo_ocr
+
+pub struct Tensor {
+    pub shape: Vec<u64>
+    pub data: Vec<f32>
+}
+
+pub fn Tensor.zeros(move shape: Vec<u64>) -> Tensor {
+    let n = count(shape)
+    Tensor { shape, data: Vec.filled(n, 0.0) }
+}
+
+pub fn Tensor.duplicate(t: Tensor) -> Tensor { Tensor { shape: t.shape.clone(), data: t.data.clone() } }
+
+fn Tensor.with(t: Tensor, move shape: Vec<u64>) -> Tensor { Tensor { shape, data: t.data.clone() } }
+
+fn count(shape: [u64]) -> u64 {
+    let n: u64 = 1
+    for d in shape { n *= d }
+    n
+}
+
+/// c[m][n] += a[m][k] * b[k][n], from the places given, four rows of sixteen
+/// numbers at a time.
+fn gemm_rows(a: [f32], a0: u64, b: [f32], b0: u64, mut c: [f32], m: u64, k: u64, n: u64) {
+    let rows = m - m % 4
+    let cols = n - n % 16
+    for i in 0..m / 4 {
+        let row = i * 4
+        for jj in 0..n / 16 {
+            let j = jj * 16
+            let at = row * n + j
+            let r0 = std.simd.f32x8.load_slice(c, at)
+            let r1 = std.simd.f32x8.load_slice(c, at + 8)
+            let r2 = std.simd.f32x8.load_slice(c, at + n)
+            let r3 = std.simd.f32x8.load_slice(c, at + n + 8)
+            let r4 = std.simd.f32x8.load_slice(c, at + 2 * n)
+            let r5 = std.simd.f32x8.load_slice(c, at + 2 * n + 8)
+            let r6 = std.simd.f32x8.load_slice(c, at + 3 * n)
+            let r7 = std.simd.f32x8.load_slice(c, at + 3 * n + 8)
+            for p in 0..k {
+                let low = std.simd.f32x8.load_slice(b, b0 + p * n + j)
+                let high = std.simd.f32x8.load_slice(b, b0 + p * n + j + 8)
+                let x0 = std.simd.f32x8.splat(a[a0 + row * k + p])
+                let x1 = std.simd.f32x8.splat(a[a0 + (row + 1) * k + p])
+                let x2 = std.simd.f32x8.splat(a[a0 + (row + 2) * k + p])
+                let x3 = std.simd.f32x8.splat(a[a0 + (row + 3) * k + p])
+                r0 = std.simd.f32x8.fma(x0, low, r0)
+                r1 = std.simd.f32x8.fma(x0, high, r1)
+                r2 = std.simd.f32x8.fma(x1, low, r2)
+                r3 = std.simd.f32x8.fma(x1, high, r3)
+                r4 = std.simd.f32x8.fma(x2, low, r4)
+                r5 = std.simd.f32x8.fma(x2, high, r5)
+                r6 = std.simd.f32x8.fma(x3, low, r6)
+                r7 = std.simd.f32x8.fma(x3, high, r7)
+            }
+            std.simd.f32x8.store_slice(r0, mut c, at)
+            std.simd.f32x8.store_slice(r1, mut c, at + 8)
+            std.simd.f32x8.store_slice(r2, mut c, at + n)
+            std.simd.f32x8.store_slice(r3, mut c, at + n + 8)
+            std.simd.f32x8.store_slice(r4, mut c, at + 2 * n)
+            std.simd.f32x8.store_slice(r5, mut c, at + 2 * n + 8)
+            std.simd.f32x8.store_slice(r6, mut c, at + 3 * n)
+            std.simd.f32x8.store_slice(r7, mut c, at + 3 * n + 8)
+        }
+    }
+    // What the sixteen-wide blocks of four rows left: the columns at the right,
+    // and the rows below.
+    for i in 0..m {
+        let first = if i < rows { cols } else { 0 }
+        if first == n { continue }
+        for p in 0..k {
+            let x = a[a0 + i * k + p]
+            let wide = std.simd.f32x8.splat(x)
+            let j = first
+            while j + 8 <= n {
+                let at = i * n + j
+                let sum = std.simd.f32x8.fma(wide, std.simd.f32x8.load_slice(b, b0 + p * n + j), std.simd.f32x8.load_slice(c, at))
+                std.simd.f32x8.store_slice(sum, mut c, at)
+                j += 8
+            }
+            for q in j..n { c[i * n + q] += x * b[b0 + p * n + q] }
+        }
+    }
+}
+
+/// c[m][n] += a[m][k] * b[k][n], the rows shared between the processors.
+fn gemm(a: [f32], a0: u64, b: [f32], b0: u64, mut c: [f32], c0: u64, m: u64, k: u64, n: u64) needs { std.tasks.Tasks } {
+    if m == 0 || n == 0 { return }
+    // A small product is done before a second processor could join.
+    if m < 8 || m * k * n < 200_000 {
+        gemm_rows(a, a0, b, b0, mut c[c0..c0 + m * n], m, k, n)
+        return
+    }
+    let rows: u64 = 4
+    std.tasks.par_for_chunks_mut(mut c[c0..c0 + m * n], rows * n) { chunk, mut part =>
+        gemm_rows(a, a0 + chunk * rows * k, b, b0, mut part, part.len() / n, k, n)
+    }
+}
+
+/// Where a kernel stands on its input, and how it moves.
+@derive(Copy, Eq, Show)
+pub struct Steps {
+    pub sy: u64
+    pub sx: u64
+    pub py: u64
+    pub px: u64
+    /// Padding below and to the right.
+    pub pb: u64
+    pub pr: u64
+}
+
+/// The patches under the kernel for output rows `from..to`: one row of the
+/// matrix for each input number of the kernel, one column for each output dot.
+fn patches(x: Tensor, kh: u64, kw: u64, s: Steps, from: u64, to: u64, ow: u64) -> Vec<f32> {
+    let (inc, h, w) = (x.shape[1], x.shape[2], x.shape[3])
+    let area = (to - from) * ow
+    let out: Vec<f32> = Vec.filled(inc * kh * kw * area, 0.0)
+    for c in 0..inc {
+        for ky in 0..kh {
+            for kx in 0..kw {
+                let row = ((c * kh + ky) * kw + kx) * area
+                for y in from..to {
+                    if y * s.sy + ky < s.py || y * s.sy + ky - s.py >= h { continue }
+                    let line = (c * h + (y * s.sy + ky - s.py)) * w
+                    for i in 0..ow {
+                        if i * s.sx + kx < s.px || i * s.sx + kx - s.px >= w { continue }
+                        out[row + (y - from) * ow + i] = x.data[line + i * s.sx + kx - s.px]
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One output channel of a convolution by groups, added into `out`.
+fn grouped(x: Tensor, w: Tensor, group: u64, s: Steps, oc: u64, mut out: [f32], oh: u64, ow: u64) {
+    let (h, width) = (x.shape[2], x.shape[3])
+    let (per, kh, kw) = (w.shape[1], w.shape[2], w.shape[3])
+    let g = oc / (w.shape[0] / group)
+    for c in 0..per {
+        let ic = g * per + c
+        for ky in 0..kh {
+            for kx in 0..kw {
+                let k = w.data[((oc * per + c) * kh + ky) * kw + kx]
+                let wide = std.simd.f32x8.splat(k)
+                for y in 0..oh {
+                    if y * s.sy + ky < s.py || y * s.sy + ky - s.py >= h { continue }
+                    let from = (ic * h + (y * s.sy + ky - s.py)) * width
+                    let to = y * ow
+                    // The first and last output columns whose input is inside the picture.
+                    let first = if s.px > kx { (s.px - kx + s.sx - 1) / s.sx } else { 0 }
+                    let last = if width + s.px <= kx { 0 } else { (width + s.px - kx - 1) / s.sx + 1 }
+                    let end = std.num.min(last, ow)
+                    let i = first
+                    if s.sx == 1 {
+                        while i + 8 <= end {
+                            let sum = std.simd.f32x8.fma(wide, std.simd.f32x8.load_slice(x.data, from + i + kx - s.px), std.simd.f32x8.load_slice(out, to + i))
+                            std.simd.f32x8.store_slice(sum, mut out, to + i)
+                            i += 8
+                        }
+                    }
+                    while i < end {
+                        out[to + i] += k * x.data[from + i * s.sx + kx - s.px]
+                        i += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A convolution of one picture `x` of shape [1, channels, h, w].
+pub fn convolve(x: Tensor, w: Tensor, group: u64, s: Steps) -> Tensor needs { std.tasks.Tasks } {
+    let (inc, h, width) = (x.shape[1], x.shape[2], x.shape[3])
+    let (outc, kh, kw) = (w.shape[0], w.shape[2], w.shape[3])
+    let oh = (h + s.py + s.pb - kh) / s.sy + 1
+    let ow = (width + s.px + s.pr - kw) / s.sx + 1
+    let out = Tensor.zeros([1, outc, oh, ow])
+    let area = oh * ow
+    if group != 1 {
+        std.tasks.par_for_chunks_mut(mut out.data, area) { oc, mut plane => grouped(x, w, group, s, oc, mut plane, oh, ow) }
+        return out
+    }
+    if kh == 1 && kw == 1 && s.sx == 1 && s.sy == 1 && s.py == 0 && s.px == 0 && s.pb == 0 && s.pr == 0 {
+        gemm(w.data, 0, x.data, 0, mut out.data, 0, outc, inc, area)
+        return out
+    }
+    // A few output rows at a time, so the patches of a large page stay small.
+    let many = std.num.max(2_000_000 / (inc * kh * kw * ow), 1)
+    let from: u64 = 0
+    while from < oh {
+        let to = std.num.min(from + many, oh)
+        let some = (to - from) * ow
+        let taken = patches(x, kh, kw, s, from, to, ow)
+        let made: Vec<f32> = Vec.filled(outc * some, 0.0)
+        gemm(w.data, 0, taken, 0, mut made, 0, outc, inc * kh * kw, some)
+        for c in 0..outc {
+            for i in 0..some { out.data[c * area + from * ow + i] = made[c * some + i] }
+        }
+        from = to
+    }
+    out
+}
+
+/// A transposed convolution of one picture: every input dot adds its kernel,
+/// of shape [in, out, kh, kw], into the larger output.
+pub fn convolve_up(x: Tensor, w: Tensor, sy: u64, sx: u64) -> Tensor needs { std.tasks.Tasks } {
+    let (inc, h, width) = (x.shape[1], x.shape[2], x.shape[3])
+    let (outc, kh, kw) = (w.shape[1], w.shape[2], w.shape[3])
+    let (oh, ow) = ((h - 1) * sy + kh, (width - 1) * sx + kw)
+    let out = Tensor.zeros([1, outc, oh, ow])
+    std.tasks.par_for_chunks_mut(mut out.data, oh * ow) { oc, mut plane =>
+        for ic in 0..inc {
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    let k = w.data[((ic * outc + oc) * kh + ky) * kw + kx]
+                    for y in 0..h {
+                        let from = (ic * h + y) * width
+                        let to = (y * sy + ky) * ow + kx
+                        for i in 0..width { plane[to + i * sx] += k * x.data[from + i] }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
